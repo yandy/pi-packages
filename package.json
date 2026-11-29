@@ -11,6 +11,7 @@
 		"typecheck": "pnpm -r run typecheck",
 		"lint": "pnpm -r run lint",
 		"format": "pnpm -r run format",
+		"check:dev-deps": "node scripts/check-dev-deps.mjs",
 		"check:host-deps": "node scripts/check-host-deps.mjs",
 		"check:license": "node scripts/check-license.mjs"
 	},

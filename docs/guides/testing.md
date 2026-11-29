@@ -195,7 +195,7 @@ it("reads config from temp dir", async () => {
 
 ## 路径断言必须跨平台
 
-`test.yml` 的 `test-full` 与 `test-packages` 都在 **ubuntu + windows** 两个 runner 上跑，所以任何写死 POSIX 分隔符的断言都会在 Windows 上红。实测踩过的三种形态：
+`test.yml` 的 `test-full` 与 `test-packages` 都在 **ubuntu + windows** 两个 runner 上跑同一套命令（`pnpm test`），且规范要求「所有包默认必须跨平台」（见 `pi-package-spec.md` 的「跨平台：默认要求」）。所以任何写死 POSIX 分隔符的断言都会在 Windows 上红。实测踩过的三种形态：
 
 ```ts
 // ✗ 写死正斜杠：win32 上 join("/g", "memory.json") 得到 "\g\memory.json"

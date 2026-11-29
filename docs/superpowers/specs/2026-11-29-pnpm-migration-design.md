@@ -35,7 +35,7 @@
 | `pnpm publish` 打包工作区内的包时，会自动把工作区根的 `LICENSE` 放进 tarball（包内自带许可文件时除外） | LICENSE prepack 复制机制整体多余，见 §7 |
 | `pnpm -r run <script>`：没这个脚本的包自动跳过；所有包都没有才失败 | `--if-present` 全部多余，见 §7 |
 | `pnpm install --frozen-lockfile` 在 manifest 与 lockfile 不一致时直接失败（`ERR_PNPM_OUTDATED_LOCKFILE`） | 专门的 `lockfile-sync` job 多余，见 §7 |
-| catalogs（`catalog:` 协议）可让多个包共用一份版本定义，打包时自动替换成具体版本 | `check:dev-deps` 的版本一致性校验多余，见 §7 |
+| catalogs（`catalog:` 协议）可让多个包共用一份版本定义，打包时自动替换成具体版本 | `check:dev-deps` 的「版本串一致」校验变成重复；但「包必须自己声明」与「必须用 catalog:」仍需脚本（见 §7） |
 | `pi install` 用 npm 把包装进 `~/.pi/agent/npm/node_modules`，宿主再注入 `@earendil-works/*` / `typebox` | 用户侧解析环境是 npm 扁平树；pnpm isolated 的解析面是它的子集，因此**本地绿 ⇒ 用户侧绿**，反过来不成立 |
 | `pi-sandbox/src/tool-storage/catalog.ts` 已有 `pnpm` profile（store / cache / state / 全局锁文件） | 沙箱内执行 `pnpm install` 不需要新增可写目录 |
 | `.github/dependabot.yml` 用 `package-ecosystem: npm` | 支持 pnpm workspace 的 lockfile，`groups` / `ignore` 继续有效，不需要改 |
@@ -62,7 +62,7 @@ pnpm 自带 `change` + `version -r` 编排，但迁移过去意味着改 release
 2. **允许首次生成 `pnpm-lock.yaml` 时发生一次依赖漂移**，但必须产出「pnpm-lock 解析版本 vs `package-lock.json`」差异表逐条过；`@earendil-works/*` 因 manifest 里是精确 `1.5.0`，必须仍是 `1.5.0`。不写几十条 `overrides` 去硬钉历史版本。
 3. **包级 README 里的 `npm ci` / `npm test` 一并改**（6 个文件），不留两套说法。
 4. **ast-grep 的 CI 护栏改成单测**，删掉两处 `node -p "require.resolve(...)"`（理由见 §4）。
-5. **LICENSE 复制机制与 `check:dev-deps` 直接删除**，不翻译成 pnpm 版本保留（理由与替代保证见 §7）。
+5. **LICENSE 复制机制直接删除**；**`check:dev-deps` 保留但收窄口径**（catalog 让「版本串一致」变成重复劳动，但「包必须声明四个共享 devDeps」与「catalog 内依赖必须写 `catalog:`」靠不住 pnpm 强制，见 §7）。
 
 ## 设计
 
@@ -117,7 +117,7 @@ catalog:
 | `npm run lint --workspaces --if-present` | `pnpm -r run lint` |
 | `npm run format --workspaces --if-present` | `pnpm -r run format` |
 | `npm test -w pi-a -w pi-b ... -w pi-web-tools`（`test:windows`） | **删除**：实测 `pi-context-insight` 在 Windows 上全绿（`pnpm test` 已覆盖 9 个包），那 9 个 `-w` 是 workspace 清单的第 3 份拷贝、排除项是历史遗留；Windows CI 步骤直接用 `pnpm test` |
-| `npm run check:dev-deps` | 删除（§7） |
+| `npm run check:dev-deps` | `pnpm run check:dev-deps`（保留，口径收窄：共享 4 项必须声明且为 `catalog:`；catalog 内出现过的依赖必须写 `catalog:`） |
 
 `check:host-deps` / `check:license` 两条不改语义（仍是 node 脚本），只是文档里的调用方式变成 `pnpm run check:*`。
 
@@ -184,7 +184,7 @@ LICENSE：各包的 `prepack` / `postpack` 钩子删除（§7），发布时由 
   - 「新包注册」：`workspaces` 数组 → `pnpm-workspace.yaml` 的 `packages` 列表；共享依赖版本写进 `catalog`，包内写 `catalog:`。
   - 「四个标准脚本」：根调用方式 → `pnpm -r run <script>`；脚本表里删掉 `prepack` / `postpack` 两行。
   - 「License」整节重写：单一来源仍是根 `LICENSE`，但注入方式换成「pnpm 打包工作区内的包时自动带上根 LICENSE」，不再需要钩子、副本与 `.gitignore` 规则。
-  - 「devDependencies」整节重写：版本唯一来源从根 `package.json` 换成 `pnpm-workspace.yaml` 的 `catalog`；一致性不再需要脚本巡逻（catalog 无法写出不一致），「包必须自己声明」由 isolated 布局强制。`check:dev-deps` 相关段落与检查清单条目删除。
+  - 「devDependencies」整节重写：版本唯一来源从根 `package.json` 换成 `pnpm-workspace.yaml` 的 `catalog`；`check:dev-deps` 保留但口径改为「四个共享项必须声明且值为 `catalog:`，catalog 内依赖必须写 `catalog:`」（isolated 布局与 catalog 都不会强制这两件事）。
   - lockfile 一节：`package-lock.json` → `pnpm-lock.yaml`，并写明 `--frozen-lockfile` 已覆盖原来 `lockfile-sync` job 的职责。
   - 「npm 固有成本」一节重写：`devDependencies` 的重复声明理由改为「isolated 下每个包只能看到自己声明的依赖」；`publishConfig.access` 与发布元数据的重复保留理由不变。
   - 末尾速查表与检查清单同步。
@@ -198,7 +198,7 @@ LICENSE：各包的 `prepack` / `postpack` 钩子删除（§7），发布时由 
 | 删什么 | 为什么 pnpm 让它多余 | 删掉后由什么保证 | 怎么证明删对了 |
 |---|---|---|---|
 | CI `lockfile-sync` job | `pnpm install --frozen-lockfile` 在 manifest 与 lockfile 不一致时直接 `ERR_PNPM_OUTDATED_LOCKFILE`；两个 test job 都装依赖，且 root 与各包的 manifest 都在 path filter 覆盖范围内 | 两个 test job 的 `--frozen-lockfile` 步骤 | 临时改一个包的依赖范围、不动 lockfile，跑 `pnpm install --frozen-lockfile` 必须失败；恢复后必须成功 |
-| `check:dev-deps` 脚本 + CI 步骤 + 根 `check:dev-deps` script | 版本一致性：catalog 只有一处定义，写不出不一致；「必须声明」：isolated 布局下漏声明就让 `vitest` / `tsc` / `biome` 直接 command not found；「Pure Skills 不得声明」这条只是磁盘卫生，无正确性意义 | catalog + isolated 解析 | 临时从某个包删掉 `vitest` 依赖，`pnpm --filter <pkg> run test` 必须失败（证明强制力来自解析器，不是脚本） |
+| `check:dev-deps` 的「版本串一致」口径 | catalog 只有一处定义，写不出不一致 | 保留脚本，但只管两件事：四个共享 devDeps 必须声明且为 `catalog:`；catalog 内出现过的依赖必须写 `catalog:` | 把某包的 `vitest` 改成字面版本、删掉某包的 `vitest`，脚本必须各自报错（已实测两条都红） |
 | 各包 `prepack` / `postpack`（9 包 × 2 行）+ `scripts/license.mjs` + `.gitignore` 的 `/*/LICENSE` + `check-license.mjs` 里的钩子/副本/gitignore 断言（连带 `runGit` / `gitLsFiles` 一整套 git 调用） | pnpm 打包工作区内的包时自动把工作区根 `LICENSE` 放进 tarball | pnpm 的打包行为 | 对全部 9 个包跑 `pnpm --filter <pkg> pack`，各自解包检查 `package.json` 列表里有 `LICENSE` 且内容与根逐字相同 |
 | 根 scripts 里的 `--if-present`（5 处） | `pnpm -r run` 对没该脚本的包自动跳过；九个包都声明了四个标准脚本 | pnpm 的 recursive run 语义 | 删 `--if-present` 后 `pnpm test` / `pnpm run typecheck` 等仍全绿 |
 | `test:windows` 脚本（9 个 `-w` 的 workspace 清单拷贝） | 它的唯一作用是在工作区清单之外再写一遍包列表；实测 `pi-context-insight` 在 Windows 上全绿，排除项是 2026-11-22 建包时漏加的遗留 | 不再需要单独脚本：Windows CI 步骤直接用 `pnpm test` | 本机 `pnpm test` 在 Windows 上 9 个包全绿 |
@@ -220,8 +220,8 @@ LICENSE：各包的 `prepack` / `postpack` 钩子删除（§7），发布时由 
 | 风险 | 缓解 |
 |---|---|
 | 「pnpm 自动带工作区根 LICENSE」只写在文档里，未在本仓库实测；若不成立，发布产物会静默丢 LICENSE | 验证 4 的 `pnpm pack` 全包检查是发布前硬门槛；若不成立，退回保留 prepack/postpack 钩子（只回滚 §7 那一行，其余不受影响） |
-| `catalog:` 若未在 tarball 的 devDependencies 里被替换成具体版本 | 验证 5 检查；若未替换，退回保留 `check:dev-deps`（不把不合法 spec 发出去） |
-| `pnpm publish` + OIDC trusted publishing 只有真实发版才能验证 | 首次发版由我盯 publish job；若失败，只把 publish 步骤退回 `npm publish`（安装/测试仍用 pnpm），并在 release.md 记录原因 |
+| `catalog:` 若未在 tarball 的 devDependencies 里被替换成具体版本 | 验证 5 检查；若未替换，改 publish 流程（先 `pnpm pack` 再 `npm publish <tarball>`，见下条） |
+| `pnpm publish` + OIDC trusted publishing 只有真实发版才能验证 | 首次发版由我盯 publish job；若失败，回退路线是「先 `pnpm pack` 生成 tarball，再 `npm publish <tarball> --provenance`」——不能直接 `npm publish` 包目录：LICENSE 钩子已删、`catalog:` 也靠 pnpm 替换，两者都只在 `pnpm pack` 产物里成立。并在 release.md 记录原因 |
 | `allowBuilds` 漏项导致构建被拒或原生依赖不可用 | `strictDepBuilds` 默认 `true`，漏项 = 安装期硬失败；`koffi` / `sharp` 相关测试在两 OS 上暴露 |
 | 依赖重解析引入版本漂移（漂移本身不报错，只是类型/行为面变了） | 验证 6 的差异表 + `pnpm test` + 产物比对；逐条判断，不整体接受 |
 | 删掉 `lockfile-sync` 后，某类改动不再触发任何安装步骤 | 验证 4 第一条；path filter 的 root 规则包含 `package.json` / `pnpm-workspace.yaml` / `pnpm-lock.yaml` |

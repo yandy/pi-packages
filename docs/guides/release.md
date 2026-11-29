@@ -57,7 +57,7 @@ gh release create <pkg>-v<新版本号> --target $COMMIT \
 - 必须同时 add `<pkg>/package.json` 和 `pnpm-lock.yaml`（依赖版本走 catalog 时补 `pnpm-workspace.yaml`）
 - `gh release create` 会自动创建对应名称的 git tag，**无需手动 `git tag`**
 - `--target` 指定 tag 指向的 commit，必须是完整 SHA（缩写会报 `Release.target_commitish is invalid`），且确保 tag 落在版本升级的那个 commit 上
-- `--workspace` 参数可用 `-w` 简写
+- `pnpm --filter <pkg>` 的 `<pkg>` 是包目录名（不是 npm 包名），可用多次 `--filter` 选多个包
 - tag 必须以包目录名开头：`<pkg>-vX.Y.Z`。`vX.Y.Z`、`pi-<去掉前缀的名字>-vX.Y.Z`（例如把 `pi-notify` 写成 `pi-pi-notify`）都无法匹配，publish job 会因目录为空失败
 - 发布时 `pnpm publish` 会把仓库根的 `LICENSE` 自动打进 tarball（包内不需要副本，也不需要 prepack/postpack 钩子）；pnpm 同时会把发布期脚本（`prepack` / `postpack` / `prepublishOnly`）从 tarball 的 manifest 里剔掉，这是预期行为
 

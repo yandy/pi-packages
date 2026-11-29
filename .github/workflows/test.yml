@@ -64,6 +64,8 @@ jobs:
           node-version: "24"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run check:dev-deps
+        if: runner.os == 'Linux'
       - run: pnpm run check:host-deps
         if: runner.os == 'Linux'
       - run: pnpm run check:license
@@ -90,6 +92,8 @@ jobs:
           node-version: "24"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run check:dev-deps
+        if: runner.os == 'Linux'
       - run: pnpm run check:host-deps
         if: runner.os == 'Linux'
       - run: pnpm run check:license
