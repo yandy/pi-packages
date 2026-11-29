@@ -125,13 +125,13 @@ catalog:
 
 - 删除 `package-lock.json`，由 `pnpm install` 生成并提交 `pnpm-lock.yaml`。
 - `test.yml`：
-  - 用 `pnpm/setup@v3`（`runtime: node@24`、`cache: true`、`require-lockfile: true`）一步装好 pnpm 与 Node 并自动 `pnpm install --frozen-lockfile`；**不再需要 `actions/setup-node`** —— registry 用 pnpm 的默认值 `registry.npmjs.org`，`setup-node` 的 `registry-url` 只是把默认值写进一个 runner 临时 `.npmrc`。`require-lockfile` 顺带补上了「lockfile 缺失时 `pnpm install` 会静默解析生成一个」这个缺口。
+  - 用 `pnpm/setup@v3`（`runtime: node@24`、`cache: true`、`require-lockfile: true`）一步装好 pnpm 与 Node 并自动 `pnpm install --frozen-lockfile`；测试 job **不需要 `actions/setup-node`**（它在这条链路上没有提供 pnpm/setup 缺的东西）。`require-lockfile` 顺带补上了「lockfile 缺失时 `pnpm install` 会静默解析生成一个」这个缺口。
   - `npm ci` → `pnpm install --frozen-lockfile`。
   - `paths-filter` 的 `root`：`package-lock.json` → `pnpm-lock.yaml`，并加 `pnpm-workspace.yaml`。
   - **删除 `lockfile-sync` job**（理由见 §7）。
   - `test-full` / `test-packages` 的 `npm run ... -w <pkg>` → `pnpm --filter <pkg> run ...`，`--if-present` 去掉。
   - 删除两条 `node -p "require.resolve('@ast-grep/cli-win32-x64-msvc/ast-grep.exe')"` 步骤（§4）。
-- `publish.yml`：`pnpm/setup@v3`（`cache: false`、`install: false`，发布不缓存 store：被投毒缓存可拿到 OIDC token）+ `pnpm install --frozen-lockfile` + `pnpm --filter <dir> publish --provenance --no-git-checks --publish-wait-timeout 600000`。tag → 目录的 `case` 匹配逻辑不改。
+- `publish.yml`：`pnpm/setup@v3`（`runtime: node@24`、`cache: true`、`install: false`）+ **仍保留 `actions/setup-node@v7`（`node-version: 24` + `registry-url`）** —— 它不装 pnpm，只负责写用户级 npm 认证配置（`registry-url`），publish 的 OIDC / provenance 走这条路径；随后 `pnpm install --frozen-lockfile`，最后 `pnpm --filter <dir> publish --provenance --no-git-checks --publish-wait-timeout 600000`。tag → 目录的 `case` 匹配逻辑不改。
 
 ### 4. ast-grep 二进制解析（唯一源码改动，含一条被 pnpm 掐断的依赖前提）
 

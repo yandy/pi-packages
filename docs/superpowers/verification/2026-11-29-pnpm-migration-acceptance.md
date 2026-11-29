@@ -66,7 +66,16 @@
 | `test:windows` 脚本 | 删除 | Windows CI 直接跑 `pnpm test`（9 包） | 沙箱外 `pnpm test` 在 Windows 上 9 包全绿，含原被排除的 `pi-context-insight` |
 | CI 两处 ast-grep `require.resolve` 断言 | 删除，改为单测 | `pi-coding-tools/tests/ast-grep/binary.test.ts`：合成布局钉解析起点 + 真实 checkout 钉二进制存在 | RED→GREEN（把解析起点改回修复前 → 断言失败；恢复 → 通过）；真实 node 进程下 `findAstGrepPathSync()` 从 `null` 变为 55MB 真二进制路径 |
 
-## 6. 发布回退路线（重要）
+## 6. 发布管线里的两个 action（与 `yandy/simple-memory` 对齐）
+
+| job | 用的 action | 依据 |
+|---|---|---|
+| `test` / `test-packages` | 只 `pnpm/setup@v3` | `simple-memory` 的 `test.yml` 同样只用它 |
+| `publish` | `pnpm/setup@v3`（`install: false`）+ `actions/setup-node@v7`（`registry-url`） | `simple-memory` 用同一形态连续 6 次发布成功（最近 2026-11-28）；`setup-node` 不装 pnpm，只写用户级 npm 认证配置，OIDC / provenance 走这条路径 |
+
+`pnpm/setup` 的 `require-lockfile: true` 在测试 job 上补上了一个缺口：lockfile 缺失时 `pnpm install` 会静默解析并生成一个、`exit 0`。
+
+## 7. 发布回退路线（重要）
 
 若 `pnpm publish` 的 OIDC 路径在首次发版时失败，**不能直接 `npm publish` 包目录**：LICENSE 钩子已删、`catalog:` 也靠 pnpm 替换，两者都只体现在 `pnpm pack` 的产物里。正确回退是：
 
@@ -75,7 +84,7 @@ pnpm --filter <pkg> pack
 npm publish <生成的 tarball> --provenance --no-git-checks
 ```
 
-## 7. 遗留
+## 8. 遗留
 
 - #307 / #308：沙箱内 `pnpm install` 与 vitest forks 池不可用，影响同样使用 pi-sandbox 的贡献者；根因修复不在本分支。
 - 首次 `pnpm publish`（OIDC）与 CI 首个 run 的 reporter 计数。

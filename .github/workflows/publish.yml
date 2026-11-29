@@ -13,13 +13,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # 发布不走包缓存（setup-node 文档对 publish 的建议同样是关缓存：被投毒缓存可拿到
-      # OIDC token）。registry 用默认的 registry.npmjs.org，不靠 setup-node 生成的 .npmrc。
+      # pnpm 版本取自 package.json 的 packageManager。install: false —— 安装单独一步，
+      # 好让唯一的锁文件闸门（--frozen-lockfile）在 tag 对应的提交上显式跑一次。
       - uses: pnpm/setup@v3
         with:
           runtime: node@24
-          cache: false
+          cache: true
           install: false
+      # setup-node 在这里只负责写用户级 npm 认证配置（registry-url），publish 的
+      # OIDC / provenance 走它建立的这条路径；它不装 pnpm（上一步已经装了）。
+      # 同一个 pnpm 迁移形态在 simple-memory 里已连续发版验证（6 次成功）。
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
 
       - name: Determine package directory
         id: info
