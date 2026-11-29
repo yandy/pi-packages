@@ -131,7 +131,7 @@ catalog:
   - **删除 `lockfile-sync` job**（理由见 §7）。
   - `test-full` / `test-packages` 的 `npm run ... -w <pkg>` → `pnpm --filter <pkg> run ...`，`--if-present` 去掉。
   - 删除两条 `node -p "require.resolve('@ast-grep/cli-win32-x64-msvc/ast-grep.exe')"` 步骤（§4）。
-- `publish.yml`：`pnpm/setup@v3`（`runtime: node@24`、`cache: true`、`install: false`）+ **仍保留 `actions/setup-node@v7`（`node-version: 24` + `registry-url`）** —— 它不装 pnpm，只负责写用户级 npm 认证配置（`registry-url`），publish 的 OIDC / provenance 走这条路径；随后 `pnpm install --frozen-lockfile`，最后 `pnpm --filter <dir> publish --provenance --no-git-checks --publish-wait-timeout 600000`。tag → 目录的 `case` 匹配逻辑不改。
+- `publish.yml`：只有 `pnpm/setup@v3`（`runtime: node@24`、`cache: false`、`install: false`，发布不缓存）+ `pnpm install --frozen-lockfile` + `pnpm --filter <dir> publish --provenance --no-git-checks --publish-wait-timeout 600000`。**不再用 `actions/setup-node`**：pnpm 官方 CI 文档明写它不需要，npm 官方 trusted publishing 文档把关键要求定为 `id-token: write`（`registry-url` 只是把默认 registry 写进临时 `.npmrc`）。tag → 目录的 `case` 匹配逻辑不改。
 
 ### 4. ast-grep 二进制解析（唯一源码改动，含一条被 pnpm 掐断的依赖前提）
 

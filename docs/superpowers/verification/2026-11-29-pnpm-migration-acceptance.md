@@ -66,18 +66,26 @@
 | `test:windows` 脚本 | 删除 | Windows CI 直接跑 `pnpm test`（9 包） | 沙箱外 `pnpm test` 在 Windows 上 9 包全绿，含原被排除的 `pi-context-insight` |
 | CI 两处 ast-grep `require.resolve` 断言 | 删除，改为单测 | `pi-coding-tools/tests/ast-grep/binary.test.ts`：合成布局钉解析起点 + 真实 checkout 钉二进制存在 | RED→GREEN（把解析起点改回修复前 → 断言失败；恢复 → 通过）；真实 node 进程下 `findAstGrepPathSync()` 从 `null` 变为 55MB 真二进制路径 |
 
-## 6. 发布管线里的两个 action（与 `yandy/simple-memory` 对齐）
+## 6. 发布管线只用 `pnpm/setup@v3`（含判定依据与未验证项）
 
-| job | 用的 action | 依据 |
-|---|---|---|
-| `test` / `test-packages` | 只 `pnpm/setup@v3` | `simple-memory` 的 `test.yml` 同样只用它 |
-| `publish` | `pnpm/setup@v3`（`install: false`）+ `actions/setup-node@v7`（`registry-url`） | `simple-memory` 用同一形态连续 6 次发布成功（最近 2026-11-28）；`setup-node` 不装 pnpm，只写用户级 npm 认证配置，OIDC / provenance 走这条路径 |
+| 依据 | 内容 |
+|---|---|
+| pnpm 官方 CI 文档 | GitHub Actions 一节：`pnpm/setup` 装 pnpm 后再用它装运行时，「**no separate `actions/setup-node` step is needed**」 |
+| npm 官方 trusted publishing 文档 | 「The critical requirement is the `id-token: write` permission」；示例里的 `registry-url` 仅把默认 registry 写进 runner 临时 `.npmrc`，未列为认证前提 |
+| npm 官方同一文档的发布���建要求 | 「never use caching in release builds」→ 发布 job 的 `pnpm/setup` 用 `cache: false` |
 
-`pnpm/setup` 的 `require-lockfile: true` 在测试 job 上补上了一个缺口：lockfile 缺失时 `pnpm install` 会静默解析并生成一个、`exit 0`。
+因此 `publish.yml` 只有 `pnpm/setup@v3`（`runtime: node@24`、`cache: false`、`install: false`）+ 显式 `pnpm install --frozen-lockfile` + `pnpm --filter <dir> publish --provenance --no-git-checks --publish-wait-timeout 600000`。
+
+**未验证项（首次发版才算数）**：这条链路在本仓库从未真实跑过。「`id-token: write` 就够、不需要 setup-node」是文档结论，**不是实测结论**。若首次发版报 `ENEEDAUTH` / `E404`，按 §7 的回退路线把 `actions/setup-node@v7`（`node-version: 24` + `registry-url`）加回、再 re-run 同一个 release 事件的 job；`yandy/simple-memory` 那套（带 setup-node）已连续 6 次发版成功，可作为对照。
 
 ## 7. 发布回退路线（重要）
 
-若 `pnpm publish` 的 OIDC 路径在首次发版时失败，**不能直接 `npm publish` 包目录**：LICENSE 钩子已删、`catalog:` 也靠 pnpm 替换，两者都只体现在 `pnpm pack` 的产物里。正确回退是：
+若 `pnpm publish` 的 OIDC 路径在首次发版时失败，**先确认失败类型**：
+
+- `ENEEDAUTH` / `E404 Not Found` 且日志里有 token-exchange 失败 → 把 `actions/setup-node@v7`（`node-version: 24` + `registry-url: https://registry.npmjs.org`）加回到 `pnpm/setup` 之后（该形态在 `yandy/simple-memory` 已连续 6 次发版成功），再 re-run 同一个 release 事件的 job。
+- 其他失败（例如 trusted publisher 未配或 workflow 文件名不匹配）按 npm 文档排查后再发。
+
+**不能**为了绕过失败直接 `npm publish` 包目录：LICENSE 已经不由钩子写、`catalog:` 也靠 pnpm 替换，两者都只体现在 `pnpm pack` 的产物里。正确回退是：
 
 ```bash
 pnpm --filter <pkg> pack

@@ -47,7 +47,9 @@ gh release create <pkg>-v<新版本号> --target $COMMIT \
   --title "<pkg> v<新版本号>" --notes ""
 ```
 
-创建 Release 后，`.github/workflows/publish.yml` 响应 `release: published` 事件，执行 `pnpm install --frozen-lockfile` + `pnpm --filter <pkg> publish --provenance --publish-wait-timeout 600000`（OIDC 认证，无需本地 npm token）。如有 `prepublishOnly` 脚本会在 publish 前自动执行。新增包必须同时在上面的 tag 匹配分支里加一条 `case`。
+创建 Release 后，`.github/workflows/publish.yml` 响应 `release: published` 事件，执行 `pnpm install --frozen-lockfile` + `pnpm --filter <pkg> publish --provenance --publish-wait-timeout 600000`（OIDC 认证，无需本地 npm token；`id-token: write` 已是 workflow 权限）。如有 `prepublishOnly` 脚本会在 publish 前自动执行。新增包必须同时在上面的 tag 匹配分支里加一条 `case`。
+
+若 OIDC 报 `ENEEDAUTH` / `E404`（token exchange 失败）：在 `pnpm/setup` 之后加回 `actions/setup-node@v7`（`node-version: 24` + `registry-url: https://registry.npmjs.org`），再 re-run 同一个 release 事件的 job。**不要**改用 `npm publish` 包目录：LICENSE 与 `catalog:` 替换都只体现在 `pnpm pack` 的产物里。
 
 发布到：`@yandy0725/<pkg>@<新版本号>`（public access）
 
