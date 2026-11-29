@@ -126,17 +126,17 @@ pi install npm:@yandy0725/pi-web-tools
 
 ## 开发
 
-本仓是 npm workspaces monorepo。
+本仓是 pnpm workspaces monorepo。
 
 ```bash
-npm ci                    # 安装所有依赖（根目录 + 所有工作区）
-npm run typecheck         # 类型检查所有包
-npm run lint              # Biome 代码检查
-npm run format            # 格式化所有包
-npm test                  # 运行所有测试
+pnpm install              # 安装所有依赖（根目录 + 所有工作区）
+pnpm run typecheck        # 类型检查所有包
+pnpm run lint             # Biome 代码检查
+pnpm run format           # 格式化所有包
+pnpm test                 # 运行所有测试
 ```
 
 ## License
 
 MIT —— 仓库根目录的 [LICENSE](./LICENSE) 覆盖本 monorepo 中的所有包，各包不各自保存副本；
-发布时由 `prepack` 把根 LICENSE 注入到每个 tarball 中。
+发布时 `pnpm publish` 会把根 LICENSE 打进每个 tarball。
