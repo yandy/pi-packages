@@ -70,7 +70,7 @@ jobs:
         if: runner.os == 'Linux'
       - run: pnpm run typecheck && pnpm run lint && pnpm test
         if: runner.os == 'Linux'
-      - run: pnpm run test:windows
+      - run: pnpm test
         if: runner.os == 'Windows'
 
   test-packages:

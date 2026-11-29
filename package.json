@@ -7,8 +7,7 @@
 		"node": ">=24"
 	},
 	"scripts": {
-		"test": "pnpm -r run test",
-		"test:windows": "pnpm -r --filter \"!pi-context-insight\" run test",
+		"test": "pnpm -r --workspace-concurrency=1 --stream run test",
 		"typecheck": "pnpm -r run typecheck",
 		"lint": "pnpm -r run lint",
 		"format": "pnpm -r run format",

@@ -112,11 +112,11 @@ catalog:
 
 | 现在 | 改为 |
 |---|---|
-| `npm run test --workspaces --if-present` | `pnpm -r run test` |
+| `npm run test --workspaces --if-present` | `pnpm -r --workspace-concurrency=1 --stream run test`（npm 的 `--workspaces` 串行，`pnpm -r` 默认并发；并发时贴着 vitest 默认 `testTimeout` 的用例会因 CPU 争用翻红。`--stream` 让 pnpm 自己打印输出，它会给子进程设 `FORCE_COLOR=1`，否则管道吞噬颜色） |
 | `npm run typecheck --workspaces --if-present` | `pnpm -r run typecheck` |
 | `npm run lint --workspaces --if-present` | `pnpm -r run lint` |
 | `npm run format --workspaces --if-present` | `pnpm -r run format` |
-| `npm test -w pi-a -w pi-b ... -w pi-web-tools`（`test:windows`） | `pnpm -r --filter "!pi-context-insight" run test` |
+| `npm test -w pi-a -w pi-b ... -w pi-web-tools`（`test:windows`） | **删除**：实测 `pi-context-insight` 在 Windows 上全绿（`pnpm test` 已覆盖 9 个包），那 9 个 `-w` 是 workspace 清单的第 3 份拷贝、排除项是历史遗留；Windows CI 步骤直接用 `pnpm test` |
 | `npm run check:dev-deps` | 删除（§7） |
 
 `check:host-deps` / `check:license` 两条不改语义（仍是 node 脚本），只是文档里的调用方式变成 `pnpm run check:*`。
@@ -201,14 +201,14 @@ LICENSE：各包的 `prepack` / `postpack` 钩子删除（§7），发布时由 
 | `check:dev-deps` 脚本 + CI 步骤 + 根 `check:dev-deps` script | 版本一致性：catalog 只有一处定义，写不出不一致；「必须声明」：isolated 布局下漏声明就让 `vitest` / `tsc` / `biome` 直接 command not found；「Pure Skills 不得声明」这条只是磁盘卫生，无正确性意义 | catalog + isolated 解析 | 临时从某个包删掉 `vitest` 依赖，`pnpm --filter <pkg> run test` 必须失败（证明强制力来自解析器，不是脚本） |
 | 各包 `prepack` / `postpack`（9 包 × 2 行）+ `scripts/license.mjs` + `.gitignore` 的 `/*/LICENSE` + `check-license.mjs` 里的钩子/副本/gitignore 断言（连带 `runGit` / `gitLsFiles` 一整套 git 调用） | pnpm 打包工作区内的包时自动把工作区根 `LICENSE` 放进 tarball | pnpm 的打包行为 | 对全部 9 个包跑 `pnpm --filter <pkg> pack`，各自解包检查 `package.json` 列表里有 `LICENSE` 且内容与根逐字相同 |
 | 根 scripts 里的 `--if-present`（5 处） | `pnpm -r run` 对没该脚本的包自动跳过；九个包都声明了四个标准脚本 | pnpm 的 recursive run 语义 | 删 `--if-present` 后 `pnpm test` / `pnpm run typecheck` 等仍全绿 |
-| `test:windows` 里的 9 个 `-w` 列表 | 那个列表是 workspace 清单的第 3 份拷贝，可用否定 filter 表达 | `pnpm -r --filter "!pi-context-insight"` | 本机 `pnpm run test:windows` 跑通的包集合与现在一致（8 个，无 pi-context-insight） |
+| `test:windows` 脚本（9 个 `-w` 的 workspace 清单拷贝） | 它的唯一作用是在工作区清单之外再写一遍包列表；实测 `pi-context-insight` 在 Windows 上全绿，排除项是 2026-11-22 建包时漏加的遗留 | 不再需要单独脚本：Windows CI 步骤直接用 `pnpm test` | 本机 `pnpm test` 在 Windows 上 9 个包全绿 |
 
 `check:host-deps` 与 `check:license` 保留：前者校验的是宿主侧契约（宿主提供包不得进 `dependencies`、只能 import 宿主映射过的子路径、`typebox` 用 `*`），pnpm 不管这些；后者保留的 SPDX 一致性断言（根 `license` 与 `LICENSE` 正文、各包 `license` 与根一致）是发布元数据约束，也没有替代品。
 
 ## 验证
 
 1. `pnpm install` 在 worktree 干净完成；首个 install 会被未审批的构建脚本拦下（`ERR_PNPM_IGNORED_BUILDS`），逐个判定 `allowBuilds` 的布尔值（`@ast-grep/cli` 为 `false`，原生依赖为 `true`）；`koffi`、`sharp` 的安装脚本确实执行过。
-2. `pnpm run typecheck && pnpm run lint && pnpm run check:host-deps && pnpm run check:license && pnpm test` 本机（Windows）全绿；`pnpm run test:windows` 全绿且包集合符合预期。
+2. `pnpm run typecheck && pnpm run lint && pnpm run check:host-deps && pnpm run check:license && pnpm test` 本机（Windows）全绿（`pnpm test` 串行跑完 9 个包）。
 3. ast-grep：`pnpm --filter pi-coding-tools test` 的 reporter 显示两个 integration 套件**执行了**（看 skipped 计数，不看「绿」）；`tests/ast-grep/binary.test.ts` 通过。
 4. §7 的四项「怎么证明删对了」全部实测通过（frozen-lockfile 失败、删依赖即失败、9 个包的 tarball 都带 LICENSE、`--if-present` 去掉后仍绿）。
 5. 产物比对：对同一个包在 `main`（`npm pack`）与迁移分支（`pnpm pack`）各打一次，比对 ① tarball 文件清单逐行相同 ② `package.json` 解析后 `dependencies` / `peerDependencies` / `files` / `version` 逐字相同（不比序列化格式、不比被剥掉的发布期脚本）。另外确认 tarball 的 manifest 里 `catalog:` 已被替换成具体版本。
