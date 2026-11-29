@@ -24,9 +24,7 @@
 		"test:watch": "vitest",
 		"typecheck": "tsc --noEmit",
 		"lint": "biome lint .",
-		"format": "biome format --write .",
-		"prepack": "node ../scripts/license.mjs",
-		"postpack": "node ../scripts/license.mjs --remove"
+		"format": "biome format --write ."
 	},
 	"pi": {
 		"extensions": [
@@ -43,13 +41,13 @@
 		"sharp": "^0.35.5"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "^2.6.8",
-		"@earendil-works/pi-ai": "1.5.0",
-		"@earendil-works/pi-coding-agent": "1.5.0",
-		"@earendil-works/pi-tui": "1.5.0",
-		"@types/node": "^26.6.6",
-		"typebox": "^1.4.7",
-		"typescript": "~7.0.2",
-		"vitest": "^5.1.1"
+		"@biomejs/biome": "catalog:",
+		"@earendil-works/pi-ai": "catalog:",
+		"@earendil-works/pi-coding-agent": "catalog:",
+		"@earendil-works/pi-tui": "catalog:",
+		"@types/node": "catalog:",
+		"typebox": "catalog:",
+		"typescript": "catalog:",
+		"vitest": "catalog:"
 	}
 }

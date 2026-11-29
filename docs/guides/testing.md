@@ -69,7 +69,7 @@ export default defineConfig({
 实测（2026-10-24，一次真实的 flake 案例）：成功回调在 `notify` 之前 `await SessionManager.list(cwd)`
 （真实磁盘 I/O），测试只等一个 tick。空闲机器上 tick 被 clamp 到 0–4ms，而 `list` 中位 1.4ms、
 最长 6.4ms——300 次里 **5 次 tick 先到（1.7%）**；整仓 26 个 vitest worker 并行时余量进一步被吃掉，
-于是表现为「包内单跑必绿、`npm test` 偶发红」。
+于是表现为「包内单跑必绿、`pnpm test` 偶发红」。
 
 ```ts
 /** 等条件成立（10ms 轮询，默认 2s 封顶，超时抛明确错误）。 */
@@ -195,7 +195,7 @@ it("reads config from temp dir", async () => {
 
 ## 路径断言必须跨平台
 
-`test.yml` 的 `test-full` 与 `test-packages` 都在 **ubuntu + windows** 两个 runner 上跑，所以任何写死 POSIX 分隔符的断言都会在 Windows 上红。实测踩过的三种形态：
+`test.yml` 的 `test-full` 与 `test-packages` 都在 **ubuntu + windows** 两个 runner 上跑同一套命令（`pnpm test`），且规范要求「所有包默认必须跨平台」（见 `pi-package-spec.md` 的「跨平台：默认要求」）。所以任何写死 POSIX 分隔符的断言都会在 Windows 上红。实测踩过的三种形态：
 
 ```ts
 // ✗ 写死正斜杠：win32 上 join("/g", "memory.json") 得到 "\g\memory.json"

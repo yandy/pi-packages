@@ -41,7 +41,7 @@
 
 | File | Purpose |
 |------|---------|
-| `pi-coding-tools/src/ast-grep/binary.ts` | `ast-grep`/`sg` 二进制解析：PATH(优先 ast-grep) → `@ast-grep/cli` → 平台包 → 可选 GitHub 下载（`PI_OFFLINE` 可关） |
+| `pi-coding-tools/src/ast-grep/binary.ts` | `ast-grep`/`sg` 二进制解析：PATH(只查 ast-grep) → `@ast-grep/cli` 包目录 → 平台包 |
 | `pi-coding-tools/src/ast-grep/search.ts` | 执行 `ast-grep run --json=compact`，解析+格式化；正则式 pattern 检测与提示 |
 | `pi-coding-tools/src/lsp/manager.ts` | `LspManager`：懒加载 + `Map<lang,server>` 缓存 + 空闲超时(5min) + 崩溃驱逐重启一次 + dispose |
 | `pi-coding-tools/src/lsp/client.ts` | JSON-RPC over stdio（`vscode-jsonrpc`）：initialize/didOpen/hover/documentSymbol/definition/references；位置换算；mtime 重开刷新 |
@@ -67,7 +67,7 @@
 | `pi-coding-tools/src/config.ts` | 配置 schema 扩展 4 个工具布尔（`ast_grep_search`/`lsp_symbols`/`lsp_hover`/`lsp_navigate`）+ 可选 `lsp` 配置块；`CodingToolsConfig` 类型扩展 |
 | `pi-coding-tools/src/search-tools.ts` | `enableSearchTools` 重命名为 `enableTools`，按 config 同时管理 7 个工具（ls/find/grep + 4 新工具）的活动集 |
 | `pi-coding-tools/tests/search-tools.test.ts` | 更新为 `enableTools`，增加 4 新工具的活动集断言 |
-| `pi-coding-tools/package.json` | version → 0.3.0；`dependencies` 加 `@ast-grep/cli`、`vscode-jsonrpc`、`extract-zip`；`files` 含新增 src 子目录 |
+| `pi-coding-tools/package.json` | version → 0.3.0；`dependencies` 加 `@ast-grep/cli`、`vscode-jsonrpc`；`files` 含新增 src 子目录 |
 | `pi-coding-tools/README.md` | 增 4 工具说明、语言支持、LSP 安装、配置、ast-grep 二进制说明 |
 | `pi-coding-tools/NOTICE` | 注明 ast-grep 二进制解析逻辑源自 pi-ast-grep（MIT） |
 | `README.md`（根） | pi-coding-tools 描述行更新（apply_patch 描述与现状不符，一并修正为"ls/find/grep + AST/LSP 代码理解工具"） |
@@ -234,16 +234,15 @@ src/user.ts:15:3   validateToken(input.token, env.JWT_SECRET)
 
 ### 二进制解析（`ast-grep/binary.ts`）
 
-> **二进制名修正**：ast-grep 的 CLI 二进制在不同安装方式下名字不同——`cargo install ast-grep` / `brew install ast-grep`（Linux/macOS）装的是 **`ast-grep`**；而 `@ast-grep/cli` npm 包内部的 shim 叫 **`sg`**。pi-ast-grep 只找 `sg`，会漏掉只有 `ast-grep` 的系统。**本包同时找两者，优先 `ast-grep`**（Linux 标准名），`sg` 作为 npm shim fallback。
+> **二进制名**：`cargo install ast-grep` / `brew install ast-grep` 装的是 **`ast-grep`**；`@ast-grep/cli` npm 包内部另有一个 `sg` 入口。PATH 只查 `ast-grep`，**不查 `sg`**：`sg` 在 Unix 上是 `switch-group(1)`，按名字从 PATH 取会执行到系统命令而不是 ast-grep。
 
 解析顺序（借鉴 pi-ast-grep MIT 逻辑，NOTICE 注明）：
 
-1. **PATH** — 优先找 `ast-grep`（`ast-grep.exe` on Windows），再找 `sg`（`sg.exe`）。`ast-grep` 优先因为它是 cargo/brew/Linux 的标准二进制名
-2. **`@ast-grep/cli` npm 包** — createRequire 相对本包解析包内 `sg` shim
-3. **平台 npm 包** — `@ast-grep/cli-{platform}-{arch}-{libc}`（darwin/linux/win × arm64/x64），其内二进制名为 `ast-grep`
-4. **GitHub release 自动下载**（最后手段，`PI_OFFLINE=1` 关闭）— 拉 `app-{arch}-{os}.zip` 解压到 `$XDG_CACHE_HOME/pi-coding-tools/bin/ast-grep`，按存在+>10KB 校验
+1. **PATH** — 只查 `ast-grep`（Windows 上 `ast-grep.exe`）。原因见上：`sg` 在 Unix 撞 `switch-group(1)`，不按名字从 PATH 取。
+2. **`@ast-grep/cli` 包目录** — 该包的 `postinstall` 会把平台包里的真二进制（`ast-grep` / `sg`）复制进自己的包目录，此时包内 `sg` 是可执行文件；按「存在且 >10KB」校验。本仓库在 pnpm 下拒绝这个 postinstall（见 `docs/superpowers/specs/2026-11-29-pnpm-migration-design.md`），所以这一级在本仓库不命中，保留它只为兼容其它安装方式。
+3. **平台 npm 包** — `@ast-grep/cli-{platform}-{arch}-{libc}`（darwin/linux/win × arm64/x64），其内二进制名为 `ast-grep`。解析**以 `@ast-grep/cli` 所在目录为起点**（`require.resolve(pkg, { paths: [cliDir] })`）：平台包是该包的 optional 依赖，在 pnpm 的 isolated 布局下与它做邻居，从本包目录的解析链走不进去。
 
-**Trust model**：自动下载仅 HTTPS，无校验和（同 pi-ast-grep）。需可复现性则手动装 `ast-grep` + `PI_OFFLINE=1`。
+不存在「自动下载二进制」这一级：本包不做任何网络下载，缺二进制时只返回安装提示。
 
 ### 搜索执行（`ast-grep/search.ts`）
 
@@ -346,7 +345,7 @@ class LspManager {
 
 | 场景 | 行为 |
 |------|------|
-| `sg` 二进制缺失 | 安装提示（npm/cargo/brew）+ `PI_OFFLINE` 说明 |
+| ast-grep 二进制缺失 | 返回安装提示（`npm i -g @ast-grep/cli` / cargo / brew），不自动下载 |
 | 正则式 pattern | pattern-hint 引导改用内置 grep |
 | LSP 服务器未装 | `lsp_symbols`/`lsp_hover`/`lsp_navigate` 返回"请装 <server>"installHint |
 | LSP 崩溃 | 驱逐 + 重启一次（读操作）；持续失败 → 明确报错 |
@@ -397,7 +396,6 @@ export default function (pi: ExtensionAPI) {
 |------|------|------|
 | `@ast-grep/cli` | `ast-grep`/`sg` 二进制解析 | dependencies |
 | `vscode-jsonrpc` | LSP JSON-RPC 传输 | dependencies |
-| `extract-zip` | GitHub 下载解压 | dependencies |
 
 均为懒加载，不启用这些工具时无运行时开销。
 

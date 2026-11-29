@@ -2,31 +2,23 @@
 	"name": "pi-packages",
 	"private": true,
 	"license": "MIT",
-	"workspaces": [
-		"pi-ask-user",
-		"pi-coding-tools",
-		"pi-context-insight",
-		"pi-notify",
-		"pi-web-tools",
-		"pi-todo",
-		"pi-vision-tools",
-		"pi-sandbox",
-		"pi-subagents"
-	],
+	"packageManager": "pnpm@12.23.0",
+	"engines": {
+		"node": ">=24"
+	},
 	"scripts": {
-		"test": "npm run test --workspaces --if-present",
-		"test:windows": "npm test -w pi-ask-user -w pi-coding-tools -w pi-context-insight -w pi-notify -w pi-sandbox -w pi-subagents -w pi-todo -w pi-vision-tools -w pi-web-tools",
-		"typecheck": "npm run typecheck --workspaces --if-present",
-		"lint": "npm run lint --workspaces --if-present",
-		"format": "npm run format --workspaces --if-present",
+		"test": "pnpm -r --workspace-concurrency=1 --stream run test",
+		"typecheck": "pnpm -r run typecheck",
+		"lint": "pnpm -r run lint",
+		"format": "pnpm -r run format",
 		"check:dev-deps": "node scripts/check-dev-deps.mjs",
 		"check:host-deps": "node scripts/check-host-deps.mjs",
 		"check:license": "node scripts/check-license.mjs"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "^2.6.8",
-		"typescript": "~7.0.2",
-		"@types/node": "^26.6.6",
-		"vitest": "^5.1.1"
+		"@biomejs/biome": "catalog:",
+		"typescript": "catalog:",
+		"@types/node": "catalog:",
+		"vitest": "catalog:"
 	}
 }

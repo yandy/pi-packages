@@ -319,9 +319,9 @@ const id = svc?.spawn("Explore", "Check for stale TODOs", { description: "Find s
 ## 开发
 
 ```bash
-npm run typecheck        # tsc --noEmit
-npm run lint             # biome lint
-npm test                 # vitest run
+pnpm run typecheck      # tsc --noEmit
+pnpm run lint           # biome lint
+pnpm test               # vitest run
 ```
 
 ## 致谢

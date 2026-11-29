@@ -52,35 +52,23 @@ README 至少包含：功能简介、安装方式、工具/命令/参数的完�
 
 包目录内 **不要** 放 `LICENSE` 文件，见下节。
 
+### 跨平台：默认要求
+
+**本仓库的 package 默认必须跨平台运行**（Windows / Linux / macOS），测试也必须在 Windows 与 Linux 两个 runner 上通过。没有在 README 里写明平台限制的包，一律视为「三个平台都要能跑」。
+
+- 允许的例外：只有**依赖外部环境**的用例可以自动 skip（bwrap/landlock、Docker、Playwright 浏览器、Windows 专有的 PowerShell/WinRT 能力等），且必须在包 README 里写明「什么环境跑、缺失时 skip」。
+- **不允许**用排除列表把某个包整体从某个 OS 的 CI 里拿掉。`test.yml` 的 Windows job 与 Linux job 跑同一套命令（`pnpm test`），所以新增包自动被两个平台覆盖，不需要额外注册。
+- 排查思路：先在本地两个平台各跑一次 `pnpm test`；CI 只报 Windows 红时先怀疑路径分隔符、`os.homedir()`（读 `USERPROFILE`）、大小写敏感、以及依赖了 POSIX 专有命令。
+
 ### License：全仓单一来源
 
 仓库根的 `LICENSE` 是全仓唯一的许可文件，**任何 package 都不得存自己的副本**。
 
 - 根 `package.json` 的 `license` 字段（`"MIT"`）是全仓许可的唯一来源，且必须与根 `LICENSE` 正文一致
 - 每个 package 的 `package.json` 必须声明与根 **完全相同** 的 `license` 值（不允许某个包自选其它许可）
-- 发布时由 `prepack` 钩子把根 `LICENSE` 临时复制进包目录，`postpack` 删除；npm 会自动把包目录里的 `LICENSE` 打进 tarball（即使它不在 `files` 中），所以发布产物依然带许可文件
+- 发布时由 pnpm 负责：`pnpm pack` / `pnpm publish` 打包工作区内的包时，会自动把工作区根的 `LICENSE` 放进 tarball（包内自带许可文件时除外）。因此不需要 `prepack` / `postpack` 钩子，也不需要 `.gitignore` 规则
 
-每个 package 的 `package.json` 必须包含这两个脚本：
-
-```jsonc
-"scripts": {
-  "prepack": "node ../scripts/license.mjs",
-  "postpack": "node ../scripts/license.mjs --remove"
-}
-```
-
-忽略临时副本只需在**根** `.gitignore` 里写一条单层通配，不要在每个包重复：
-
-```gitignore
-# prepack 复制进各包目录的 LICENSE 副本（仅发布时生成，不得提交）
-/*/LICENSE
-```
-
-`*` 不跨 `/`，所以这条只匹配 `<pkg>/LICENSE` 这一层：根 `LICENSE` 照常跟踪，`<pkg>/skills/<name>/LICENSE` 这类更深的第三方许可也不会被意外忽略。
-
-为什么必须用钩子：npm 只打包以包目录为根的子树，`files` 不能引用上一级目录，符号链接指向包外的 `LICENSE` 也会被排除在 tarball 之外。
-
-校验：`npm run check:license`（CI 中执行）检查上述所有项——根 `license` 与 `LICENSE` 正文一致、各包 `license` 与根一致、包内没有已提交的许可副本、磁盘上残留副本内容与根一致、`<pkg>/LICENSE` 被根 `.gitignore` 忽略、钩子已挂。
+校验：`pnpm run check:license`（CI 中执行）检查——根 `license` 与 `LICENSE` 正文一致、各包 `license` 与根一致、包目录里没有许可文件副本。
 
 ### package.json 公共字段
 
@@ -107,15 +95,16 @@ README 至少包含：功能简介、安装方式、工具/命令/参数的完�
 
 ### Workspace 注册
 
-在根 `package.json` 的 `workspaces` 数组中注册（按字母序）：
+在根 `pnpm-workspace.yaml` 的 `packages` 列表中注册（按字母序，显式目录名，不用 glob）：
 
-```json
-"workspaces": [
-  "pi-ask-user",
-  "pi-coding-tools",
-  "..."
-]
+```yaml
+packages:
+  - pi-ask-user
+  - pi-coding-tools
+  - "..."
 ```
+
+共享依赖的版本写在同一个文件的 `catalog` 段里，各包写 `"catalog:"`（见 [devDependencies](#devdependencies)）。
 
 ---
 
@@ -192,7 +181,7 @@ pi-<name>/
 - 至少包含 `"index.ts"` 和 `"src/"`
 - 有 skills 则追加 `"skills/"`
 - 发布时需要携带的其他目录（`config/`、`schemas/`、`docker/` 等）也必须加入
-- npm publish 只发布 `files` 中列出的内容
+- `pnpm publish` 只发布 `files` 中列出的内容
 
 #### `pi` 字段
 
@@ -203,7 +192,7 @@ pi-<name>/
 
 #### `scripts`
 
-四个标准脚本必须存在，以便根目录的 `npm run <script> --workspaces` 统一调用：
+四个标准脚本必须存在，以便根目录的 `pnpm -r run <script>` 统一调用：
 
 | 脚本 | 作用 |
 |------|------|
@@ -213,12 +202,7 @@ pi-<name>/
 | `lint` | `biome lint .` |
 | `format` | `biome format --write .` |
 
-另外所有 package（含 Pure Skills）都必须挂发布用的许可钩子（见 [License：全仓单一来源](#license全仓单一来源)）：
-
-| 脚本 | 作用 |
-|------|------|
-| `prepack` | `node ../scripts/license.mjs` |
-| `postpack` | `node ../scripts/license.mjs --remove` |
+许可文件不需要额外脚本（pnpm 打包时自动带上工作区根 `LICENSE`，见 [License：全仓单一来源](#license全仓单一来源)）。
 
 ### tsconfig.json
 
@@ -403,9 +387,7 @@ pi-<name>/
   "files": ["skills/"],
   "scripts": {
     "download-skills": "node scripts/download-skills.mjs",
-    "prepublishOnly": "npm run download-skills",
-    "prepack": "node ../scripts/license.mjs",
-    "postpack": "node ../scripts/license.mjs --remove"
+    "prepublishOnly": "pnpm run download-skills"
   },
   "pi": {
     "skills": ["./skills"]
@@ -425,7 +407,7 @@ Pure Skills 不需要：
 
 ### prepublishOnly
 
-如有 `prepublishOnly` 脚本，它会在 `npm publish` 前自动执行，可用于下载/生成最新 skills。发布时无需本地额外步骤。
+如有 `prepublishOnly` 脚本，它会在 `pnpm publish` 前自动执行，可用于下载/生成最新 skills。发布时无需本地额外步骤。注意 pnpm 会把发布期脚本从 tarball 的 manifest 里剔掉（`prepack` / `postpack` / `prepublishOnly`），只影响清单，不影响执行。
 
 ### 可选 peerDependencies
 
@@ -512,7 +494,7 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 
 **只能 import 包根**（`typebox` 系例外，见下文）。宿主的模块注入表按模块 ID **精确匹配**：`@earendil-works/pi-ai` 只有包根与 `/compat`、`/models`、`/oauth`、`/providers/all` 这几个子路径，`@earendil-works/pi-coding-agent`、`/pi-agent-core`、`/pi-tui` 只映射包根。其它子路径（例如 `@earendil-works/pi-ai/utils/estimate`）在 `pi install` 装出来的扩展里解析不到——宿主自己的 `node_modules` 不在扩展的解析链上——启动就报 `Cannot find module`；而开发树里 `node_modules` 躺着真实包，**测试、类型检查都发现不了**。需要这类内部实现时，把它复制进本包源码。
 
-一致性由 `npm run check:host-deps` 校验（CI 中执行）：
+一致性由 `pnpm run check:host-deps` 校验（CI 中执行）：
 
 - 任何 workspace 的 `dependencies` 含宿主提供包 → 失败；
 - 源码 import 了宿主提供包但未在 `peerDependencies` 声明 → 失败；
@@ -545,7 +527,7 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 
 ### devDependencies
 
-所有 Extension 包统一使用以下 devDependencies（**版本锁定见根 `package.json`**）：
+所有 Extension 包统一使用以下 devDependencies（**版本锁定在 `pnpm-workspace.yaml` 的 `catalog`**，包内写 `"catalog:"`）：
 
 - `@biomejs/biome`：格式化 + lint
 - `typescript`：类型检查
@@ -554,22 +536,22 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 
 Pure Skills 无需 devDependencies。
 
-一致性由 `npm run check:dev-deps` 校验（CI 中执行）：Extension 包必须声明上述 4 项且版本串与根 `package.json` 完全一致，Pure Skills 不得声明。升级依赖时先改根 `package.json`，再同步各包版本串。
+一致性由 `pnpm run check:dev-deps` 校验（CI 中执行）：四个共享 devDependencies 必须声明且值为 `"catalog:"`；任何在 catalog 里出现过的依赖，包内都必须写 `catalog:`；Pure Skills 包不得声明这四个。
 
-`package-lock.json` 与各 `package.json` 的一致性由 CI 的 `lockfile-sync` job 校验：`npm install --package-lock-only` 后 lockfile 不得出现 diff。本地修改依赖后务必执行 `npm install` 并提交 lockfile 变更。
+为什么 isolated 布局替代不了这个脚本：pnpm 会把**仓库根**的 `node_modules/.bin` 也放进脚本的 PATH，包内漏声明 `vitest` 仍能跑到根上的副本；catalog 也只在使用 `catalog:` 协议时生效，手写一个字面版本会原样安装。
 
 ### 为什么这些字段必须逐包重复
 
-npm 的 `package.json` 没有 `extends`/继承机制。workspaces 发现、`npm ci` 构建依赖树、`npm publish` 的元数据与 provenance 都读磁盘上的实体文件，每个包的字段必须自足。以下重复属于 npm 固有成本：
+`package.json` 没有 `extends`/继承机制：依赖树构建、`pnpm publish` 的元数据与 provenance 都读磁盘上的实体文件，每个包的字段必须自足。以下重复属于固有成本：
 
-- **`devDependencies`**：根是版本唯一来源，包内必须重复声明同样的 4 项且版本串逐字一致（`npm run check:dev-deps` 校验）。这些工具由根 hoist，包内 `node_modules/` 不承载它们。
-- **`publishConfig.access`**：不能用根 `.npmrc` 的 `access=public` 顶替——npm 的 prefix 落在包目录，在包目录内运行 npm 时不读上级 `.npmrc`，只有从仓库根发布才读得到。
-- **`license` / `type` / `repository` / `keywords`**：发布元数据，npm 逐包读取；`repository.directory` 本就每包不同，`license` 由 `npm run check:license` 保证与根一致。
+- **`devDependencies`**：版本由 `pnpm-workspace.yaml` 的 `catalog` 统一（包内写 `catalog:`），四个共享项仍要逐包声明且由 `pnpm run check:dev-deps` 校验——pnpm 会把仓库根的 `node_modules/.bin` 也加进脚本 PATH，所以漏声明不会被 isolated 布局报错。
+- **`publishConfig.access`**：不能用根 `.npmrc` 的 `access=public` 顶替——发布按包读元数据，哪个目录发都得成立。
+- **`license` / `type` / `repository` / `keywords`**：发布元数据逐包读取；`repository.directory` 本就每包不同，`license` 由 `pnpm run check:license` 保证与根一致。
 
 两条不走的路：
 
-- **生成器**（根模板 + 每包 manifest → 生成 `package.json`）：生成物仍必须提交（npm 读实体文件），省下的是十几行静态内容，换来的是「手改 package.json 无效」的间接层，净收益为负。
-- **把标准 scripts 也收敛到根驱动**（从根执行 `vitest --project <npm 名>`、`tsc -p <dir>`、`biome check <dir>`）：技术上可行，但会让 `cd pi-<name> && npm test` 这类局部命令失效，DX 代价大于省下的行数。
+- **生成器**（根模板 + 每包 manifest → 生成 `package.json`）：生成物仍必须提交（打包/发布读实体文件），省下的是十几行静态内容，换来的是「手改 package.json 无效」的间接层，净收益为负。
+- **把标准 scripts 也收敛到根驱动**（从根执行 `vitest --project <npm 名>`、`tsc -p <dir>`、`biome check <dir>`）：技术上可行，但会让 `cd pi-<name> && pnpm test` 这类局部命令失效，DX 代价大于省下的行数。
 
 ---
 
@@ -586,22 +568,22 @@ npm 的 `package.json` 没有 `extends`/继承机制。workspaces 发现、`npm 
 ### 通用
 
 - [ ] 目录名 `pi-<name>`，全小写、连字符分隔
-- [ ] 根 `package.json` `workspaces` 已添加
+- [ ] `pnpm-workspace.yaml` 的 `packages` 已添加（按字母序）
 - [ ] `.github/workflows/publish.yml` 已有对应 case
 - [ ] `.github/workflows/test.yml` `paths-filter` 已添加对应 entry
 - [ ] `README.md` + `README.zh.md` 已创建
 - [ ] `.gitignore` 已创建（`node_modules/` + `*.tsbuildinfo`）
 - [ ] `license` 与根 `package.json` 完全一致，包内无 `LICENSE` 副本
-- [ ] `scripts` 已挂 `prepack` / `postpack` 许可钩子（见 [License：全仓单一来源](#license全仓单一来源)）
-- [ ] `npm run check:license` 通过
+- [ ] 包在 Windows 与 Linux 上都能通过 `pnpm test`（`test.yml` 的两个 OS job 跑同一套命令；不允许用排除列表绕过，依赖外部环境的用例按 README 声明自动 skip）
+- [ ] `pnpm run check:license` 通过
 
 ### Extension
 
 - [ ] `package.json` 字段完整（name、version、description、license、repository、type、files、scripts、pi、peerDependencies、devDependencies）
 - [ ] `files` 至少包含 `"index.ts"` 和 `"src/"`
 - [ ] `scripts` 包含 test / test:watch / typecheck / lint / format
-- [ ] `npm run check:dev-deps` 与 `npm run check:host-deps` 通过（依赖声明符合规范）
-- [ ] `npm run check:license` 通过（许可单一来源，见 [License：全仓单一来源](#license全仓单一来源)）
+- [ ] `pnpm run check:dev-deps` 与 `pnpm run check:host-deps` 通过（依赖声明符合规范）
+- [ ] `pnpm run check:license` 通过（许可单一来源，见 [License：全仓单一来源](#license全仓单一来源)）
 - [ ] `tsconfig.json` 继承 `../tsconfig.base.json`
 - [ ] `vitest.config.ts` 已创建
 - [ ] `index.ts` 导出 `export default function(pi: ExtensionAPI)`
@@ -634,10 +616,9 @@ npm 的 `package.json` 没有 `extends`/继承机制。workspaces 发现、`npm 
 - [ ] 根 `vitest.config.ts` 的 `projects` 是否涵盖所有 Extension package
 - [ ] `.github/workflows/publish.yml` 是否涵盖所有 package
 - [ ] `.github/workflows/test.yml` 的 `paths-filter` 是否涵盖所有 package
-- [ ] `npm run typecheck && npm run lint && npm test` 全部通过
-- [ ] `npm run check:dev-deps` 通过（devDependencies 与根 `package.json` 一致）
-- [ ] `npm run check:host-deps` 通过（宿主提供包未写入 `dependencies`，import 的宿主提供包已在 `peerDependencies` 声明）
-- [ ] `npm run check:license` 通过（全仓单一 `LICENSE`，各包 `license` 字段与根一致，包内无副本）
+- [ ] `pnpm run typecheck && pnpm run lint && pnpm test` 全部通过
+- [ ] `pnpm run check:host-deps` 通过（宿主提供包未写入 `dependencies`，import 的宿主提供包已在 `peerDependencies` 声明）
+- [ ] `pnpm run check:license` 通过（全仓单一 `LICENSE`，各包 `license` 字段与根一致，包内无副本）
 
 ### 常见重构项
 
@@ -645,9 +626,9 @@ npm 的 `package.json` 没有 `extends`/继承机制。workspaces 发现、`npm 
 |------|------|
 | 统一 tsconfig | 确认所有 Extension 包的 `tsconfig.json` 内容一致 |
 | 统一 vitest.config | 确认所有 Extension 包的配置一致 |
-| 批量升级依赖 | 修改根 `package.json` 的 devDependencies 版本，同步各 Extension 包版本串，`npm install` 全仓更新，`npm run check:dev-deps` 校验一致 |
-| 新增 workspace | 根 `package.json` + CI + vitest 三处注册 |
-| 移除 package | 反向操作，同步清理上述四处注册 |
+| 批量升级依赖 | 修改 `pnpm-workspace.yaml` 的 `catalog` 版本，`pnpm install` 全仓更新；各包写的是 `catalog:`，无需逐包改 |
+| 新增 workspace | `pnpm-workspace.yaml` 的 `packages` + CI 的 `paths-filter` + 根 `vitest.config.ts` 的 `projects` 三处注册（`check:host-deps` / `check:license` 自动覆盖新包） |
+| 移除 package | 反向操作，同步清理上述三处注册 |
 | 修改 peerDependencies 版本下限 | 逐一修改各 package 的 `package.json` |
-| 新增对宿主提供包的 import | 在 `peerDependencies` 声明（`typebox` 系用 `*`），`devDependencies` 固定具体版本，`npm run check:host-deps` 校验 |
+| 新增对宿主提供包的 import | 在 `peerDependencies` 声明（`typebox` 系用 `*`），`devDependencies` 固定具体版本，`pnpm run check:host-deps` 校验 |
 | 统一 scripts | 确保所有 Extension 包有同样的 test / typecheck / lint / format 脚本名 |

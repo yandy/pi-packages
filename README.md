@@ -126,17 +126,17 @@ All of them require **pi >= 1.5.0**. pi does not validate that peer floor when i
 
 ## Development
 
-This repository is an npm workspaces monorepo.
+This repository is a pnpm workspaces monorepo.
 
 ```bash
-npm ci                    # Install all dependencies (root + all workspaces)
-npm run typecheck         # Type-check all packages
-npm run lint              # Biome lint
-npm run format            # Format all packages
-npm test                  # Run all tests
+pnpm install              # Install all dependencies (root + all workspaces)
+pnpm run typecheck        # Type-check all packages
+pnpm run lint             # Biome lint
+pnpm run format           # Format all packages
+pnpm test                 # Run all tests
 ```
 
 ## License
 
 MIT — the single [LICENSE](./LICENSE) at the repository root covers every package in this monorepo.
-Packages do not keep their own copy: `prepack` injects the root license into each published tarball.
+Packages do not keep their own copy: `pnpm publish` packs the root license into each published tarball.

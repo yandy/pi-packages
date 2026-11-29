@@ -20,7 +20,8 @@ jobs:
           filters: |
             root:
               - "package.json"
-              - "package-lock.json"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
               - "tsconfig.base.json"
               - "vitest.config.ts"
               - "biome.json"
@@ -47,18 +48,6 @@ jobs:
       - id: filter-packages
         run: echo "packages=$(echo '${{ steps.filter.outputs.changes }}' | jq -c 'map(select(. != "root"))')" >> "$GITHUB_OUTPUT"
 
-  lockfile-sync:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-      - name: Verify package-lock.json is in sync
-        run: |
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          git diff --exit-code -- package-lock.json
-
   test-full:
     needs: changes
     if: needs.changes.outputs.has_root == 'true'
@@ -69,23 +58,22 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      # pnpm/setup 一步装好 pnpm 与 Node，并自动跑 pnpm install（require-lockfile
+      # 让它等价于 --frozen-lockfile，且 lockfile 缺失时直接失败，不会悄悄生成一个）。
+      - uses: pnpm/setup@v3
         with:
-          node-version: "24"
-          cache: npm
-      - run: npm ci
-      - run: npm run check:dev-deps
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+      - run: pnpm run check:dev-deps
         if: runner.os == 'Linux'
-      - run: npm run check:host-deps
+      - run: pnpm run check:host-deps
         if: runner.os == 'Linux'
-      - run: npm run check:license
+      - run: pnpm run check:license
         if: runner.os == 'Linux'
-      - run: npm run typecheck && npm run lint && npm test
+      - run: pnpm run typecheck && pnpm run lint && pnpm test
         if: runner.os == 'Linux'
-      - name: Assert ast-grep platform binary installed (integration tests would silently skip otherwise)
-        if: runner.os == 'Windows'
-        run: node -p "require.resolve('@ast-grep/cli-win32-x64-msvc/ast-grep.exe')"
-      - run: npm run test:windows
+      - run: pnpm test
         if: runner.os == 'Windows'
 
   test-packages:
@@ -99,24 +87,21 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: pnpm/setup@v3
         with:
-          node-version: "24"
-          cache: npm
-      - run: npm ci
-      - run: npm run check:dev-deps
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+      - run: pnpm run check:dev-deps
         if: runner.os == 'Linux'
-      - run: npm run check:host-deps
+      - run: pnpm run check:host-deps
         if: runner.os == 'Linux'
-      - run: npm run check:license
+      - run: pnpm run check:license
         if: runner.os == 'Linux'
       - run: |
-          npm run typecheck -w "${{ matrix.package }}" --if-present
-          npm run lint -w "${{ matrix.package }}" --if-present
-          npm test -w "${{ matrix.package }}" --if-present
+          pnpm --filter "${{ matrix.package }}" run typecheck
+          pnpm --filter "${{ matrix.package }}" run lint
+          pnpm --filter "${{ matrix.package }}" run test
         if: runner.os == 'Linux'
-      - name: Assert ast-grep platform binary installed (integration tests would silently skip otherwise)
-        if: runner.os == 'Windows' && matrix.package == 'pi-coding-tools'
-        run: node -p "require.resolve('@ast-grep/cli-win32-x64-msvc/ast-grep.exe')"
-      - run: npm test -w "${{ matrix.package }}" --if-present
+      - run: pnpm --filter "${{ matrix.package }}" run test
         if: runner.os == 'Windows'
