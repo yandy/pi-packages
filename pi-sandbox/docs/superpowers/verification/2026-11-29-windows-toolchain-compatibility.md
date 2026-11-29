@@ -7,6 +7,7 @@
 - N 是直接继承宿主令牌的正常对照。R 保留 restricting SID、Medium integrity，只授 capability DACL。I 不含 restricting SID、不使用 `WRITE_RESTRICTED`，只保留 Low integrity 对照。C 是当前实现。D 比 C 少新增 Everyone delete-deny。L 比 C 多一条 logon SID 的令牌默认 DACL full-access ACE。
 - 原先无 restricting SID 但保留全部 flags 的令牌不能完成 DLL 初始化，因此不作为正常对照；N/I 使用上述有效路径。R 与 C 的比较分离 integrity，C 与 D/L 的比较分别分离 deny ACE 和默认 DACL。
 - Node 同时读取 `spawnSync().error/status` 与异步 `spawn` 的 error/exit；Schannel 直接调用 `AcquireCredentialsHandleW`；MSYS 只执行 `sh.exe -c exit 0`。
+- MSYS 矩阵只接受原生 PowerShell 中的结果。Git Bash 父进程会持有 MSYS 共享对象，使 Low-only 对照受到既有对象影响；Node/Schannel 与 MSYS 因此分别运行并各自断言。
 
 ## #308 / #310 变体矩阵
 
@@ -42,6 +43,34 @@ C 与 L 的结果一致：
 - **#310 MSYS：需兜底。** 与 Schannel 具有相同的 R/I/C/D/L 分组；默认 DACL 补丁不能修复 signal pipe。
 - 本阶段只验证 TLS 与 MSYS 两个组成故障，没有读取凭据、调用凭据助手或执行远端写；不能据此声称完整 `git push` 已恢复。
 
-## #307
+## #307 pnpm 变体矩阵
 
-isolated 变体矩阵与结论将在下一阶段追加。
+每个变体、每个 linker 都使用只含 `@earendil-works/pi-ai@1.5.0` 的全新项目，运行 `pnpm install --ignore-scripts`。N 使用宿主全局 store；其余变体使用各自项目内的隔离 store。关键的 R/I 对照具有相同的 project-local store 形态，不把 store 位置作为根因。
+
+| 变体 | isolated | hoisted 控制 |
+|---|---|---|
+| N | exit 0 | exit 0 |
+| R | exit 0 | exit 0 |
+| I | `0xC00000FD` stack overflow | exit 0 |
+| C | `0xC00000FD` stack overflow | exit 0 |
+| D | `0xC00000FD` stack overflow | exit 0 |
+| L | `0xC00000FD` stack overflow | exit 0 |
+
+- restricting SID 在 R 下不足以触发崩溃；Low-only 的 I 反而稳定复现，因此 #307 的触发机制是 **Low integrity**，不是 #308/#310 的 restricting-SID 机制。
+- delete-deny（D）和额外 logon 默认 DACL（L）均不改变结果。
+- 本实验没有取得 Rust 调用栈，不能进一步声称是 pnpm 的某个内部函数；isolated 与 hoisted 的行为差异是实测结论。
+
+### 为什么不能直接移除 Low
+
+在临时目录上验证普通授权根外写入与 Everyone-writable Medium 目录写入：
+
+| 变体 | workspace | 普通根外目录 | Everyone-writable Medium 目录 |
+|---|---|---|---|
+| N | 允许 | 允许（正常宿主对照） | 允许 |
+| R | 允许 | 拒绝 | **允许** |
+| I | 允许 | 拒绝 | 拒绝 |
+| C | 允许 | 拒绝 | 拒绝 |
+
+R 虽修复 pnpm isolated，但会重新开放 Low 当前阻断的环境性写权限，因此不是安全修复。
+
+**#307：需兜底。** 在当前约束下不修改完整性级别，不自动改写 linker；对 pnpm isolated 的 `0xC00000FD` 提供准确分类与一次性提权。
