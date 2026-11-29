@@ -9,12 +9,14 @@
  * - prepack 的注入位置 `<pkg>/LICENSE` 必须被 .gitignore 忽略，否则残留副本可能被提交；
  * - 每个 workspace 必须挂 prepack/postpack 的 license.mjs 钩子，否则发布出的 tarball 里没有 LICENSE。
  *
- * 用法：npm run check:license
+ * 用法：pnpm run check:license
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { readWorkspaceDirs } from "./lib/workspaces.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -78,8 +80,7 @@ if (typeof rootSpdx !== "string" || rootSpdx.length === 0) {
 	}
 }
 
-const workspaces = Array.isArray(rootPkg.workspaces) ? rootPkg.workspaces : [];
-if (workspaces.length === 0) problems.push("根 package.json 没有 workspaces，无法校验各包 license");
+const workspaces = readWorkspaceDirs(repoRoot);
 
 const tracked = gitLsFiles();
 

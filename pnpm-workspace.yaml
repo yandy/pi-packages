@@ -1,0 +1,28 @@
+packages:
+  - pi-ask-user
+  - pi-coding-tools
+  - pi-context-insight
+  - pi-notify
+  - pi-sandbox
+  - pi-subagents
+  - pi-todo
+  - pi-vision-tools
+  - pi-web-tools
+
+# strictDepBuilds 在 pnpm 12 默认就是 true，不重复声明。
+# 未审批的构建脚本会让安装直接失败，占位条目由 pnpm 自动写入，需逐个改成布尔值。
+allowBuilds:
+  "@ast-grep/cli": false # 真二进制经平台包解析（见 pi-coding-tools/src/ast-grep/binary.ts），不需要它的 postinstall
+  koffi: true # pi-sandbox 的 FFI 原生插件，必须编译
+  "@google/genai": false # 仅打印/自检类安装脚本，运行时不依赖其产物
+  protobufjs: false # 仅 CLI 包装，运行时不依赖其安装脚本产物
+
+catalog:
+  "@biomejs/biome": ^2.6.8
+  "@types/node": ^26.6.6
+  typescript: ~7.0.2
+  vitest: ^5.1.1
+  "@earendil-works/pi-ai": 1.5.0
+  "@earendil-works/pi-coding-agent": 1.5.0
+  "@earendil-works/pi-tui": 1.5.0
+  typebox: ^1.4.7
