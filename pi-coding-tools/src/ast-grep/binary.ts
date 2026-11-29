@@ -30,7 +30,8 @@ const PLATFORM_PACKAGE_MAP: Record<string, string> = {
 	"win32-arm64": "@ast-grep/cli-win32-arm64-msvc",
 };
 
-function getPlatformPackageName(): string | null {
+/** 当前平台对应的 ast-grep 平台包名；未知平台返回 null（导出仅供单测）。 */
+export function getPlatformPackageName(): string | null {
 	return PLATFORM_PACKAGE_MAP[`${process.platform}-${process.arch}`] ?? null;
 }
 
@@ -63,12 +64,22 @@ function findBinaryInCliPackage(binaryName: string): string | null {
 	return null;
 }
 
-function findBinaryInPlatformPackage(): string | null {
+/**
+ * 平台 npm 包里的 `ast-grep` 二进制。
+ *
+ * 解析起点是 `@ast-grep/cli` 所在目录，而不是本包目录：平台包是该包的 optional 依赖，
+ * 在 pnpm 的 isolated 布局下与它做邻居（只在 `.pnpm/` 里），从本包目录的解析链走不进去，
+ * `require.resolve` 会直接抛错；npm 时代能成是因为它是平铺到仓库根的。
+ *
+ * `cliDirectory` 仅供单测注入具体布局，生产调用不传。
+ */
+export function findBinaryInPlatformPackage(cliDirectory?: string): string | null {
 	const platformPackage = getPlatformPackageName();
-	if (!platformPackage) return null;
+	if (platformPackage === null) return null;
 	try {
 		const require = createRequire(import.meta.url);
-		const packageJsonPath = require.resolve(`${platformPackage}/package.json`);
+		const from = cliDirectory ?? dirname(require.resolve("@ast-grep/cli/package.json"));
+		const packageJsonPath = require.resolve(`${platformPackage}/package.json`, { paths: [from] });
 		const packageDirectory = dirname(packageJsonPath);
 		const binaryName = process.platform === "win32" ? "ast-grep.exe" : "ast-grep";
 		const p = join(packageDirectory, binaryName);

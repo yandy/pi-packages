@@ -2,8 +2,8 @@ pi-coding-tools
 
 Copyright (c) 2026 yandy
 
-This package's ast-grep binary resolution logic (PATH / npm package / platform
-package / GitHub release download) is adapted from pi-ast-grep
+This package's ast-grep binary resolution logic (PATH / npm package /
+platform package) is adapted from pi-ast-grep
 (https://github.com/code-yeongyu/pi-ast-grep), MIT licensed, Copyright (c)
 Yeongyu Kim. See the ast-grep CLI itself at https://ast-grep.github.io.
 
