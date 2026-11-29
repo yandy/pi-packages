@@ -26,9 +26,7 @@
 		"test:watch": "vitest",
 		"typecheck": "tsc --noEmit",
 		"lint": "biome lint .",
-		"format": "biome format --write .",
-		"prepack": "node ../scripts/license.mjs",
-		"postpack": "node ../scripts/license.mjs --remove"
+		"format": "biome format --write ."
 	},
 	"pi": {
 		"extensions": [

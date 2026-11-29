@@ -26,9 +26,7 @@
 		"typecheck": "tsc --noEmit",
 		"lint": "biome lint .",
 		"format": "biome format --write .",
-		"clean": "rm -rf dist",
-		"prepack": "node ../scripts/license.mjs",
-		"postpack": "node ../scripts/license.mjs --remove"
+		"clean": "rm -rf dist"
 	},
 	"pi": {
 		"extensions": [
