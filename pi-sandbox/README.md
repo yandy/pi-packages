@@ -175,8 +175,8 @@ Use `~/.pi/agent/sandbox-writable.json` for those custom paths and tools without
 ## Development
 
 ```bash
-npm test              # unit + integration (integration auto-skips without a runner)
-npm run typecheck
+pnpm test              # unit + integration (integration auto-skips without a runner)
+pnpm run typecheck
 ./tests/e2e.sh
 ```
 

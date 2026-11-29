@@ -334,9 +334,9 @@ in both cases; read results through `getRecord`.
 ## Development
 
 ```bash
-npm run typecheck        # tsc --noEmit
-npm run lint             # biome lint
-npm test                 # vitest run
+pnpm run typecheck      # tsc --noEmit
+pnpm run lint           # biome lint
+pnpm test               # vitest run
 ```
 
 ## Acknowledgments

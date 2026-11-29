@@ -175,8 +175,8 @@ vcpkg cache 在 Windows 使用 `%LOCALAPPDATA%\vcpkg`，在 Linux/macOS 使用 `
 ## 开发
 
 ```bash
-npm test              # 单元 + 集成（无 runner 环境集成自动 skip）
-npm run typecheck
+pnpm test              # 单元 + 集成（无 runner 环境集成自动 skip）
+pnpm run typecheck
 ./tests/e2e.sh
 ```
 

@@ -19,7 +19,7 @@ pi install npm:@yandy0725/pi-web-tools
 pi install ./path/to/pi-web-tools
 
 # 或直接运行
-npm install
+pnpm install
 pi -e ./index.ts
 ```
 
@@ -106,10 +106,10 @@ pi -e ./index.ts
 
 ```bash
 # 从仓库根目录：
-npm ci                    # 安装全部依赖
-npm run typecheck         # 全包类型检查
-npm run lint              # Biome lint
-npm test                  # 运行全部测试
+pnpm install              # 安装全部依赖
+pnpm run typecheck        # 全包类型检查
+pnpm run lint             # Biome lint
+pnpm test                 # 运行全部测试
 
 # 包内：
 pi -e ./index.ts          # 本地运行扩展（在包目录下）

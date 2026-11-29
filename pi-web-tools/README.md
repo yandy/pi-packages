@@ -19,7 +19,7 @@ pi install npm:@yandy0725/pi-web-tools
 pi install ./path/to/pi-web-tools
 
 # Or run directly
-npm install
+pnpm install
 pi -e ./index.ts
 ```
 
@@ -106,10 +106,10 @@ Fallback triggers (chain mode only): local hard failure (network error / timeout
 
 ```bash
 # From repo root:
-npm ci                    # Install all dependencies
-npm run typecheck         # Type-check all packages
-npm run lint              # Biome lint
-npm test                  # Run all tests
+pnpm install              # Install all dependencies
+pnpm run typecheck        # Type-check all packages
+pnpm run lint             # Biome lint
+pnpm test                 # Run all tests
 
 # Package-specific:
 pi -e ./index.ts          # Run the extension locally (from this dir)
