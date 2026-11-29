@@ -13,11 +13,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      # 发布不走包缓存（setup-node 文档对 publish 的建议同样是关缓存：被投毒缓存可拿到
+      # OIDC token）。registry 用默认的 registry.npmjs.org，不靠 setup-node 生成的 .npmrc。
+      - uses: pnpm/setup@v3
         with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
+          runtime: node@24
+          cache: false
+          install: false
 
       - name: Determine package directory
         id: info

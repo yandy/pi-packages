@@ -103,7 +103,7 @@ catalog:
 
 - 删除 `workspaces` 字段（`pnpm-workspace.yaml` 是唯一来源；两者并存时 pnpm 只读后者，清单不一致会告警）。
 - devDependencies 的值改为 `catalog:`。
-- 新增 `"packageManager": "pnpm@12.23.0"`（`pnpm/action-setup` 不传 `version` 时读它）与 `"engines": { "node": ">=24" }`。
+- 新增 `"packageManager": "pnpm@12.23.0"`（`pnpm/setup` 不传 `version` 时读它）与 `"engines": { "node": ">=24" }`。
 - `private: true` 保留。
 
 `scripts/check-dev-deps.mjs` 删除后，还需要包列表的两个脚本（`check-host-deps.mjs`、`check-license.mjs`）改为共用 `scripts/lib/workspaces.mjs`：解析 `pnpm-workspace.yaml` 的 `packages:` 列表、校验每个目录都有 `package.json`，解析失败或结果为空时以非零码退出（不静默跳过检查）。
@@ -125,13 +125,13 @@ catalog:
 
 - 删除 `package-lock.json`，由 `pnpm install` 生成并提交 `pnpm-lock.yaml`。
 - `test.yml`：
-  - 新增 `pnpm/action-setup@v6`（不传 `version`，读 `packageManager`），置于 `actions/setup-node` 之前；`setup-node` 的 `cache` 从 `npm` 改为 `pnpm`。
+  - 用 `pnpm/setup@v3`（`runtime: node@24`、`cache: true`、`require-lockfile: true`）一步装好 pnpm 与 Node 并自动 `pnpm install --frozen-lockfile`；**不再需要 `actions/setup-node`** —— registry 用 pnpm 的默认值 `registry.npmjs.org`，`setup-node` 的 `registry-url` 只是把默认值写进一个 runner 临时 `.npmrc`。`require-lockfile` 顺带补上了「lockfile 缺失时 `pnpm install` 会静默解析生成一个」这个缺口。
   - `npm ci` → `pnpm install --frozen-lockfile`。
   - `paths-filter` 的 `root`：`package-lock.json` → `pnpm-lock.yaml`，并加 `pnpm-workspace.yaml`。
   - **删除 `lockfile-sync` job**（理由见 §7）。
   - `test-full` / `test-packages` 的 `npm run ... -w <pkg>` → `pnpm --filter <pkg> run ...`，`--if-present` 去掉。
   - 删除两条 `node -p "require.resolve('@ast-grep/cli-win32-x64-msvc/ast-grep.exe')"` 步骤（§4）。
-- `publish.yml`：`pnpm/action-setup@v6` + `pnpm install --frozen-lockfile` + `pnpm --filter <dir> publish --provenance --access public --no-git-checks --publish-wait-timeout 600000`。tag → 目录的 `case` 匹配逻辑不改。
+- `publish.yml`：`pnpm/setup@v3`（`cache: false`、`install: false`，发布不缓存 store：被投毒缓存可拿到 OIDC token）+ `pnpm install --frozen-lockfile` + `pnpm --filter <dir> publish --provenance --no-git-checks --publish-wait-timeout 600000`。tag → 目录的 `case` 匹配逻辑不改。
 
 ### 4. ast-grep 二进制解析（唯一源码改动，含一条被 pnpm 掐断的依赖前提）
 

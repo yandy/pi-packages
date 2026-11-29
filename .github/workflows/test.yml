@@ -58,12 +58,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      # pnpm/setup 一步装好 pnpm 与 Node，并自动跑 pnpm install（require-lockfile
+      # 让它等价于 --frozen-lockfile，且 lockfile 缺失时直接失败，不会悄悄生成一个）。
+      - uses: pnpm/setup@v3
         with:
-          node-version: "24"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          runtime: node@24
+          cache: true
+          require-lockfile: true
       - run: pnpm run check:dev-deps
         if: runner.os == 'Linux'
       - run: pnpm run check:host-deps
@@ -86,12 +87,11 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/setup@v3
         with:
-          node-version: "24"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          runtime: node@24
+          cache: true
+          require-lockfile: true
       - run: pnpm run check:dev-deps
         if: runner.os == 'Linux'
       - run: pnpm run check:host-deps
