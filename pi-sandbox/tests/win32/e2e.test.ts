@@ -263,7 +263,8 @@ function psLiteral(value: string): string {
 
 /**
  * Grandchild probe run inside the confined child: one spawn with `stdio:'pipe'`
- * (creates anonymous pipes — the documented §4.6/§7 EPERM boundary) and one
+ * (creates named pipes whose client-end reopen is denied by the restricted
+ * token's double access check — the measured #308 boundary) and one
  * with `stdio:'ignore'` (no pipe — must still work). The probe reports the raw
  * outcome; the test asserts the outcome, not Node's errno spelling.
  */
@@ -732,10 +733,11 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 			ignoredStatus: number | null;
 			ignoredErrorCode: string | null;
 		};
-		// Documented `EPERM` boundary (design §4.6/§7): a grandchild with
-		// `stdio:'pipe'` cannot create its anonymous pipes under the restricted
-		// token. Node's errno spelling may vary, so assert the outcome — the
-		// piped spawn did not succeed — not the error string.
+		// Measured #308 boundary: `stdio:'pipe'` creates named pipes whose
+		// default security descriptor does not grant a restricting SID the
+		// client-end write access. The token's default DACL does not replace
+		// that named-pipe descriptor. Node's errno spelling may vary, so assert
+		// the failed spawn outcome rather than the error string.
 		const pipedSpawned = report.pipedStatus === 0 && report.pipedErrorCode === null;
 		expect(pipedSpawned, `piped-stdio grandchild unexpectedly spawned: ${line}`).toBe(false);
 		expect(report.pipedErrorCode, `no error reported for the piped spawn: ${line}`).not.toBeNull();

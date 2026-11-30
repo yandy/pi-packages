@@ -147,17 +147,17 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 							return;
 						}
 						if (confined.compatibilityBackend === "windows-acl") {
-						const compatibility = classifyWindowsCompatibility(command, code, stderrTail);
-						if (compatibility !== undefined) {
-							opts.onDenial?.();
-							execOpts.onData(Buffer.from(
-								`\n${windowsCompatibilityMarker(compatibility)}\n${escalationHintMarker("command")}\n`,
-							));
-							resolve({ exitCode: code });
-							return;
+							const compatibility = classifyWindowsCompatibility(command, code, stderrTail);
+							if (compatibility !== undefined) {
+								opts.onDenial?.();
+								execOpts.onData(
+									Buffer.from(`\n${windowsCompatibilityMarker(compatibility)}\n${escalationHintMarker("command")}\n`),
+								);
+								resolve({ exitCode: code });
+								return;
+							}
 						}
-					}
-					if (classifyDenial(code, stderrTail, confined.denialSignatures)) {
+						if (classifyDenial(code, stderrTail, confined.denialSignatures)) {
 							opts.onDenial?.();
 							execOpts.onData(Buffer.from(`\n${sandboxDenialMarker(opts.mode)}\n${escalationHintMarker("command")}\n`));
 						}
