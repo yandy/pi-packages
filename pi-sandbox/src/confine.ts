@@ -27,6 +27,8 @@ export interface ConfinedArgv {
 	enforcement: SandboxEnforcement;
 	/** 该后端的拒绝方言：被沙箱拒绝的文件效果在该后端下产生的 stderr 子串。 */
 	denialSignatures: readonly string[];
+	/** 仅 windows-acl 设置；间接系统兼容性失败由专用分类器识别。 */
+	compatibilityBackend?: "windows-acl";
 	runnerFailureRules: readonly RunnerFailureRule[];
 }
 
@@ -158,6 +160,7 @@ export function confine(
 		enforcement: selected.enforcement,
 		denialSignatures: DENIAL_SIGNATURES[selected.runner],
 		runnerFailureRules: RUNNER_FAILURE_RULES[selected.runner],
+		...(selected.runner === "windows-acl" ? { compatibilityBackend: "windows-acl" as const } : {}),
 	};
 }
 

@@ -11,6 +11,7 @@ import {
 } from "./confine";
 import { escalationHintMarker, sandboxDenialMarker } from "./escalation";
 import type { ConfinedSandboxMode, SandboxMode } from "./policy";
+import { classifyWindowsCompatibility, windowsCompatibilityMarker } from "./windows-compatibility";
 
 export type SpawnFn = (program: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
@@ -145,7 +146,18 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 							reject(new SandboxUnavailableError(opts.mode as ConfinedSandboxMode, fatal));
 							return;
 						}
-						if (classifyDenial(code, stderrTail, confined.denialSignatures)) {
+						if (confined.compatibilityBackend === "windows-acl") {
+						const compatibility = classifyWindowsCompatibility(command, code, stderrTail);
+						if (compatibility !== undefined) {
+							opts.onDenial?.();
+							execOpts.onData(Buffer.from(
+								`\n${windowsCompatibilityMarker(compatibility)}\n${escalationHintMarker("command")}\n`,
+							));
+							resolve({ exitCode: code });
+							return;
+						}
+					}
+					if (classifyDenial(code, stderrTail, confined.denialSignatures)) {
 							opts.onDenial?.();
 							execOpts.onData(Buffer.from(`\n${sandboxDenialMarker(opts.mode)}\n${escalationHintMarker("command")}\n`));
 						}

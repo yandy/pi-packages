@@ -219,6 +219,7 @@ describe("windows-acl dialect", () => {
 		// 显式字面量：锁定方言内容与顺序，以及 127 exit 门控（不能只跟导出表互等，否则缺键时 undefined===undefined 假阳性）
 		expect(confined.denialSignatures).toEqual(["access is denied", "access to the path", "permission denied", "operation not permitted"]);
 		expect(confined.runnerFailureRules).toEqual([{ allowedExitCodes: [127], fatalSignatures: ["windows-acl-run: "] }]);
+		expect(confined.compatibilityBackend).toBe("windows-acl");
 		expect(confined.denialSignatures).toEqual(DENIAL_SIGNATURES["windows-acl"]);
 		expect(confined.runnerFailureRules).toEqual(RUNNER_FAILURE_RULES["windows-acl"]);
 	});

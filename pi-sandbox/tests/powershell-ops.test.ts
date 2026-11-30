@@ -113,6 +113,80 @@ describe("powershell sandbox ops", () => {
 		expect(chunks.map((c) => c.toString()).join("")).toContain("[sandbox: file access denied");
 	});
 
+	it("records a Windows compatibility limit with a dedicated marker and escalation hint", async () => {
+		const onDenial = vi.fn();
+		const spawnFn = vi.fn(() => {
+			const child = fakeChild();
+			queueMicrotask(() => {
+				child.stderr.emit("data", Buffer.from("Error: spawn EPERM"));
+				child.emit("close", 1);
+			});
+			return child as unknown as ChildProcess;
+		});
+		const ops = createSandboxPowerShellOps({
+			mode: "workspace-write",
+			workspaceRoot: "C:\\ws",
+			platform: "win32",
+			spawnFn: spawnFn as never,
+			onDenial,
+			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
+			hooks: { platform: "win32", windowsAclRung: () => ({ node: "C:\\node.exe", runner: "runner.js" }) },
+		});
+		const chunks: Buffer[] = [];
+		await ops.exec("node script.js", cwd, { onData: (b) => chunks.push(b) });
+		const output = chunks.map((chunk) => chunk.toString()).join("");
+		expect(onDenial).toHaveBeenCalledTimes(1);
+		expect(output).toContain("Windows compatibility limitation (node-piped-spawn)");
+		expect(output).toContain("escalation available");
+		expect(output).not.toContain("file access denied");
+	});
+
+	it("prioritizes runner failure over compatibility classification", async () => {
+		const onDenial = vi.fn();
+		const spawnFn = vi.fn(() => {
+			const child = fakeChild();
+			queueMicrotask(() => {
+				child.stderr.emit("data", Buffer.from("windows-acl-run: CreateProcessAsUserW failed\nError: spawn EPERM"));
+				child.emit("close", 127);
+			});
+			return child as unknown as ChildProcess;
+		});
+		const ops = createSandboxPowerShellOps({
+			mode: "workspace-write",
+			workspaceRoot: "C:\\ws",
+			platform: "win32",
+			spawnFn: spawnFn as never,
+			onDenial,
+			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
+			hooks: { platform: "win32", windowsAclRung: () => ({ node: "C:\\node.exe", runner: "runner.js" }) },
+		});
+		await expect(ops.exec("node script.js", cwd, { onData: () => {} })).rejects.toThrow(/SANDBOX_UNAVAILABLE/);
+		expect(onDenial).not.toHaveBeenCalled();
+	});
+
+	it("does not record ordinary nonzero failures as compatibility denials", async () => {
+		const onDenial = vi.fn();
+		const spawnFn = vi.fn(() => {
+			const child = fakeChild();
+			queueMicrotask(() => {
+				child.stderr.emit("data", Buffer.from("ordinary command failure"));
+				child.emit("close", 1);
+			});
+			return child as unknown as ChildProcess;
+		});
+		const ops = createSandboxPowerShellOps({
+			mode: "workspace-write",
+			workspaceRoot: "C:\\ws",
+			platform: "win32",
+			spawnFn: spawnFn as never,
+			onDenial,
+			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
+			hooks: { platform: "win32", windowsAclRung: () => ({ node: "C:\\node.exe", runner: "runner.js" }) },
+		});
+		await ops.exec("node script.js", cwd, { onData: () => {} });
+		expect(onDenial).not.toHaveBeenCalled();
+	});
+
 	it("reports a PowerShell-specific message when cwd does not exist (never bash's)", async () => {
 		const spawnFn = vi.fn(() => {
 			const child = fakeChild();
