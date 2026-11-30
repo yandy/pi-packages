@@ -7,9 +7,9 @@ import {
 	ESCALATION_OPTIONS,
 	escalationAppliedMarker,
 	escalationHintMarker,
-	escalationIgnoredMarker,
 	isStrictlyWider,
 	normalizeEscalationValue,
+	proactiveEscalationRateLimitedMarker,
 	sandboxDenialMarker,
 	sanitizeDenialReason,
 	stripEscalationPlaceholders,
@@ -177,9 +177,9 @@ describe("markers", () => {
 			'[sandbox: this call ran with a one-shot escalation to "danger-full-access"; the approval covered this call only — later calls are confined again]',
 		);
 	});
-	it("ignored marker names the mode and points at the denial-first contract", () => {
-		expect(escalationIgnoredMarker("workspace-write")).toBe(
-			'[sandbox: escalation fields were ignored — no sandbox denial was recorded for this session, so this call ran under "workspace-write" mode. Send escalation fields only when retrying a call that just returned a denial marker.]',
+	it("proactive rate-limit marker names the mode, says no prompt was shown and closes the retry loop", () => {
+		expect(proactiveEscalationRateLimitedMarker("workspace-write")).toBe(
+			'[sandbox: proactive escalation was rate-limited — no approval prompt was shown; the call ran under "workspace-write" mode. Do not retry it proactively or rewrite it to bypass the sandbox. If a confined call returns a denial marker, retry that exact call once with escalation.]',
 		);
 	});
 });

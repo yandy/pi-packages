@@ -10,7 +10,7 @@
 
 目标是让常用工具原生命令在 `workspace-write` 下直接工作，无需用户逐个维护 `sandbox-writable.json`，也无需模型修改环境变量、CLI flag 或配置文件。授权对象是工具的**持久化存储**，不只是名称中带有 cache 的目录。
 
-denial-first 仍是所有未覆盖写入的默认协议：不开放任意命令的主动提权，避免所有调用都预先申请 `danger-full-access`。
+未覆盖写入的提权准入以 `2026-11-30-proactive-escalation-rate-limit-design.md` 为准：denial 后的原样重试走快速通道，无 denial 的主动请求受进程级令牌桶限制（容量 3、每 5 分钟补 1、父子会话共享）。存储授权本身不依赖提权，也不引入逐命令/逐目录的权限收缩。
 
 ## 2. 目标、非目标与反目标
 
@@ -29,7 +29,7 @@ denial-first 仍是所有未覆盖写入的默认协议：不开放任意命令�
 - 不执行 `npm config get`、`uv cache dir`、`go env` 等外部工具，不读取工具配置文件来推导路径。
 - 不支持 CLI 参数、项目配置或 `go env -w` 等持久配置里的自定义存储路径；这些仍由用户显式加入 `sandbox-writable.json`。
 - 不开放用户配置、凭据、全局安装前缀、PATH 上的 bin/shim 目录。
-- 不引入主动提权、存储级审批参数或新的权限模式；既有 denial-first 不变。
+- 不引入主动提权、存储级审批参数或新的权限模式；提权准入沿用当前双轨语义（denial 快速通道 + 主动令牌桶）不变。
 - 不改变 read-only、danger-full-access、网络、GPU、拒绝分类或 Windows ACL 回收语义。
 - 不追求首版覆盖所有语言与包管理器；档案必须可独立扩充。
 
@@ -57,7 +57,7 @@ denial-first 仍是所有未覆盖写入的默认协议：不开放任意命令�
 
 ### D. 提示词或主动提权替代内置授权
 
-现有提示词已经禁止 ENV/flag/config 重定向；继续加强措辞不能提供强制保证。允许模型预见到写入就主动提权会破坏 denial-first，重新产生审批泛滥。排除其作为本需求的替代；提示词继续覆盖未内置工具。
+现有提示词已经禁止 ENV/flag/config 重定向；继续加强措辞不能提供强制保证。主动提权受进程级令牌桶限制（2026-11-30），只能整档放宽且需用户逐次审批，不能替代逐目录的内置存储授权。排除其作为本需求的替代；提示词继续覆盖未内置工具。
 
 ## 4. 核心模型
 
@@ -198,7 +198,7 @@ Gradle 只开放 `caches/`、`daemon/`、`jdks/`、`wrapper/dists/`。不开放 
 - 只有生效模式为 `workspace-write` 时才创建；read-only、danger-full-access、`/permission` 均不写宿主。
 - 每次调用对 plan 的全部候选重新检查；缺失时使用宿主扩展进程的 `mkdirSync(path, {recursive:true})`，只创建最终具名存储根及必要父目录，不修改工具环境。
 - 创建后 `statSync().isDirectory()` + `realpathSync.native`，再 canonical 去重。已物化根被删除后于下次调用重建，绝不把不存在根交给 bwrap/windows-acl。
-- 创建、校验或 realpath 失败：经现有配置告警通道按根报告一次，省略该根，其余根和命令仍 confined 执行。真正需要该目录的命令可在沙箱内失败，再走既有 denial-first；后续调用可重试物化。
+- 创建、校验或 realpath 失败：经现有配置告警通道按根报告一次，省略该根，其余根和命令仍 confined 执行。真正需要该目录的命令可在沙箱内失败，再走当前提权准入（denial 快速通道或主动请求）；后续调用可重试物化。
 - Windows runner 对最终授予根仍按既有规则 fail-closed；本设计不隐藏 ACL 错误，不在命令可能已运行后重试。
 - Windows 首次给已有大存储树授权时，`grantWrite` 会在**独立 runner 进程**同步传播 ACE/Low 标签，可能明显延长当次命令，但不阻塞 pi 扩展进程的事件循环；后续调用命中精确 ACE 快路径。物化侧只创建目录，不遍历存储树，也不另加目录大小上限或递归扫描。
 
@@ -239,7 +239,7 @@ tool storage: off
 - 测试注入拆成两个独立缝：`_extraRoots` 只替换手工配置根，`_toolStorageRoots` 只替换内置物化根；两者都存在时才做并集断言。既有无关用例显式注入 `_toolStorageRoots: []`（或 `toolStorage:false`），包括直接调用 `createSandboxTools` 的 smoke/forwarding/prompt 测试，绝不回退真实 PATH/HOME。只有专门的真实集成用例启用生产检测。
 - `index.ts`：`/permission` 使用只检测、不物化的 plan 显示档案；相关单测通过临时 PATH/HOME 与显式关闭配置隔离宿主。
 - `src/policy.ts`、`src/fence.ts`、`src/runners.ts`、`src/win32/*` 无需新授权语义；最终内置根就是现有 `extraRoots`。
-- `src/tools.ts` 的 ENV 重定向禁令及 denial-first 提示保持不变。
+- `src/tools.ts` 的 ENV 重定向禁令不变；提权提示按双轨准入措辞（2026-11-30 §7）。
 
 自定义 `runnerCommand` 也经现有 bwrap profile 获得相同根，不形成例外。
 

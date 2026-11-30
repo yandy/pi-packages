@@ -9,6 +9,7 @@ import { createPermissionState } from "../src/permission";
 import { resolveCall } from "../src/tools";
 import { processHasUI, resetConfigWarningStateForTests, takeConfigWarnings } from "../src/config-warnings";
 import { getEscalationBroker, resetEscalationBrokerForTests } from "../src/escalation-broker";
+import { resetProactiveEscalationLimiterForTests } from "../src/proactive-escalation-limiter";
 import { processPermissionState, type PermissionState } from "../src/permission";
 import { aclSkillPaths } from "../src/win32/skill-paths";
 import { resetToolStoragePlanCache } from "../src/tool-storage/detect";
@@ -43,6 +44,7 @@ afterEach(() => {
 	for (const state of freshPermissionStates.splice(0)) state.override = null; // T15 修订：resetModules 后重取的新实例同样复位
 	resetEscalationBrokerForTests(); // 审批通道注册表同为进程级单例，必须复位
 	resetDenialLedgerForTests();
+	resetProactiveEscalationLimiterForTests(); // 主动提权令牌桶也是进程级单例
 	resetSandboxConfigCache();
 	resetToolStoragePlanCache();
 	resetConfigWarningStateForTests();
@@ -783,6 +785,6 @@ describe("父通道 approval deadline 按父会话 ctx.mode 判定（issue #253�
 		vi.useRealTimers();
 		if (release === undefined) throw new Error("TUI approval must be pending");
 		release("Allow once");
-		await expect(tracked).resolves.toEqual({ mode: "danger-full-access", escalated: true, ignoredEscalation: false });
+		await expect(tracked).resolves.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
 	});
 });

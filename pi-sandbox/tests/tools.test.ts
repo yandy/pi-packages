@@ -14,6 +14,7 @@ import { PLACEHOLDER_KEYS } from "../src/escalation";
 import { getEscalationBroker, resetEscalationBrokerForTests } from "../src/escalation-broker";
 import { NON_TUI_APPROVAL_DEADLINE_MS } from "../src/approval-dialog";
 import { getDenialLedger, resetDenialLedgerForTests } from "../src/denial-ledger";
+import { getProactiveEscalationLimiter, resetProactiveEscalationLimiterForTests } from "../src/proactive-escalation-limiter";
 import { resetToolStoragePlanCache } from "../src/tool-storage/detect";
 
 // T14 修订（Fix 2）：把受限 pwsh ops 工厂替换成一个可识别的哨兵，使“builder 收到的 operations 是否
@@ -96,9 +97,20 @@ type ToolCtxTestDouble = {
 	};
 };
 
-/** 播种一笔前置拒绝（denial-first 门禁的放行条件）。 */
+/** 播种一笔前置拒绝（denial 快速通道的放行条件）。 */
 function seedDenial(kind: "command" | "operation" = "command", sessionId = TEST_SESSION) {
 	getDenialLedger().record(sessionId, kind);
+}
+
+/**
+ * 清空主动提权额度：满桶上连续 3 次 `tryConsume()` 成功、第 4 次失败。
+ * 每次都重新取单例（测试 reset 之后不得复用已排空的实例）。
+ */
+function drainProactiveEscalationBudget() {
+	for (let i = 1; i <= 3; i++) {
+		expect(getProactiveEscalationLimiter().tryConsume(), `token #${i} must still be available`).toBe(true);
+	}
+	expect(getProactiveEscalationLimiter().tryConsume(), "bucket must be empty after 3 successful consumes").toBe(false);
 }
 
 beforeEach(() => {
@@ -114,6 +126,7 @@ afterEach(() => {
 	vi.useRealTimers();
 	resetEscalationBrokerForTests();
 	resetDenialLedgerForTests();
+	resetProactiveEscalationLimiterForTests();
 	resetToolStoragePlanCache();
 	vi.unstubAllEnvs();
 	rmSync(dir, { recursive: true, force: true });
@@ -152,12 +165,12 @@ describe("createSandboxTools schemas", () => {
 	it("description teaches the escalation contract within the per-tool budget (β′)", () => {
 		const { deps } = makeDeps();
 		const { bash, write, edit } = createSandboxTools(deps);
-		// 跨工具规则只留一句：不提权时省略或传 JSON null，且非拒绝重试的提权会被忽略。
-		// （2026-10-02 二次修订：负向子句 `— never the string "null"` 移除，只留正向表述。）
+		// 跨工具规则只留一句：双轨准入——默认不提权，主动提权受限流约束（spec 2026-11-30 §7）。
 		for (const tool of [bash, write, edit]) {
-			expect(tool.description).toContain("omit (or JSON null) unless retrying a denial");
-			// tmp 根：win32 只有 os.tmpdir()，没有 /tmp（fence.ts 的 defaultTmpRoots）。
-			expect(tool.description).toContain("the OS temp dir");
+			expect(tool.description).toContain("omit escalation (or JSON null) by default");
+			expect(tool.description).toContain("proactive requests are rate-limited");
+			// tmp 根：win32 只有 os.tmpdir()，没有 /tmp（fence.ts 的 defaultTmpRoots）；措辞不点名具体路径。
+			expect(tool.description).toContain("OS temp dir");
 			expect(tool.description).not.toContain("/tmp");
 			// 旧版把这套协议写进每个 description（×3 重复）：不许回潮。
 			expect(tool.description).not.toContain("Writes outside the permitted roots are denied");
@@ -165,7 +178,7 @@ describe("createSandboxTools schemas", () => {
 		}
 		// /tmp 已 bind 宿主（2026-10-01 决策）→ 常驻面不再需要任何 /tmp 专属措辞。
 		for (const tool of [bash, write, edit]) expect(tool.description).not.toContain("tmpfs");
-		// 预算回归闸（β′）：三个工具的常驻增量合计 ≤ 560 chars（当前 468，改前 1281 / 首稿 546）。
+		// 预算回归闸（β′）：三个工具的常驻增量合计 ≤ 560 chars（当前 540，改前 1281 / 首稿 546）。
 		const added = [bash, write, edit].flatMap((t) =>
 			t.description.split("\n").filter((l) => l.startsWith("Sandbox:")),
 		);
@@ -211,6 +224,15 @@ describe("createSandboxTools schemas", () => {
 			expect(envAt).toBeGreaterThanOrEqual(0);
 			// 注入点在提权协议之前：protocol 行保持最后一条（`sandbox_permissions` 是模型最需要的参数名）。
 			expect(escalationAt).toBeGreaterThan(envAt);
+			// 提权协议行必须教双轨语义（spec 2026-11-30 §7）：主动请求受限流、denial 重试不受限、
+			// 限流后按当前档继续且不得改写命令绕行、Deny/无通道时停止并解释。
+			const escalation = guidelines[escalationAt];
+			expect(escalation).toContain("never add it defensively");
+			expect(escalation).toContain("denial retries do not consume the proactive budget");
+			expect(escalation).toContain("do not rewrite the call to bypass the sandbox");
+			expect(escalation).toContain("stop and explain");
+			// 旧 denial-only 准入禁令不得回潮（现在主动提权是合法路径，只是受限流约束）。
+			expect(escalation).not.toContain("Never send escalation fields before a denial");
 			const rule = guidelines[envAt];
 			// A-only（无检测/拒绝兜底）：三类绕行路线必须在措辞里点名，否则规则管不住 flag 与配置文件路线。
 			expect(rule).toContain("XDG_CACHE_HOME");
@@ -223,6 +245,27 @@ describe("createSandboxTools schemas", () => {
 			expect(rule).toContain("unless the user explicitly asked");
 			// 预算回归闸：跨工具去重后 system rules 只多这一条，长度与既有 ESCALATION_GUIDELINE 同量级。
 			expect(rule.length).toBeLessThanOrEqual(700);
+		}
+	});
+
+	it("常驻提示不暴露主动额度：容量、补充周期与剩余额度不得进模型可见面", () => {
+		const { deps } = makeDeps();
+		const { bash, write, edit } = createSandboxTools(deps);
+		// 数值闸与剩余额度表述闸（spec 2026-11-30 §7）：常驻面只讲"主动请求受限流"，具体容量、
+		// 补充周期、剩余次数一概只在实现与按需标记里——写进常驻面模型就会照着数字规划"还够几次提权"。
+		const numeric = /\d/;
+		const quotaWording = /\bremaining\b|\btokens? (?:left|remaining)\b|\brefills?\b|\bbucket\b|\bquota\b|\bcapacity\b/i;
+		for (const tool of [bash, write, edit]) {
+			// 只钉沙箱自己追加的那一行：base description 由宿主提供，措辞不在本仓范围内。
+			const sandboxLine = (tool.description ?? "").split("\n").find((line) => line.startsWith("Sandbox:"));
+			expect(sandboxLine).toBeDefined();
+			expect(sandboxLine).not.toMatch(numeric);
+			expect(sandboxLine).not.toMatch(quotaWording);
+			// 同理只钉本仓那一条 escalation guideline：按内容定位，不依赖 base 规则的数量与顺序。
+			const escalation = (tool.promptGuidelines ?? []).filter((g) => g.includes("only when the exact call is known to require"));
+			expect(escalation).toHaveLength(1);
+			expect(escalation[0]).not.toMatch(numeric);
+			expect(escalation[0]).not.toMatch(quotaWording);
 		}
 	});
 });
@@ -277,7 +320,7 @@ describe("prepareArguments（pi 校验前的占位符剥离；edit 必须串联 
 		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
 		const prepared = bash.prepareArguments?.({ command: "ls", sandbox_permissions: "null", justification: "null" }) as never;
 		expect(await resolveCall(prepared, ctx as never, deps, "command", () => "ls"))
-			.toEqual({ mode: "workspace-write", escalated: false, ignoredEscalation: false });
+			.toEqual({ mode: "workspace-write", escalated: false, rateLimitedEscalation: false });
 		expect(ctx.ui.select).not.toHaveBeenCalled();
 	});
 });
@@ -297,14 +340,14 @@ describe("resolveCallMode", () => {
 	});
 	it("resolveCall flags a genuine one-shot escalation only (same-mode request stays escalated:false)", async () => {
 		const { deps } = makeDeps();
-		expect(await resolveCall({}, toolCtx(), deps, "command", () => "x")).toEqual({ mode: "workspace-write", escalated: false, ignoredEscalation: false });
+		expect(await resolveCall({}, toolCtx(), deps, "command", () => "x")).toEqual({ mode: "workspace-write", escalated: false, rateLimitedEscalation: false });
 		// 请求档位 == effective：免审批执行，不是提权（否则会给模型发假的"特批"信号）。
 		expect(await resolveCall({ sandbox_permissions: "workspace-write", justification: "same as effective" }, toolCtx(), deps, "command", () => "x"))
-			.toEqual({ mode: "workspace-write", escalated: false, ignoredEscalation: false });
+			.toEqual({ mode: "workspace-write", escalated: false, rateLimitedEscalation: false });
 		// 严格更宽 + 有前置拒绝记录（denial-first 硬门禁的放行条件）→ 真提权
 		seedDenial("command");
 		expect(await resolveCall({ sandbox_permissions: "danger-full-access", justification: "need /etc write" }, toolCtx(true, "Allow once"), deps, "command", () => "x"))
-			.toEqual({ mode: "danger-full-access", escalated: true, ignoredEscalation: false });
+			.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
 	});
 	it("approved escalation is one-shot: override state untouched (Review Focus #5)", async () => {
 		const { deps } = makeDeps();
@@ -525,17 +568,26 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		)).rejects.toThrow(/no approval channel is available/);
 	});
 
-	it("ctx 无 sessionManager → 门禁忽略提权（无会话身份无从证明前置拒绝），不抛 TypeError（Review Focus #1）", async () => {
+	it("ctx 无 sessionManager：有 UI 时主动审批照常成功，无 UI 时仍 fail-closed（不抛 TypeError，Review Focus #1）", async () => {
 		const { deps } = makeDeps();
 		registerParent("parent-4");
 		getEscalationBroker().linkChild("child-4", "parent-4");
-		// 窄 ctx：没有 sessionManager——门禁先于通道解析，按"无前置拒绝"忽略（不弹窗、不抛 TypeError）
+		// 主动轨不要求 session 身份：直连 UI 就足够（denial 快速通道仍严格要求 sessionId + 同 kind 记录）。
+		const uiOnly = {
+			hasUI: true,
+			mode: "rpc",
+			ui: { select: vi.fn(async () => "Allow once"), input: vi.fn(async () => undefined) },
+		} as never;
+		expect(await resolveCall(
+			{ sandbox_permissions: "danger-full-access", justification: "j" },
+			uiOnly, deps, "command", () => "x",
+		)).toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+		// 无 UI 且无 sessionManager：无从解析父通道 → 既有 no approval channel（窄 ctx 不得抛 TypeError）。
 		const narrowCtx = { hasUI: false, ui: { select: vi.fn(async () => "Allow once") } } as never;
-		const result = await resolveCall(
+		await expect(resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			narrowCtx, deps, "command", () => "x",
-		);
-		expect(result).toEqual({ mode: "workspace-write", escalated: false, ignoredEscalation: true });
+		)).rejects.toThrow(/no approval channel is available/);
 	});
 
 	it("子会话 signal 已 abort → 不弹窗，按取消抛错（Review Focus #2）", async () => {
@@ -727,35 +779,149 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 	});
 });
 
-describe("denial-first 硬门禁（未经真实拒绝不提权）", () => {
-	it("无前置拒绝 → 忽略提权参数：不弹窗、按当前档位执行、ignoredEscalation:true", async () => {
+describe("双轨准入（denial 快速通道 + 主动提权令牌桶）", () => {
+	/** 主动提权请求（无前置拒绝时的参数形态）。 */
+	const proactive = { sandbox_permissions: "danger-full-access", justification: "the task needs /etc write access" };
+	const summary = "echo hi > /etc/conf";
+
+	it("无 denial + 有 UI + 有令牌：直接审批（不再要求先失败一次）", async () => {
 		const { deps } = makeDeps();
-		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
-		const result = await resolveCall(
-			{ sandbox_permissions: "danger-full-access", justification: "preemptive" },
-			ctx as never, deps, "command", () => "ls",
-		);
-		expect(result).toEqual({ mode: "workspace-write", escalated: false, ignoredEscalation: true });
-		expect(ctx.ui.select).not.toHaveBeenCalled();
+		const allowCtx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
+		expect(await resolveCall(proactive, allowCtx as never, deps, "command", () => summary))
+			.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+		expect(allowCtx.ui.select).toHaveBeenCalledTimes(1);
 	});
 
-	it("消费一次性：一次拒绝只放行一笔提权，第二笔又被忽略", async () => {
+	it("空桶 + 无 denial：按当前档位执行、不弹窗、rateLimitedEscalation:true", async () => {
+		const { deps } = makeDeps();
+		const allowCtx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
+		drainProactiveEscalationBudget();
+		expect(await resolveCall(proactive, allowCtx as never, deps, "command", () => summary))
+			.toEqual({ mode: "workspace-write", escalated: false, rateLimitedEscalation: true });
+		expect(allowCtx.ui.select).not.toHaveBeenCalled();
+	});
+
+	it("并发 5 个不同 sessionId 共享一个桶：恰好 3 个进入审批、2 个限流", async () => {
+		const { deps } = makeDeps();
+		const select = vi.fn(async () => "Allow once");
+		const results = await Promise.all(Array.from({ length: 5 }, (_, index) => resolveCall(
+			proactive,
+			{
+				hasUI: true,
+				mode: "rpc",
+				sessionManager: { getSessionId: () => `concurrent-${index}` },
+				ui: { select, input: vi.fn(async () => undefined) },
+			} as never,
+			deps, "command", () => `cmd-${index}`,
+		)));
+		expect(results.filter((result) => result.escalated)).toHaveLength(3);
+		expect(results.filter((result) => result.rateLimitedEscalation)).toHaveLength(2);
+		expect(results.filter((result) => result.rateLimitedEscalation).map((result) => result.mode))
+			.toEqual(["workspace-write", "workspace-write"]);
+		expect(select).toHaveBeenCalledTimes(3);
+	});
+
+	it("空桶后播种匹配 denial：快速通道仍放行，且不消耗主动额度", async () => {
+		const { deps } = makeDeps();
+		drainProactiveEscalationBudget();
+		seedDenial("command");
+		expect(await resolveCall(proactive, toolCtx(true, "Allow once"), deps, "command", () => summary))
+			.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+	});
+
+	it("匹配 denial 优先于主动桶：快速通道不扣款，之后还能主动批准 3 次，第 4 次才限流", async () => {
 		const { deps } = makeDeps();
 		seedDenial("command");
-		expect(await resolveCall({ sandbox_permissions: "danger-full-access", justification: "j" }, toolCtx(true, "Allow once"), deps, "command", () => "x"))
-			.toEqual({ mode: "danger-full-access", escalated: true, ignoredEscalation: false });
-		expect(await resolveCall({ sandbox_permissions: "danger-full-access", justification: "j" }, toolCtx(true, "Allow once"), deps, "command", () => "x"))
-			.toEqual({ mode: "workspace-write", escalated: false, ignoredEscalation: true });
+		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
+		expect(await resolveCall(proactive, ctx as never, deps, "command", () => summary))
+			.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+		for (let i = 0; i < 3; i++) {
+			expect(await resolveCall(proactive, ctx as never, deps, "command", () => summary))
+				.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+		}
+		expect(await resolveCall(proactive, ctx as never, deps, "command", () => summary))
+			.toEqual({ mode: "workspace-write", escalated: false, rateLimitedEscalation: true });
+		expect(ctx.ui.select).toHaveBeenCalledTimes(4);
 	});
 
-	it("kind 隔离：operation 拒绝不放行 command 提权（反之亦然）", async () => {
+	it("kind 隔离：只有 operation denial 时 command 走主动通道，operation 仍走快速通道，主动额度只扣 1 个", async () => {
 		const { deps } = makeDeps();
 		seedDenial("operation");
-		expect(await resolveCall({ sandbox_permissions: "danger-full-access", justification: "j" }, toolCtx(), deps, "command", () => "x"))
-			.toEqual({ mode: "workspace-write", escalated: false, ignoredEscalation: true });
-		// operation 的记录仍在：write/edit 提权可用
-		expect(await resolveCall({ sandbox_permissions: "danger-full-access", justification: "j" }, toolCtx(true, "Allow once"), deps, "operation", () => "x"))
-			.toEqual({ mode: "danger-full-access", escalated: true, ignoredEscalation: false });
+		const ctx = toolCtx(true, "Allow once");
+		// command 没有匹配 denial → 主动通道（扣 1 个令牌）
+		expect(await resolveCall(proactive, ctx, deps, "command", () => summary))
+			.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+		// operation 的记录仍在且未被 command 消费 → 快速通道（不扣款）
+		expect(await resolveCall(proactive, ctx, deps, "operation", () => summary))
+			.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+		const limiter = getProactiveEscalationLimiter();
+		expect(limiter.tryConsume(), "second proactive token").toBe(true);
+		expect(limiter.tryConsume(), "third proactive token").toBe(true);
+		expect(limiter.tryConsume(), "exactly one proactive token was consumed").toBe(false);
+	});
+
+	it("消费一次性：一次拒绝只放行一笔快速通道提权，第二笔转入主动通道并扣款", async () => {
+		const { deps } = makeDeps();
+		seedDenial("command");
+		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
+		expect(await resolveCall(proactive, ctx as never, deps, "command", () => "x"))
+			.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+		expect(await resolveCall(proactive, ctx as never, deps, "command", () => "x"))
+			.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+		expect(ctx.ui.select).toHaveBeenCalledTimes(2);
+		// 第一笔走快速通道、第二笔扣主动额度 → 还剩 2 个令牌
+		const limiter = getProactiveEscalationLimiter();
+		expect(limiter.tryConsume()).toBe(true);
+		expect(limiter.tryConsume()).toBe(true);
+		expect(limiter.tryConsume()).toBe(false);
+	});
+
+	it.each([
+		{ label: "Deny", pattern: /the user rejected escalating this command/, ctx: () => toolCtx(true, "Deny") },
+		{
+			label: "undefined（取消）",
+			pattern: /cancelled/,
+			// 注意：toolCtx 的第二参有默认值，必须显式 mock 才能拿到 undefined 应答
+			ctx: () => {
+				const ctx = toolCtx(true, "Allow once") as ToolCtxTestDouble;
+				ctx.ui.select.mockResolvedValue(undefined);
+				return ctx as never;
+			},
+		},
+		{ label: '非法应答 "Allow"', pattern: /not one of the offered options/, ctx: () => toolCtx(true, "Allow") },
+	])("主动请求按既有分支失败（$label）也扣款：之后只能再主动批准 2 次，第 4 个总请求限流", async ({ ctx, pattern }) => {
+		const { deps } = makeDeps();
+		await expect(resolveCall(proactive, ctx(), deps, "command", () => summary))
+			.rejects.toThrow(pattern);
+		for (let i = 0; i < 2; i++) {
+			expect(await resolveCall(proactive, toolCtx(true, "Allow once"), deps, "command", () => summary))
+				.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+		}
+		expect(await resolveCall(proactive, toolCtx(true, "Allow once"), deps, "command", () => summary))
+			.toEqual({ mode: "workspace-write", escalated: false, rateLimitedEscalation: true });
+	});
+
+	it("无 UI 主动请求 fail-closed 且不扣款；同档与非法目标同样不扣款", async () => {
+		const { deps } = makeDeps();
+		const headless = { hasUI: false, sessionManager: { getSessionId: () => TEST_SESSION }, ui: { select: vi.fn() } } as never;
+		await expect(resolveCall(proactive, headless, deps, "command", () => summary))
+			.rejects.toThrow(/no approval channel is available/);
+		// 满桶原样保留（辅助函数本身就断言恰好 3 个可用）
+		drainProactiveEscalationBudget();
+		// reset 后必须重新取单例：不得复用已排空的实例
+		resetProactiveEscalationLimiterForTests();
+		// 同档：免审批，不进限流器
+		expect(await resolveCall(
+			{ sandbox_permissions: "workspace-write", justification: "same as effective" },
+			toolCtx(true, "Allow once"), deps, "command", () => summary,
+		)).toEqual({ mode: "workspace-write", escalated: false, rateLimitedEscalation: false });
+		// 非法目标：报 not strictly wider，不进限流器
+		deps.permission.override = "danger-full-access";
+		await expect(resolveCall(
+			{ sandbox_permissions: "workspace-write", justification: "narrower" },
+			toolCtx(true, "Allow once"), deps, "command", () => summary,
+		)).rejects.toThrow(/not strictly wider/);
+		drainProactiveEscalationBudget();
 	});
 
 	it("同档请求不受门禁影响：/permission danger-full-access 下请求同档直接放行", async () => {
@@ -763,7 +929,7 @@ describe("denial-first 硬门禁（未经真实拒绝不提权）", () => {
 		deps.permission.override = "danger-full-access";
 		const ctx = toolCtx(true, "Deny") as { ui: { select: ReturnType<typeof vi.fn> } };
 		expect(await resolveCall({ sandbox_permissions: "danger-full-access", justification: "same" }, ctx as never, deps, "command", () => "x"))
-			.toEqual({ mode: "danger-full-access", escalated: false, ignoredEscalation: false });
+			.toEqual({ mode: "danger-full-access", escalated: false, rateLimitedEscalation: false });
 		expect(ctx.ui.select).not.toHaveBeenCalled();
 	});
 
@@ -778,7 +944,7 @@ describe("denial-first 硬门禁（未经真实拒绝不提权）", () => {
 
 	it("占位符归一化按字段可达性：JSON null 与 justification 的字符串形态是真实输入", async () => {
 		const { deps } = makeDeps();
-		const plain = { mode: "workspace-write" as const, escalated: false, ignoredEscalation: false };
+		const plain = { mode: "workspace-write" as const, escalated: false, rateLimitedEscalation: false };
 		// JSON null：schema 显式声明 Type.Null()，declared-schema 校验会保留并原样送达 execute → 视作未提供。
 		expect(await resolveCall({ sandbox_permissions: null, justification: null }, toolCtx(), deps, "command", () => "x"))
 			.toEqual(plain);
@@ -800,22 +966,42 @@ describe("denial-first 硬门禁（未经真实拒绝不提权）", () => {
 		expect(ctx.ui.select).not.toHaveBeenCalled();
 	});
 
-	it("write 工具：围栏内 + 无前置拒绝 → 照常写入，结果追加 ignored 标记且不弹窗", async () => {
+	it("write 工具：围栏内 + 空桶 → 按 workspace-write 落盘、结果追加限流标记且不弹窗", async () => {
 		const { deps } = makeDeps();
 		const { write } = createSandboxTools(deps);
 		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
-		const target = join(ws, "ignored-write.txt");
-		const result = (await write.execute("c-ignored", {
+		drainProactiveEscalationBudget();
+		const target = join(ws, "rate-limited-write.txt");
+		const result = (await write.execute("c-limited", {
 			path: target, content: "ok",
 			sandbox_permissions: "danger-full-access", justification: "preemptive",
 		}, undefined, undefined, ctx as never)) as { content: { text: string }[] };
 		const { readFile } = await import("node:fs/promises");
 		expect(await readFile(target, "utf-8")).toBe("ok");
-		expect(result.content.map((c) => c.text).join("\n")).toContain("escalation fields were ignored");
+		const text = result.content.map((c) => c.text).join("\n");
+		expect(text).toContain("proactive escalation was rate-limited");
+		expect(text).toContain('the call ran under "workspace-write" mode');
 		expect(ctx.ui.select).not.toHaveBeenCalled();
 	});
 
-	it("忽略后真实被拒 → 记账，下一次同类提权恢复标准审批（denial → retry 全链路）", async () => {
+	it("write 工具：围栏内 + 有令牌 → 主动审批通过（无前置拒绝），结果带一次性标记", async () => {
+		const { deps } = makeDeps();
+		const { write } = createSandboxTools(deps);
+		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
+		const target = join(ws, "proactive-write.txt");
+		const result = (await write.execute("c-proactive", {
+			path: target, content: "ok",
+			sandbox_permissions: "danger-full-access", justification: "proactive",
+		}, undefined, undefined, ctx as never)) as { content: { text: string }[] };
+		const { readFile } = await import("node:fs/promises");
+		expect(await readFile(target, "utf-8")).toBe("ok");
+		const text = result.content.map((c) => c.text).join("\n");
+		expect(text).toContain('one-shot escalation to "danger-full-access"');
+		expect(text).not.toContain("rate-limited");
+		expect(ctx.ui.select).toHaveBeenCalledTimes(1);
+	});
+
+	it("空桶不阻塞快速通道：围栏外先 confined 拒绝并记账，原样提权重试仍审批成功", async () => {
 		const { deps } = makeDeps();
 		const { write } = createSandboxTools(deps);
 		const outside = join(outsideDir, `gate-${process.pid}-${Date.now()}.txt`);
@@ -847,13 +1033,15 @@ describe("denial-first 硬门禁（未经真实拒绝不提权）", () => {
 			`fence self-check: target=${canonical} verdict=${verdict} roots=${JSON.stringify(roots.map((r) => `${r} [${statId(r)}]`))} ancestors=${JSON.stringify(ancestorIds)} _tmpRoots=${JSON.stringify(deps._tmpRoots)} tmpdir=${tmpdir()} platform=${process.platform}`,
 		).toBe(false);
 		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
-		// 1) 无前置拒绝 + 提权参数 → 忽略，按 workspace-write 执行 → fence 拒绝（同时记账）
+		// 空桶：主动提权无法弹窗，但下面的真实拒绝仍能开出快速通道。
+		drainProactiveEscalationBudget();
+		// 1) 无前置拒绝 + 空桶 + 提权参数 → 按 workspace-write 执行 → fence 拒绝（同时记账），且不弹窗
 		await expect(write.execute("g-1", {
 			path: outside, content: "x",
 			sandbox_permissions: "danger-full-access", justification: "preemptive",
 		}, undefined, undefined, ctx as never)).rejects.toThrow(/file access denied under workspace-write mode/);
 		expect(ctx.ui.select).not.toHaveBeenCalled();
-		// 2) 原样重试：这次有拒绝记录 → 弹窗 → 真实落盘
+		// 2) 原样重试：这次有拒绝记录 → 快速通道不读空桶 → 弹窗 → 真实落盘
 		await write.execute("g-2", {
 			path: outside, content: "ok",
 			sandbox_permissions: "danger-full-access", justification: "retry after denial",
@@ -974,28 +1162,38 @@ describe("windows tool wiring", () => {
 		expect(tools.powershell).toBeUndefined();
 	});
 
-	it("powershell shares bash's command-kind denial gate and one-shot marker", async () => {
+	it("powershell 与 bash 共用双轨准入：无 denial 可主动审批，空桶才限流，快速通道不受空桶影响", async () => {
 		const { deps } = makeDeps({ platform: "win32", _hostCreatePowerShellToolDefinition: fakePowerShellBuilder() });
 		const { powershell } = createSandboxTools(deps);
 		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
-		// 无前置拒绝：command 类门禁忽略提权（与 bash 同账本），不弹窗、结果带忽略标记。
-		const ignored = await powershell!.execute("pwsh-g1", {
+		// 1) 无前置拒绝 + 有令牌：与 bash 一样直接进入审批（subject 是 command，同 bash 文案），带一次性标记。
+		const escalated = await powershell!.execute("pwsh-g1", {
 			command: "Set-Content C:\\outside.txt x",
 			sandbox_permissions: "danger-full-access",
-			justification: "preemptive",
-		}, undefined, undefined, ctx as never) as { content: { text: string }[] };
-		expect(ctx.ui.select).not.toHaveBeenCalled();
-		expect(ignored.content.map((c) => c.text).join("\n")).toContain("escalation fields were ignored");
-		// 播种 command 类前置拒绝后原样重试：进入审批且 subject 是 command（同 bash 文案），批准后带一次性标记。
-		seedDenial("command");
-		const escalated = await powershell!.execute("pwsh-g2", {
-			command: "Set-Content C:\\outside.txt x",
-			sandbox_permissions: "danger-full-access",
-			justification: "retry after denial",
+			justification: "proactive",
 		}, undefined, undefined, ctx as never) as { content: { text: string }[] };
 		expect(ctx.ui.select).toHaveBeenCalledTimes(1);
 		expect(ctx.ui.select.mock.calls[0][0]).toContain("this command");
 		expect(escalated.content.map((c) => c.text).join("\n")).toContain('one-shot escalation to "danger-full-access"');
+		// 2) 显式空桶：不弹窗，结果带限流标记（仍按 workspace-write 执行）。
+		resetProactiveEscalationLimiterForTests();
+		drainProactiveEscalationBudget();
+		const limited = await powershell!.execute("pwsh-g2", {
+			command: "Set-Content C:\\outside.txt x",
+			sandbox_permissions: "danger-full-access",
+			justification: "proactive again",
+		}, undefined, undefined, ctx as never) as { content: { text: string }[] };
+		expect(ctx.ui.select).toHaveBeenCalledTimes(1);
+		expect(limited.content.map((c) => c.text).join("\n")).toContain("proactive escalation was rate-limited");
+		// 3) 空桶下播种 command 类前置拒绝后原样重试：快速通道照常审批（不读空桶）。
+		seedDenial("command");
+		const fastPath = await powershell!.execute("pwsh-g3", {
+			command: "Set-Content C:\\outside.txt x",
+			sandbox_permissions: "danger-full-access",
+			justification: "retry after denial",
+		}, undefined, undefined, ctx as never) as { content: { text: string }[] };
+		expect(ctx.ui.select).toHaveBeenCalledTimes(2);
+		expect(fastPath.content.map((c) => c.text).join("\n")).toContain('one-shot escalation to "danger-full-access"');
 	});
 
 	it("powershell carries manual and built-in roots into the sandbox ops factory", async () => {
@@ -1242,7 +1440,7 @@ describe("审批 deadline 与应答白名单（#253 验收）", () => {
 		expect(getDenialLedger().consume(TEST_SESSION, "operation")).toBe(false);
 	});
 
-	it("超时后不恢复前置拒绝：同一会话的下一次提权被门禁忽略", async () => {
+	it("超时后不恢复前置拒绝：空桶下第二笔提权走主动轨被限流（不弹窗、不执行）", async () => {
 		vi.useFakeTimers();
 		const { deps } = makeDeps();
 		const ctx = directCtx("rpc");
@@ -1254,13 +1452,17 @@ describe("审批 deadline 与应答白名单（#253 验收）", () => {
 		));
 		await vi.advanceTimersByTimeAsync(NON_TUI_APPROVAL_DEADLINE_MS);
 		expect(first.state.error?.message).toMatch(/cancelled/);
-		// 记录没有重建：第二笔提权直接被 denial-first 门禁忽略（不弹窗、不执行）
 		vi.useRealTimers();
+		// 前置记录已被快速通道消费：超时后既不恢复也不新增（否则下一笔会再次弹窗升权）。
+		expect(getDenialLedger().consume(TEST_SESSION, "command")).toBe(false);
+		// 重置抹掉假时钟推进带来的补额，让“空桶”成为“有快速通道就不会限流”的唯一变量。
+		resetProactiveEscalationLimiterForTests();
+		drainProactiveEscalationBudget();
 		const second = await resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
-			ctx as never, deps, "command", () => "x",
+			toolCtx(true, "Allow once") as never, deps, "command", () => "x",
 		);
-		expect(second).toEqual({ mode: "workspace-write", escalated: false, ignoredEscalation: true });
+		expect(second).toEqual({ mode: "workspace-write", escalated: false, rateLimitedEscalation: true });
 		expect(ctx.ui.select).toHaveBeenCalledTimes(1);
 	});
 

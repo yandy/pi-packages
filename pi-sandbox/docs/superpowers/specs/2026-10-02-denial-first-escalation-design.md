@@ -6,6 +6,8 @@
 - `2026-09-29-process-sandbox-design.md` §7（提权审批：schema、拒绝标记、approveEscalation 校验顺序）
 - `2026-09-30-escalation-approval-forwarding-design.md` §4.3/§4.6（通道解析与 FIFO 车道）
 
+> **2026-11-30 修订注记（denial-only 准入已被取代）**：D1 的「无前置拒绝不提权」不再是准入条件，改为 `2026-11-30-proactive-escalation-rate-limit-design.md` 的双轨准入：denial 快速通道（D2 一次性消费、D3 kind 隔离不变）+ 主动请求（进程级令牌桶，容量 3、每 5 分钟补 1、父子会话共享）。D4、D5、D6、D8 与 §4 的归一化、记账点、Deny 理由、`prepareArguments` 剥离保持不变；**D7 已被取代**：无前置拒绝的请求不再被忽略，而是扣主动额度后进入审批，只有主动额度耗尽时才「不弹窗、不报错、按当前档执行」，并附 `proactiveEscalationRateLimitedMarker`（旧 `escalationIgnoredMarker` 的 `escalation fields were ignored` 文案已删除，`ResolvedCall` 的 `ignoredEscalation` 同时更名为 `rateLimitedEscalation`）；无审批通道时不扣款、nothing executed，仍是既有 `no approval channel` fail-closed 错误。提示词措辞以 2026-11-30 §7 为准；本文件其余章节保留为历史结论。
+
 ## 1. 背景与问题
 
 现象（用户报告）：安装 pi-sandbox 后，有些 LLM 调用 bash 时"上来就带提权参数"，导致大量本不会被沙箱拦截的操作也弹审批窗，用户被迫逐条 Allow。

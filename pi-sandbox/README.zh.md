@@ -52,7 +52,7 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 
 **`%TEMP%` 的代价。** `%TEMP%` 是用户共享树：其子目录会继承拒绝项，因此第三方程序用 `GENERIC_ALL`/`FullControl` 打开自己的 temp 子目录会被拒。基于 DELETE 的删除、`MAXIMUM_ALLOWED` 与常规读写打开不受影响。
 
-**拒绝分类只认英文消息文本。** 工具用来注入 `[sandbox: …]` 拒绝标记、提权提示与 denial 记账的方言，都是英文的 Win32 / `cmd` / PowerShell 消息文本，且只匹配子进程的 **stderr**。在本地化（如 zh-CN）的 Windows 上这些消息会被本地化：沙箱**仍然拒绝**访问（强制层与语言无关），但工具可能不会标注该拒绝，denial-first 提权也不会记账。看不到拒绝标记时按“分类缺口”而非“强制失效”处理。
+**拒绝分类只认英文消息文本。** 工具用来注入 `[sandbox: …]` 拒绝标记、提权提示与 denial 记账的方言，都是英文的 Win32 / `cmd` / PowerShell 消息文本，且只匹配子进程的 **stderr**。在本地化（如 zh-CN）的 Windows 上这些消息会被本地化：沙箱**仍然拒绝**访问（强制层与语言无关），但工具可能不会标注该拒绝，denial 快速通道也不会记账（主动提权仍可发起，受进程级限流约束）。看不到拒绝标记时按“分类缺口”而非“强制失效”处理。
 
 `koffi`（Win32 调用的 FFI 层）是常规依赖，懒加载且仅在 Windows 上加载——Win32 绑定表在其他平台上永不物化。
 
@@ -73,12 +73,15 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 - `/permission` —— 显示当前状态（模式及来源、runner、工作区、内置工具存储的 `tool storage: auto (...)` / `off` 行；自定义额外根显示 `extra writable:`，当前模式不适用时后缀 `(inactive: <模式>)`）
 - `/permission <read-only|workspace-write|danger-full-access>` —— 切换模式，**进程级**生效：父会话与所有 subagent 子会话的下一次工具调用立即采用
 
-## 提权审批（模型发起，denial-first）
+## 提权审批（模型发起，双轨准入）
 
-bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write` 或 `danger-full-access`）+ `justification`（一句话理由）。审批是 **denial-first** 的：
+bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write` 或 `danger-full-access`）+ `justification`（一句话理由）。严格更宽的请求经两条轨道之一进入一次性审批弹窗：
 
-- 严格更宽的请求只在**本会话真实发生过同类沙箱拒绝**后（bash ↔ `command`，write/edit ↔ `operation`）才会弹审批；没有前置拒绝时提权参数会被**忽略**，调用按当前档位正常执行，结果附一行 `[sandbox: escalation fields were ignored …]` 告诉模型参数没生效——这消除了模型"先发制人"带提权参数造成的弹窗轰炸；
-- 拒绝记录**一次性消费**：一次拒绝只放行一笔提权重试（批准仍只对那一次调用生效）；
+- **denial 快速通道**：本会话已有同类真实沙箱拒绝（bash ↔ `command`，write/edit ↔ `operation`）时，原样重试直接进入审批，不读也不扣主动额度——主动桶为空也照样放行。拒绝记录**一次性消费**：一次拒绝只放行一笔提权重试（批准仍只对那一次调用生效）；
+- **主动请求**：没有匹配拒绝时仍可发起，但要消耗进程级令牌桶的 1 个令牌：初始 3 个、上限 3 个，每 5 分钟补 1 个（惰性结算、无定时器、不落盘，pi 重启后重新满桶）。同一 pi 进程内的父会话与**所有** subagent 子会话共享同一个桶，并发子代理无法成倍放大审批打扰；实际进入审批即扣款，Allow once、Deny、取消与审批异常结算**一律不退**。桶空时不弹窗：调用按当前档位受限执行，正常成功返回的结果附一行 `[sandbox: proactive escalation was rate-limited …]`，告诉模型按当前档继续而不是改写命令绕行（throw 路径——bash 非零退出、围栏拒绝——沿用既有 denial/error 协议）；
+- 同档请求与非法目标不进入任何一条轨道（不弹窗、不扣款）；
+- **无可用审批通道**时（headless、跨进程子代理）严格更宽的请求照旧 fail-closed、什么都不执行，也不扣款。拿不到 session id 但持有直接 UI 的会话仍可主动申请；denial 快速通道仍严格要求 session id 与同类记录；
+- 工具的常驻规则向模型声明同一套政策：只在确知原调用需要更宽档位时提权（绝不防御性附加）、denial 重试不消耗主动额度、被限流后按当前档继续且不得改写命令绕行、Deny 或无通道时停止并解释而不是绕路；
 - 占位符参数按字段归一化：省略或传 JSON `null` 都表示"不提权"，参数 schema 也显式声明了 `null`——因此 strict schema 提供商（pi 会把这两个字段标成必填）下的模型有一个合法的"不提权"取值可传；`justification` 上的 `"null"` / 空白字符串同样归一化为"未提供"。字符串占位符（`"null"` / 空串 / 纯空白）另有一层兜底：工具的 `prepareArguments` 在参数校验前把它们剥掉——strict 提供商下模型常把必填的可选字段写成字符串 `"null"`，这层兜底让普通调用照常执行，不再产生与沙箱无关的硬错误。
 
 弹窗提供 **Deny / Allow once**（Deny 在首位，误按回车不会授予任何权限）；选 Deny 后可再填一句**可选理由**（回车跳过），理由会随拒绝错误回传给模型，让它明白为什么被拒、不要换写法反复试探。subagent 子会话（前台与后台都算）的提权会转发到父会话弹窗（同进程 pi-subagents，且父会话需有 UI）；无父通道时（headless、跨进程子代理）提权一律拒绝（fail-closed），此时用 `/permission` 放宽进程档位解救。
@@ -89,7 +92,7 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 
 在初始审批选择前，实际显示 UI 的实例发出 `notify:request`，payload 为 `{ title: "Approval required", body: <审批标题>, urgency: "critical" }`。转发审批使用父实例的事件总线，不使用发起请求的子实例总线。可选的拒绝理由步骤不再发送。投递是 fire-and-forget，公告失败不改变审批控制流。
 
-**缓存/数据目录搬迁属于越界行为。** 工具的常驻规则要求模型不得为了绕开沙箱把全局缓存/数据目录搬进 workspace——无论是环境变量覆盖（`XDG_CACHE_HOME`、`HOME`、`UV_CACHE_DIR`、`npm_config_cache`、`PNPM_HOME` 等）、改缓存的 flag（`--cache-dir`、`--store-dir` 等）还是配置文件——正确做法是原样运行工具，包括提权重试也不得夹带搬迁：搬迁是无声的，它会消掉本可上膛提权的那次拒绝。这条政策目前仅停留在提示词层：pi-sandbox 不检测、也不拒绝这类命令，用户显式要求搬迁时仍然成立。常用工具由内置存储档案默认覆盖；其它自定义路径由**用户**加入 `~/.pi/agent/sandbox-writable.json`。模型仍不得自行迁移缓存/数据目录。
+**缓存/数据目录搬迁属于越界行为。** 工具的常驻规则要求模型不得为了绕开沙箱把全局缓存/数据目录搬进 workspace——无论是环境变量覆盖（`XDG_CACHE_HOME`、`HOME`、`UV_CACHE_DIR`、`npm_config_cache`、`PNPM_HOME` 等）、改缓存的 flag（`--cache-dir`、`--store-dir` 等）还是配置文件——正确做法是原样运行工具，包括提权重试也不得夹带搬迁：搬迁是无声的，它会消掉本可放行 denial 快速通道的那次拒绝，并直接绕过审批。这条政策目前仅停留在提示词层：pi-sandbox 不检测、也不拒绝这类命令，用户显式要求搬迁时仍然成立。常用工具由内置存储档案默认覆盖；其它自定义路径由**用户**加入 `~/.pi/agent/sandbox-writable.json`。模型仍不得自行迁移缓存/数据目录。
 
 ## 配置
 

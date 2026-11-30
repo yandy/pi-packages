@@ -163,6 +163,8 @@ type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 
 ## 7. 提权审批（escalation，LLM 发起式）
 
+> **2026-11-30 修订注记（准入改为双轨）**：本节 `denial-only` 准入（含 2026-10-02 增补里的 denial-first 硬门禁）已被 `2026-11-30-proactive-escalation-rate-limit-design.md` 取代。当前语义：本会话有同类未消费真实拒绝时走 **denial 快速通道**，不读不扣主动额度；无匹配拒绝的严格更宽请求走 **主动轨**，消耗进程级令牌桶（容量 3、每 5 分钟补 1、父子会话共享）；桶空时不弹窗、按 effective mode 执行并附限流标记。1–6 步中的同档免审批、非法目标报错、无通道 fail-closed、一次性审批与 Deny 可选理由均不变；`ResolvedCall` 的 `ignoredEscalation` 更名为 `rateLimitedEscalation`，提示词与本节的 `SANDBOX_NOTE`/`ESCALATION_GUIDELINE` 措辞以 2026-11-30 §7 为准。原始步骤编号保留以维持跨文档引用。
+
 ### 工具 schema 扩展
 
 bash / write / edit 各增加可选参数：
