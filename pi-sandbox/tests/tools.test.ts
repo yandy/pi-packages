@@ -165,12 +165,12 @@ describe("createSandboxTools schemas", () => {
 	it("description teaches the escalation contract within the per-tool budget (β′)", () => {
 		const { deps } = makeDeps();
 		const { bash, write, edit } = createSandboxTools(deps);
-		// 跨工具规则只留一句：不提权时省略或传 JSON null，且非拒绝重试的提权会被忽略。
-		// （2026-10-02 二次修订：负向子句 `— never the string "null"` 移除，只留正向表述。）
+		// 跨工具规则只留一句：双轨准入——默认不提权，主动提权受限流约束（spec 2026-11-30 §7）。
 		for (const tool of [bash, write, edit]) {
-			expect(tool.description).toContain("omit (or JSON null) unless retrying a denial");
-			// tmp 根：win32 只有 os.tmpdir()，没有 /tmp（fence.ts 的 defaultTmpRoots）。
-			expect(tool.description).toContain("the OS temp dir");
+			expect(tool.description).toContain("omit escalation (or JSON null) by default");
+			expect(tool.description).toContain("proactive requests are rate-limited");
+			// tmp 根：win32 只有 os.tmpdir()，没有 /tmp（fence.ts 的 defaultTmpRoots）；措辞不点名具体路径。
+			expect(tool.description).toContain("OS temp dir");
 			expect(tool.description).not.toContain("/tmp");
 			// 旧版把这套协议写进每个 description（×3 重复）：不许回潮。
 			expect(tool.description).not.toContain("Writes outside the permitted roots are denied");
@@ -178,7 +178,7 @@ describe("createSandboxTools schemas", () => {
 		}
 		// /tmp 已 bind 宿主（2026-10-01 决策）→ 常驻面不再需要任何 /tmp 专属措辞。
 		for (const tool of [bash, write, edit]) expect(tool.description).not.toContain("tmpfs");
-		// 预算回归闸（β′）：三个工具的常驻增量合计 ≤ 560 chars（当前 468，改前 1281 / 首稿 546）。
+		// 预算回归闸（β′）：三个工具的常驻增量合计 ≤ 560 chars（当前 540，改前 1281 / 首稿 546）。
 		const added = [bash, write, edit].flatMap((t) =>
 			t.description.split("\n").filter((l) => l.startsWith("Sandbox:")),
 		);
@@ -224,6 +224,15 @@ describe("createSandboxTools schemas", () => {
 			expect(envAt).toBeGreaterThanOrEqual(0);
 			// 注入点在提权协议之前：protocol 行保持最后一条（`sandbox_permissions` 是模型最需要的参数名）。
 			expect(escalationAt).toBeGreaterThan(envAt);
+			// 提权协议行必须教双轨语义（spec 2026-11-30 §7）：主动请求受限流、denial 重试不受限、
+			// 限流后按当前档继续且不得改写命令绕行、Deny/无通道时停止并解释。
+			const escalation = guidelines[escalationAt];
+			expect(escalation).toContain("never add it defensively");
+			expect(escalation).toContain("denial retries do not consume the proactive budget");
+			expect(escalation).toContain("do not rewrite the call to bypass the sandbox");
+			expect(escalation).toContain("stop and explain");
+			// 旧 denial-only 准入禁令不得回潮（现在主动提权是合法路径，只是受限流约束）。
+			expect(escalation).not.toContain("Never send escalation fields before a denial");
 			const rule = guidelines[envAt];
 			// A-only（无检测/拒绝兜底）：三类绕行路线必须在措辞里点名，否则规则管不住 flag 与配置文件路线。
 			expect(rule).toContain("XDG_CACHE_HOME");

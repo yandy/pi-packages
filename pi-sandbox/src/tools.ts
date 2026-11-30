@@ -309,7 +309,7 @@ function withPlaceholderStripping<T>(base: ((args: unknown) => T) | undefined): 
  * （denial hint / 校验错误 / 批准后标记）。
  */
 const SANDBOX_NOTE =
-	"Sandbox: escalation only — omit (or JSON null) unless retrying a denial; workspace-write covers the workspace and the OS temp dir.";
+	"Sandbox: omit escalation (or JSON null) by default; workspace-write covers the workspace and OS temp dir. Escalate narrowly with justification; proactive requests are rate-limited.";
 
 function escalationDescription(base: string): string {
 	return [base, "", SANDBOX_NOTE].join("\n");
@@ -328,15 +328,15 @@ function withProactiveEscalationRateLimitedNote<T>(result: AgentToolResult<T>, m
 }
 
 const ESCALATION_GUIDELINE =
-	"When a sandbox denial marker appears, you may retry the exact same call once with sandbox_permissions (the narrowest wider mode that suffices) plus justification; the user is asked to approve and may attach a reason when denying. Never send escalation fields before a denial — such requests are ignored and the call runs confined. If denied or unavailable, stop and explain instead of working around it.";
+	"Use escalation only when the exact call is known to require a wider mode; never add it defensively. Proactive approval is rate-limited. After a sandbox denial marker, retry the exact same call once with sandbox_permissions (the narrowest wider mode that suffices) plus justification; denial retries do not consume the proactive budget. If proactive escalation is rate-limited, continue under the current mode and do not rewrite the call to bypass the sandbox. If denied or unavailable, stop and explain instead of working around it.";
 
 /**
  * 常态规则：禁止把"重定向全局缓存/数据目录"当作沙箱绕行（2026-10-14 A-only 决策，spec 见
  * docs/superpowers/specs/2026-10-14-env-redirect-guideline-design.md）。
  *
- * 为什么是纯提示词而非检测/拒绝：workspace-write 下 uv/pnpm 等写 ~/.cache 会被沙箱拒、本可走
- * denial-first 提权；模型却常先手 `XDG_CACHE_HOME=<ws>/.cache ...`，写入落到 workspace 后
- * **不再产生拒绝**，提权门的"上膛"条件永远不满足——静默绕行、污染 workspace、破坏全局缓存复用。
+ * 为什么是纯提示词而非检测/拒绝：workspace-write 下 uv/pnpm 等写 ~/.cache 会被沙箱拒；模型却常先手
+ * `XDG_CACHE_HOME=<ws>/.cache ...`，写入落到 workspace 后**不再产生拒绝**——既看不到真实拒绝，也绕过了
+ * 审批通道（双轨准入的两条路径都无从触发），静默绕行、污染 workspace、破坏全局缓存复用。
  * 本规则在模型决策点把这条路线定性为违规，并把正确路径（原样运行 → 真被拒 → 提权）写出来。
  * 取舍：A-only 是软约束，模型仍可能不遵守；措辞里不再声称"会被拒绝"（那是 B 方案的行为，
  * 说了就是假话），只做规范性声明 + 解释为什么。若观察期仍频繁绕行，再补检测/拒绝（两处文案可复用）。
@@ -456,7 +456,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 					probeTimeoutMs: config.probeTimeoutMs,
 					hooks: deps.hooks,
 					spawnFn: deps.spawnFn,
-					// 真实沙箱拒绝时记账：denial-first 门禁据此放行同一会话的下一笔同类提权。
+					// 真实沙箱拒绝时记账：denial 快速通道据此放行同一会话的下一笔同类提权。
 					onDenial: sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "command"),
 				}),
 			});
@@ -549,7 +549,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 					probeTimeoutMs: config.probeTimeoutMs,
 					hooks: deps.hooks,
 					spawnFn: deps.spawnFn,
-					// pwsh 的拒绝与 bash 同记账：denial-first 门禁据此放行同一会话的下一笔命令类提权。
+					// pwsh 的拒绝与 bash 同记账：denial 快速通道据此放行同一会话的下一笔命令类提权。
 					onDenial: sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "command"),
 				}),
 			});

@@ -10,7 +10,7 @@
 
 目标是让常用工具原生命令在 `workspace-write` 下直接工作，无需用户逐个维护 `sandbox-writable.json`，也无需模型修改环境变量、CLI flag 或配置文件。授权对象是工具的**持久化存储**，不只是名称中带有 cache 的目录。
 
-denial-first 仍是所有未覆盖写入的默认协议：不开放任意命令的主动提权，避免所有调用都预先申请 `danger-full-access`。
+未覆盖写入的提权准入以 `2026-11-30-proactive-escalation-rate-limit-design.md` 为准：denial 后的原样重试走快速通道，无 denial 的主动请求受进程级令牌桶限制（容量 3、每 5 分钟补 1、父子会话共享）。存储授权本身不依赖提权，也不引入逐命令/逐目录的权限收缩。
 
 ## 2. 目标、非目标与反目标
 
@@ -57,7 +57,7 @@ denial-first 仍是所有未覆盖写入的默认协议：不开放任意命令�
 
 ### D. 提示词或主动提权替代内置授权
 
-现有提示词已经禁止 ENV/flag/config 重定向；继续加强措辞不能提供强制保证。允许模型预见到写入就主动提权会破坏 denial-first，重新产生审批泛滥。排除其作为本需求的替代；提示词继续覆盖未内置工具。
+现有提示词已经禁止 ENV/flag/config 重定向；继续加强措辞不能提供强制保证。主动提权受进程级令牌桶限制（2026-11-30），只能整档放宽且需用户逐次审批，不能替代逐目录的内置存储授权。排除其作为本需求的替代；提示词继续覆盖未内置工具。
 
 ## 4. 核心模型
 
@@ -239,7 +239,7 @@ tool storage: off
 - 测试注入拆成两个独立缝：`_extraRoots` 只替换手工配置根，`_toolStorageRoots` 只替换内置物化根；两者都存在时才做并集断言。既有无关用例显式注入 `_toolStorageRoots: []`（或 `toolStorage:false`），包括直接调用 `createSandboxTools` 的 smoke/forwarding/prompt 测试，绝不回退真实 PATH/HOME。只有专门的真实集成用例启用生产检测。
 - `index.ts`：`/permission` 使用只检测、不物化的 plan 显示档案；相关单测通过临时 PATH/HOME 与显式关闭配置隔离宿主。
 - `src/policy.ts`、`src/fence.ts`、`src/runners.ts`、`src/win32/*` 无需新授权语义；最终内置根就是现有 `extraRoots`。
-- `src/tools.ts` 的 ENV 重定向禁令及 denial-first 提示保持不变。
+- `src/tools.ts` 的 ENV 重定向禁令不变；提权提示按双轨准入措辞（2026-11-30 §7）。
 
 自定义 `runnerCommand` 也经现有 bwrap profile 获得相同根，不形成例外。
 
