@@ -18,11 +18,11 @@ import {
 	approveEscalation,
 	type DenialReasonPrompt,
 	escalationAppliedMarker,
-	escalationIgnoredMarker,
 	type EscalationDecision,
 	type EscalationUI,
 	isStrictlyWider,
 	normalizeEscalationValue,
+	proactiveEscalationRateLimitedMarker,
 	stripEscalationPlaceholders,
 	validateEscalationArgs,
 } from "./escalation";
@@ -32,6 +32,7 @@ import { announceApproval, type EmitEvent } from "./notification";
 import type { PermissionState } from "./permission";
 import { canonicalPath, resolveEffectiveMode, type SandboxMode } from "./policy";
 import { createSandboxPowerShellOps } from "./powershell-ops";
+import { getProactiveEscalationLimiter } from "./proactive-escalation-limiter";
 import { selectRunner, type RunnerHooks } from "./runners";
 import { toolStorageRoots } from "./tool-storage/index";
 
@@ -209,14 +210,14 @@ function approvalChannelFor(ctx: ToolCtxLike, signal: AbortSignal | undefined, d
 
 /**
  * 解析一次调用的生效模式（spec §4/§7）：
- * malformed 校验 → effective（/permission 覆盖 > config）→ 可选的已批准提权。
+ * malformed 校验 → effective（/permission 覆盖 > config）→ 严格更宽请求的双轨准入 → 可选的已批准提权。
  * escalated 为真仅当本次真的经审批提了权（请求档位 == effective 时免审批，不是提权）。
  */
 export interface ResolvedCall {
 	mode: SandboxMode;
 	escalated: boolean;
-	/** denial-first 门禁忽略了本次提权参数：按 effective 档位执行，不是提权。 */
-	ignoredEscalation: boolean;
+	/** 主动提权额度已耗尽：未显示审批、按 effective 档位执行，不是提权。 */
+	rateLimitedEscalation: boolean;
 }
 
 export async function resolveCall(
@@ -234,14 +235,26 @@ export async function resolveCall(
 	validateEscalationArgs(requested, justification);
 	const config = configForCall(deps);
 	const effective = resolveEffectiveMode(deps.permission.override, config.mode);
-	if (requested === undefined) return { mode: effective, escalated: false, ignoredEscalation: false };
-	// denial-first 硬门禁（spec 2026-10-02 §4.3）：严格更宽的请求必须有本会话、同工具类的未消费拒绝记录，
-	// 否则忽略提权参数、按当前档位执行。同档请求与非法请求不进门禁：前者免审批（approveEscalation 首行），
-	// 后者由 approveEscalation 报既有"not strictly wider"错误（不能把非法请求静默降成普通执行）。
+	if (requested === undefined) return { mode: effective, escalated: false, rateLimitedEscalation: false };
+	// 双轨准入（spec 2026-11-30 §4）。只对严格更宽请求：同档请求免审批（approveEscalation 首行）、
+	// 非法目标由 approveEscalation 报既有"not strictly wider"错误（不能把非法请求静默降成普通执行），
+	// 两者都不读也不扣主动额度。
+	let channel: EscalationUI | undefined;
 	if (isStrictlyWider(effective, requested)) {
+		// 快速通道：本会话、同工具类的未消费拒绝记录 → 直接审批，不读主动桶（必要重试不被额度阻塞）。
+		// 未命中才走主动轨：先解析一次审批通道，无通道交给 approveEscalation 抛既有 fail-closed 错误
+		// （不扣额度）；有通道才扣款。
 		const sessionId = readSessionId(ctx);
 		const denied = sessionId !== null && getDenialLedger().consume(sessionId, subject === "command" ? "command" : "operation");
-		if (!denied) return { mode: effective, escalated: false, ignoredEscalation: true };
+		if (!denied) {
+			channel = approvalChannelFor(ctx, signal, deps);
+			if (channel.hasUI) {
+				// 检查与扣款必须是一个同步步骤，且发生在 await 审批之前：否则并发请求会超额进入审批。
+				if (!getProactiveEscalationLimiter().tryConsume()) {
+					return { mode: effective, escalated: false, rateLimitedEscalation: true };
+				}
+			}
+		}
 	}
 	const mode = await approveEscalation(
 		{
@@ -251,9 +264,10 @@ export async function resolveCall(
 			subject,
 			summary: summary().slice(0, 200),
 		},
-		approvalChannelFor(ctx, signal, deps),
+		// 主动轨复用已解析的通道（解析与审批之间不重建），其余路径按原有方式解析。
+		channel ?? approvalChannelFor(ctx, signal, deps),
 	);
-	return { mode, escalated: mode !== effective, ignoredEscalation: false };
+	return { mode, escalated: mode !== effective, rateLimitedEscalation: false };
 }
 
 /** 兼容包装：既有调用方与判例按裸 mode 断言（一次性提权语义不变，Review Focus #5）。 */
@@ -306,11 +320,11 @@ function withEscalationNote<T>(result: AgentToolResult<T>, mode: SandboxMode): A
 	return { ...result, content: [...result.content, { type: "text", text: escalationAppliedMarker(mode) }] };
 }
 
-/** denial-first 门禁忽略提权时追加的按需反馈（其余字段原样保留）。
+/** 主动提权限流时追加的按需反馈（其余字段原样保留）。
  *  已知边界：只随成功结果下发——bash 非零退出会 throw（pi 的错误路径不经过 execute 的返回值），
  *  那种场景下模型仍能按随错误下发的 escalation hint 正确重试（真实拒绝已记账，重试会弹窗）。 */
-function withIgnoredEscalationNote<T>(result: AgentToolResult<T>, mode: SandboxMode): AgentToolResult<T> {
-	return { ...result, content: [...result.content, { type: "text", text: escalationIgnoredMarker(mode) }] };
+function withProactiveEscalationRateLimitedNote<T>(result: AgentToolResult<T>, mode: SandboxMode): AgentToolResult<T> {
+	return { ...result, content: [...result.content, { type: "text", text: proactiveEscalationRateLimitedMarker(mode) }] };
 }
 
 const ESCALATION_GUIDELINE =
@@ -425,7 +439,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			const workspaceRoot = workspaceRootFor(sessionCwd);
 			const config = configForCall(deps);
 			const sessionId = readSessionId(ctx);
-			const { mode, escalated, ignoredEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "command", () => String(params.command ?? ""), signal);
+			const { mode, escalated, rateLimitedEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "command", () => String(params.command ?? ""), signal);
 			// M3：配置了自定义 runnerCommand 时跳过链探测（confine 直接用 runnerCommand）。
 			const selected = mode === "danger-full-access" || (config.runnerCommand?.length ?? 0) > 0
 				? undefined
@@ -447,7 +461,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 				}),
 			});
 			const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-			if (ignoredEscalation) return withIgnoredEscalationNote(result, mode);
+			if (rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, mode);
 			return escalated ? withEscalationNote(result, mode) : result;
 		},
 	};
@@ -464,7 +478,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			const workspaceRoot = workspaceRootFor(sessionCwd);
 			const sessionId = readSessionId(ctx);
 			const config = configForCall(deps);
-			const { mode, escalated, ignoredEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "operation", () => String(params.path ?? ""), signal);
+			const { mode, escalated, rateLimitedEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "operation", () => String(params.path ?? ""), signal);
 			// fence 拒绝不捕获：FenceDenialError 从 ops 抛出、经 pi execute 原样上抛
 			//（withFileMutationQueue 不吞错）——pi 的 agent 循环会转成 error result。
 			const tool = createWriteToolDefinition(sessionCwd, {
@@ -474,7 +488,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 				),
 			});
 			const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-			if (ignoredEscalation) return withIgnoredEscalationNote(result, mode);
+			if (rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, mode);
 			return escalated ? withEscalationNote(result, mode) : result;
 		},
 	};
@@ -491,7 +505,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			const workspaceRoot = workspaceRootFor(sessionCwd);
 			const sessionId = readSessionId(ctx);
 			const config = configForCall(deps);
-			const { mode, escalated, ignoredEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "operation", () => String(params.path ?? ""), signal);
+			const { mode, escalated, rateLimitedEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "operation", () => String(params.path ?? ""), signal);
 			const tool = createEditToolDefinition(sessionCwd, {
 				operations: createFencedEditOps(
 					{ mode, workspaceRoot, _tmpRoots: deps._tmpRoots, extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode) },
@@ -499,7 +513,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 				),
 			});
 			const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-			if (ignoredEscalation) return withIgnoredEscalationNote(result, mode);
+			if (rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, mode);
 			return escalated ? withEscalationNote(result, mode) : result;
 		},
 	};
@@ -519,7 +533,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			const workspaceRoot = workspaceRootFor(sessionCwd);
 			const config = configForCall(deps);
 			const sessionId = readSessionId(ctx);
-			const { mode, escalated, ignoredEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "command", () => String(params.command ?? ""), signal);
+			const { mode, escalated, rateLimitedEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "command", () => String(params.command ?? ""), signal);
 			const selected = mode === "danger-full-access" || (config.runnerCommand?.length ?? 0) > 0
 				? undefined
 				: (deps.selected ?? selectRunner(config.probeTimeoutMs, deps.hooks));
@@ -540,7 +554,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 				}),
 			});
 			const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-			if (ignoredEscalation) return withIgnoredEscalationNote(result, mode);
+			if (rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, mode);
 			return escalated ? withEscalationNote(result, mode) : result;
 		},
 	};

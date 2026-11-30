@@ -139,11 +139,12 @@ export function escalationAppliedMarker(mode: SandboxMode): string {
 }
 
 /**
- * denial-first 门禁的忽略标记：提权参数没被受理（本会话没有前置拒绝记录），调用按当前档位执行。
- * 给模型原位反馈——否则它会把"参数没生效"误读成沙箱静默放行，继续对后续调用无脑带参数。
+ * 主动提权限流时的结果标记：请求没被受理（主动提权额度已耗尽、未显示任何审批），调用按当前档位执行。
+ * 三件事缺一不可：① 没弹窗（否则模型会以为用户在静默放行）② 实际用了哪个档 ③ 不得重试或改写绕行，
+ * 但真实被拒后的原样重试仍可走 denial 快速通道（那才是唯一的升级入口）。
  */
-export function escalationIgnoredMarker(mode: SandboxMode): string {
-	return `[sandbox: escalation fields were ignored — no sandbox denial was recorded for this session, so this call ran under "${mode}" mode. Send escalation fields only when retrying a call that just returned a denial marker.]`;
+export function proactiveEscalationRateLimitedMarker(mode: SandboxMode): string {
+	return `[sandbox: proactive escalation was rate-limited — no approval prompt was shown; the call ran under "${mode}" mode. Do not retry it proactively or rewrite it to bypass the sandbox. If a confined call returns a denial marker, retry that exact call once with escalation.]`;
 }
 
 /** Deny 后的可选理由追问（两步式的第二步：select → input）。 */

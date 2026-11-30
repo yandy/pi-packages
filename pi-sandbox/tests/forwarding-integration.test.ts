@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { DEFAULT_SANDBOX_CONFIG, resetSandboxConfigCache } from "../src/config";
 import { getEscalationBroker, resetEscalationBrokerForTests } from "../src/escalation-broker";
 import { resetDenialLedgerForTests } from "../src/denial-ledger";
 import { createPermissionState, processPermissionState } from "../src/permission";
+import { resetProactiveEscalationLimiterForTests } from "../src/proactive-escalation-limiter";
 import { createSandboxTools } from "../src/tools";
 
 /**
@@ -59,6 +60,7 @@ afterEach(() => {
 	processPermissionState.override = null;
 	resetEscalationBrokerForTests();
 	resetDenialLedgerForTests();
+	resetProactiveEscalationLimiterForTests();
 	resetSandboxConfigCache();
 	vi.unstubAllEnvs();
 	rmSync(dir, { recursive: true, force: true });
@@ -106,12 +108,9 @@ describe("端到端（包内）：子会话提权 → 父会话弹窗 → 一次
 			},
 		} as never;
 
-		// 1) 不提权：围栏拒绝（自证落点确实在围栏外，判例不会假绿）
+		// 1) 无 denial 主动提权（满桶）：直接经父 UI 批准 → 真实落盘，不需要先失败一次。
+		//    这是新增的主动轨：以前这里会被拦截并忽略提权参数。
 		const target = join(outsideDir, `fwd-${process.pid}-${Date.now()}.txt`);
-		await expect(write.execute("c-1", { path: target, content: "no" }, undefined, undefined, childCtx))
-			.rejects.toThrow(/file access denied under workspace-write mode/);
-
-		// 2) 带提权参数原样重试：父会话弹窗放行 → 真实落盘
 		await write.execute("c-2", {
 			path: target,
 			content: "ok",
@@ -130,22 +129,22 @@ describe("端到端（包内）：子会话提权 → 父会话弹窗 → 一次
 		expect(deps.permission.override).toBeNull();
 		expect(getEscalationBroker().resolveChannel("child-1")).not.toBeNull();
 
+		// 2) 不提权：围栏拒绝（自证落点确实在围栏外，判例不会假绿；同时记一笔拒绝）
+		const confinedTarget = join(outsideDir, `fwd-confined-${process.pid}-${Date.now()}.txt`);
+		await expect(write.execute("c-1", { path: confinedTarget, content: "no" }, undefined, undefined, childCtx))
+			.rejects.toThrow(/file access denied under workspace-write mode/);
+
 		// 3) 子会话结束：disposed 解除 link（同时清掉未消费的拒绝账本）
 		channels["subagents:child:disposed"]?.({ sessionId: "child-1" });
 		const afterTarget = join(outsideDir, `fwd-after-${process.pid}-${Date.now()}.txt`);
-		// 3a) 账本已清 + 仍有提权参数 → 门禁忽略，按 workspace-write 执行 → fence 拒绝（同时重新记账）
+		// 3a) 无 denial + 无父通道 → 主动轨拿不到审批通道：既有 fail-closed，且 nothing executed。
 		await expect(write.execute("c-3", {
 			path: afterTarget,
 			content: "x",
 			sandbox_permissions: "danger-full-access",
 			justification: "after dispose",
-		}, undefined, undefined, childCtx)).rejects.toThrow(/file access denied under workspace-write mode/);
-		// 3b) 原样重试：账本有记录、link 已断 → 严格 fail-closed（no approval channel）
-		await expect(write.execute("c-4", {
-			path: afterTarget,
-			content: "x",
-			sandbox_permissions: "danger-full-access",
-			justification: "after dispose",
 		}, undefined, undefined, childCtx)).rejects.toThrow(/no approval channel is available/);
+		expect(existsSync(afterTarget)).toBe(false);
+		expect(parentSelect).toHaveBeenCalledTimes(1);
 	});
 });
