@@ -54,8 +54,12 @@ C 与 L 的结果一致：
 | 已知公开仓库 `git/git` 同参数（匿名对照） | **exit 0** |
 | `C:\Windows\System32\OpenSSH\ssh.exe -V` | **exit 0** |
 | `C:\Program Files\Git\usr\bin\sh.exe -c exit 0` | exit `0xC0000142`，`couldn't create signal pipe, Win32 error 5` |
+| `git … push origin HEAD:refs/heads/<scratch>`（默认助手链） | exit 128；`sh.exe` signal pipe 失败后回退交互询问，被 `GIT_TERMINAL_PROMPT=0` 拒绝 |
+| 同上但 `-c credential.helper=` | exit 128；无凭据来源，`could not read Username` |
 
-结论：不需要凭据的 Git HTTPS 操作可以在受限模式下完成，因为 `credential.helper=` 清空助手列表后不再启动 MSYS shell。需要认证的操作（含 `push`）仍需凭据通道，本次未执行，也未读取任何凭据或凭据助手；原生 OpenSSH 只能证明二进制可启动，用它完成认证未测试。
+结论：不需要凭据的 Git HTTPS 操作可以在受限模式下完成，因为 `credential.helper=` 清空助手列表后不再启动 MSYS shell。需要认证的操作（含 `push`）在受限模式下仍然失败：默认助手链被 MSYS signal pipe 阻断，清空助手后没有凭据来源。本次未读取任何凭据文件、未调用凭据助手完成认证、未产生远端分支；原生 OpenSSH 只能证明二进制可启动，用它完成认证未测试。
+
+完整 `git push` 仍只能通过经批准的一次性 `danger-full-access` 完成。注意：在不受限会话（`danger-full-access`）里成功的 push **不能**作为该结论的证据。
 
 ## #307 pnpm 变体矩阵
 

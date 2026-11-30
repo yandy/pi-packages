@@ -55,7 +55,7 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 | Schannel/SSPI 客户端（Windows `curl.exe`、.NET HTTPS、Git 默认 HTTPS 传输） | `AcquireCredentialsHandle` 返回 `SEC_E_NO_CREDENTIALS`（`0x8009030e`） | 经用户批准，对原命令做一次 `danger-full-access` 重试；Git 的 HTTPS 读操作也可在受限模式下完成，见下文 |
 | Git for Windows 凭据助手或其他 MSYS 程序 | MSYS 可能在 signal pipe 初始化时报 Win32 error 5 / `0xC0000142` | 经用户批准，对原命令做一次 `danger-full-access` 重试；Git 的 HTTPS 读操作也可在受限模式下完成，见下文 |
 
-受限模式下的已验证事实：不需要凭据的 Git HTTPS 操作（对公开仓库的 `clone`、`fetch`、`ls-remote`）加 `git -c http.sslBackend=openssl -c credential.helper= …` 即可成功，因为清空的助手列表跳过了 Git for Windows 用来执行助手的 MSYS shell。需要认证的操作（包括 `push`）仍需凭据通道，**未**在受限模式下验证；原生 `C:\Windows\System32\OpenSSH\ssh.exe` 能在受限 shell 中启动，但未测试用它完成认证。
+受限模式下的已验证事实：不需要凭据的 Git HTTPS 操作（对公开仓库的 `clone`、`fetch`、`ls-remote`）加 `git -c http.sslBackend=openssl -c credential.helper= …` 即可成功，因为清空的助手列表跳过了 Git for Windows 用来执行助手的 MSYS shell。需要认证的操作（包括 `push`）在受限模式下**失败**：默认助手链被 MSYS signal pipe 阻断，清空助手后没有凭据来源。原生 `C:\Windows\System32\OpenSSH\ssh.exe` 能在受限 shell 中启动，但未测试用它完成认证。
 
 观察到精确特征时，工具会输出 `[sandbox: Windows compatibility limitation (...)]`，并在现有 denial-first 命令账本中记一笔，语义与文件访问拒绝的记账相同。它**不会**修改权限模式或自动重跑。随后可对原命令做一次带 `sandbox_permissions: "danger-full-access"` 与理由的重试，用户批准只覆盖该次调用。这些标记描述兼容边界，不表示受限执行已经恢复。特征依赖英文/数字，本地化输出若不含稳定错误码仍可能漏分类。
 
