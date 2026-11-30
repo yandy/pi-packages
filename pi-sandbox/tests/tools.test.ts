@@ -252,20 +252,25 @@ describe("createSandboxTools schemas", () => {
 		const { deps } = makeDeps();
 		const { bash, write, edit } = createSandboxTools(deps);
 		// 数值闸与剩余额度表述闸（spec 2026-11-30 §7）：常驻面只讲"主动请求受限流"，具体容量、
-		// 补充周期、剩余次数一概只在实现与按需标记里——写进常驻面模型就会照着数字规划"还够几次提权"。
+		// 补充周期、剩余次数一概不出现——写进常驻面模型就会照着数字规划"还够几次提权"。
 		const numeric = /\d/;
 		const quotaWording = /\bremaining\b|\btokens? (?:left|remaining)\b|\brefills?\b|\bbucket\b|\bquota\b|\bcapacity\b/i;
 		for (const tool of [bash, write, edit]) {
-			// 只钉沙箱自己追加的那一行：base description 由宿主提供，措辞不在本仓范围内。
-			const sandboxLine = (tool.description ?? "").split("\n").find((line) => line.startsWith("Sandbox:"));
-			expect(sandboxLine).toBeDefined();
+			// 只钉沙箱自己追加的那一行：`escalationDescription` 把它接在 base 描述之后，因此它恒为
+			// 最后一行。不用"首个 `Sandbox:` 行"：宿主 base 描述将来若也带这个前缀，谓词会静默指向
+			// 错误的一行，闸门还在跑却检查错了对象。
+			const lines = (tool.description ?? "").split("\n");
+			const sandboxLine = lines[lines.length - 1];
+			expect(sandboxLine, "最后一行必须是沙箱追加的 Sandbox 提示").toContain("proactive requests are rate-limited");
 			expect(sandboxLine).not.toMatch(numeric);
 			expect(sandboxLine).not.toMatch(quotaWording);
-			// 同理只钉本仓那一条 escalation guideline：按内容定位，不依赖 base 规则的数量与顺序。
-			const escalation = (tool.promptGuidelines ?? []).filter((g) => g.includes("only when the exact call is known to require"));
-			expect(escalation).toHaveLength(1);
-			expect(escalation[0]).not.toMatch(numeric);
-			expect(escalation[0]).not.toMatch(quotaWording);
+			// 同理只钉本仓那一条 escalation guideline：它在 `createSandboxTools` 里被追加成最后一条，
+			// 所以按位置定位即可，不依赖 base 规则的内容（按内容匹配会与宿主文案重合）。
+			const guidelines = tool.promptGuidelines ?? [];
+			const escalation = guidelines[guidelines.length - 1];
+			expect(escalation, "最后一条 guideline 必须是提权协议").toContain("only when the exact call is known to require");
+			expect(escalation).not.toMatch(numeric);
+			expect(escalation).not.toMatch(quotaWording);
 		}
 	});
 });
