@@ -43,6 +43,20 @@ C 与 L 的结果一致：
 - **#310 MSYS：需兜底。** 与 Schannel 具有相同的 R/I/C/D/L 分组；默认 DACL 补丁不能修复 signal pipe。
 - 本阶段只验证 TLS 与 MSYS 两个组成故障，没有读取凭据、调用凭据助手或执行远端写；不能据此声称完整 `git push` 已恢复。
 
+### Git 传输链路在受限模式下的可用范围（补充实测）
+
+真实 runner、`workspace-write` 模式、临时工作区；`GIT_TERMINAL_PROMPT=0`：
+
+| 命令 | 结果 |
+|---|---|
+| `git ls-remote https://github.com/<owner>/<repo>.git HEAD`（默认） | exit 128，`schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS` |
+| 同命令 + `-c http.sslBackend=openssl -c credential.helper=` | **exit 0**，返回 HEAD SHA |
+| 已知公开仓库 `git/git` 同参数（匿名对照） | **exit 0** |
+| `C:\Windows\System32\OpenSSH\ssh.exe -V` | **exit 0** |
+| `C:\Program Files\Git\usr\bin\sh.exe -c exit 0` | exit `0xC0000142`，`couldn't create signal pipe, Win32 error 5` |
+
+结论：不需要凭据的 Git HTTPS 操作可以在受限模式下完成，因为 `credential.helper=` 清空助手列表后不再启动 MSYS shell。需要认证的操作（含 `push`）仍需凭据通道，本次未执行，也未读取任何凭据或凭据助手；原生 OpenSSH 只能证明二进制可启动，用它完成认证未测试。
+
 ## #307 pnpm 变体矩阵
 
 每个变体、每个 linker 都使用只含 `@earendil-works/pi-ai@1.5.0` 的全新项目，运行 `pnpm install --ignore-scripts`。N 使用宿主全局 store；其余变体使用各自项目内的隔离 store。关键的 R/I 对照具有相同的 project-local store 形态，不把 store 位置作为根因。
