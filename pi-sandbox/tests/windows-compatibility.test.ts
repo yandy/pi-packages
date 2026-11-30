@@ -50,6 +50,13 @@ describe("Windows compatibility classification", () => {
 			kind: "pnpm-stack-overflow",
 		},
 		{
+			label: "pnpm folded PowerShell stack-overflow exit",
+			command: "Set-Location app; pnpm install",
+			exitCode: 1,
+			stderr: "thread 'early-link-0' has overflowed its stack",
+			kind: "pnpm-stack-overflow",
+		},
+		{
 			label: "pnpm signed stack-overflow exit",
 			command: "pnpm --dir app install --ignore-scripts",
 			exitCode: -1073741571,
@@ -63,6 +70,10 @@ describe("Windows compatibility classification", () => {
 	it.each([
 		["exit 0", "node x", 0, "Error: spawn EPERM"],
 		["null exit", "node x", null, "Error: spawn EPERM"],
+		["spawn and EPERM on unrelated lines", "node x", 1, "spawn worker failed\nEPERM: operation not permitted, unlink 'C:\\x'"],
+		["pnpm exec is not install", "pnpm exec cargo install", 1, "thread 'early-link-0' has overflowed its stack"],
+		["pnpm dlx is not install", "pnpm dlx tool install", 0xc00000fd, "thread '<unknown>' has overflowed its stack"],
+		["pnpm run is not install", "pnpm run install", 0xc00000fd, "thread '<unknown>' has overflowed its stack"],
 		["unrelated EPERM", "node x", 1, "Error: read EPERM"],
 		["spawn without EPERM", "node x", 1, "Error: spawn EACCES"],
 		["arbitrary Rust crash", "cargo test", 0xc00000fd, "thread 'main' has overflowed its stack"],

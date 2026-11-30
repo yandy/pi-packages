@@ -39,7 +39,7 @@ C 与 L 的结果一致：
 ## 当前结论
 
 - **#308：需兜底。** 当前后端的默认命名管道 client 写打开被 restricted-token 双检查拒绝。通用根治需要管道创建者提供同时满足两趟检查的 DACL，或更换隔离后端；本仓不得通过 DLL 注入或 monkey-patch 第三方运行时伪造这条能力。
-- **#310 Schannel：需兜底。** R 在 Medium 下仍失败，I 在 Low 下成功，说明 Low integrity 不是根因；restricting-SID 状态才是必要触发条件。没有证据支持继续增加 SID 或目录授权。
+- **#310 Schannel：需兜底。** R 在 Medium 下仍失败，I 在 Low 下成功，排除 Low integrity 作为单独根因；本矩阵中只有带 restricting SID 的变体复现，但没有继续分离 restricting list 与相关 token flags。没有证据支持继续增加 SID 或目录授权。
 - **#310 MSYS：需兜底。** 与 Schannel 具有相同的 R/I/C/D/L 分组；默认 DACL 补丁不能修复 signal pipe。
 - 本阶段只验证 TLS 与 MSYS 两个组成故障，没有读取凭据、调用凭据助手或执行远端写；不能据此声称完整 `git push` 已恢复。
 
@@ -73,12 +73,13 @@ C 与 L 的结果一致：
 
 R 虽修复 pnpm isolated，但会重新开放 Low 当前阻断的环境性写权限，因此不是安全修复。
 
-**#307：需兜底。** 在当前约束下不修改完整性级别，不自动改写 linker；对 pnpm isolated 的 `0xC00000FD` 提供准确分类与一次性提权。
+**#307：需兜底。** 在当前约束下不修改完整性级别，不自动改写 linker；对 pnpm isolated 的原生崩溃码以及 pwsh 折叠后的 exit 1 提供准确分类与一次性提权。
 
 ## 兜底实现验收
 
 - 新增独立 Windows 兼容性分类器，分别识别 Node piped spawn、Schannel/SSPI、MSYS signal pipe 和 pnpm isolated stack overflow；反向用例拒绝任意 EPERM、任意 Rust 崩溃、缺少 install 上下文的 pnpm 与不完整 MSYS 特征。
 - `windows-acl` 通过 `compatibilityBackend` 显式选择该分类器；runner failure 优先，兼容命中只记一次 command denial，输出专用 compatibility 标记与一次性提权提示，不复用 file-access-denied 文案。
-- 分类器 21 项测试通过；分类器、confine 与 PowerShell 接线合计 54 项通过、1 项跳过。整个包 36 个测试文件通过、1 个跳过，631 个测试通过、28 个跳过。
+- 分类器 26 项测试通过；Node 特征限制在同一行，pnpm 仅接受实际 install 子命令与 #307 特定线程文本，排除 `pnpm exec` / `dlx` / `run` 和跨行拼接误报。分类器、confine 与 PowerShell 接线合计 59 项通过、1 项跳过。整个包 36 个测试文件通过、1 个跳过，637 个测试通过、28 个跳过。
+- 真实 `pwsh -Command` 接缝回归使用临时 `pnpm.cmd` 产生 `STATUS_STACK_OVERFLOW`：pwsh 将原生状态折叠为 exit 1 后，仍输出专用 pnpm compatibility 标记、一次性提权提示并恰好记录一次 command denial。
 - 未修改生产令牌、SID 列表、完整性级别或 ACL。完整 `git push` 未作为自动测试执行，因此不声明 #310 已在受限模式根治。
-- 全仓 typecheck、lint、`check:dev-deps`、`check:host-deps` 与 `check:license` 全部通过。串行全仓测试 179 个测试文件通过、2 个跳过；2521 个测试通过、29 个跳过。
+- 全仓 typecheck、lint、`check:dev-deps`、`check:host-deps` 与 `check:license` 全部通过。串行全仓测试 179 个测试文件通过、2 个跳过；2527 个测试通过、29 个跳过。

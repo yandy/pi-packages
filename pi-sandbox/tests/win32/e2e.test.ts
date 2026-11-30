@@ -54,6 +54,7 @@ import { canonicalPath, writableRoots } from "../../src/policy";
 import { windowsAclRunnerArgv } from "../../src/runners";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
 import { createPermissionState } from "../../src/permission";
+import { createSandboxPowerShellOps } from "../../src/powershell-ops";
 import { createSandboxTools } from "../../src/tools";
 import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
 import { resetToolStorageWarnings } from "../../src/tool-storage/materialize";
@@ -719,6 +720,41 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		expectDenied(denied);
 		expectDenialDialect(denied);
 		expectHostFileNotCreated(outside);
+	});
+
+	it("classifies pnpm stack overflow after pwsh folds the native exit to 1", { timeout: E2E_TIMEOUT }, async () => {
+		const bin = join(workspace, "fake-pnpm-bin");
+		mkdirSync(bin);
+		writeFileSync(
+			join(bin, "pnpm.cmd"),
+			"@echo off\r\necho thread 'early-link-0' has overflowed its stack 1>&2\r\nexit /b -1073741571\r\n",
+		);
+		const onDenial = vi.fn();
+		const ops = createSandboxPowerShellOps({
+			mode: "workspace-write",
+			workspaceRoot: canonicalPath(workspace),
+			platform: "win32",
+			powerShellConfig: () => ({
+				shell: resolvePowerShell(),
+				args: ["-NoProfile", "-NonInteractive", "-Command"],
+			}),
+			hooks: {
+				platform: "win32",
+				windowsAclRung: () => ({ node: process.execPath, runner: RUNNER }),
+			},
+			onDenial,
+		});
+		const chunks: Buffer[] = [];
+		const result = await ops.exec("pnpm install", workspace, {
+			env: { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
+			onData: (chunk) => chunks.push(chunk),
+		});
+		expect(result.exitCode).toBe(1);
+		const output = chunks.map((chunk) => chunk.toString()).join("");
+		expect(onDenial, output).toHaveBeenCalledTimes(1);
+		expect(output).toContain("Windows compatibility limitation (pnpm-stack-overflow)");
+		expect(output).toContain("escalation available");
+		expect(output).not.toContain("file access denied");
 	});
 
 	it("denies a piped-stdio grandchild while ignore-stdio still spawns", { timeout: E2E_TIMEOUT }, () => {
