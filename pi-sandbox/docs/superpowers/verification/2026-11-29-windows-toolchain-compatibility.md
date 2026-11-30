@@ -74,3 +74,11 @@ C 与 L 的结果一致：
 R 虽修复 pnpm isolated，但会重新开放 Low 当前阻断的环境性写权限，因此不是安全修复。
 
 **#307：需兜底。** 在当前约束下不修改完整性级别，不自动改写 linker；对 pnpm isolated 的 `0xC00000FD` 提供准确分类与一次性提权。
+
+## 兜底实现验收
+
+- 新增独立 Windows 兼容性分类器，分别识别 Node piped spawn、Schannel/SSPI、MSYS signal pipe 和 pnpm isolated stack overflow；反向用例拒绝任意 EPERM、任意 Rust 崩溃、缺少 install 上下文的 pnpm 与不完整 MSYS 特征。
+- `windows-acl` 通过 `compatibilityBackend` 显式选择该分类器；runner failure 优先，兼容命中只记一次 command denial，输出专用 compatibility 标记与一次性提权提示，不复用 file-access-denied 文案。
+- 分类器 21 项测试通过；分类器、confine 与 PowerShell 接线合计 54 项通过、1 项跳过。整个包 36 个测试文件通过、1 个跳过，631 个测试通过、28 个跳过。
+- 未修改生产令牌、SID 列表、完整性级别或 ACL。完整 `git push` 未作为自动测试执行，因此不声明 #310 已在受限模式根治。
+- 全仓 typecheck、lint、`check:dev-deps`、`check:host-deps` 与 `check:license` 全部通过。串行全仓测试 179 个测试文件通过、2 个跳过；2521 个测试通过、29 个跳过。

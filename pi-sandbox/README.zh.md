@@ -46,13 +46,26 @@ bash 命令被包装进平台沙箱 runner 后在本地 spawn（**路径透明**
 
 PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`read-only` 下 `%TEMP%` 不可写，pwsh 可能退化为 ConstrainedLanguage（`Add-Type`/COM/反射失败）；`workspace-write` 保持 FullLanguage。
 
+**Windows 工具链兼容性（已实测）。** 当前 `windows-acl` 令牌有四项 OS 层兼容边界，增加可写目录不能修复：
+
+| 工作负载 | 受限模式下的行为 | 恢复方式 |
+|---|---|---|
+| isolated linker 的 `pnpm install` | Low integrity 可使链接阶段以 `0xC00000FD`（`STATUS_STACK_OVERFLOW`）终止；hoisted 是已验证对照，但 pi-sandbox 不会自动修改项目 linker | 经用户批准，对原命令做一次 `danger-full-access` 重试 |
+| Node `spawn` / `spawnSync` 使用 piped stdio | 两者都以 `EPERM` 失败；inherit/ignore stdio 仍可用 | 经用户批准，对原命令做一次 `danger-full-access` 重试 |
+| Schannel/SSPI 客户端（Windows `curl.exe`、.NET HTTPS、Git 默认 HTTPS 传输） | `AcquireCredentialsHandle` 返回 `SEC_E_NO_CREDENTIALS`（`0x8009030e`） | 经用户批准，对原命令做一次 `danger-full-access` 重试 |
+| Git for Windows 凭据助手或其他 MSYS 程序 | MSYS 可能在 signal pipe 初始化时报 Win32 error 5 / `0xC0000142` | 经用户批准，对原命令做一次 `danger-full-access` 重试 |
+
+观察到精确特征时，工具会输出 `[sandbox: Windows compatibility limitation (...)]`，并在现有 denial-first 命令账本中记一笔，语义与文件访问拒绝的记账相同。它**不会**修改权限模式或自动重跑。随后可对原命令做一次带 `sandbox_permissions: "danger-full-access"` 与理由的重试，用户批准只覆盖该次调用。这些标记描述兼容边界，不表示受限执行已经恢复。特征依赖英文/数字，本地化输出若不含稳定错误码仍可能漏分类。
+
+Schannel 限制不妨碍 TCP socket 或不经过 SSPI 的 TLS 栈（例如 Node 的 OpenSSL）。这些诊断不授予任何额外文件写权限。
+
 **`NUL` 在两种模式下都可写**——这是**设备自身的环境属性**（设备 DACL 授予 Everyone 读/写/执行），不是沙箱的能力授予，因此与令牌拿到哪些授权根无关。它只能通过设备拼法到达：`cmd` 的 `> NUL`，以及 Node 的 `\\.\NUL`。**相对路径** `NUL` 不是设备：libuv 构造 NT 路径时不做 Win32 设备名映射，因此 `writeFileSync('NUL', …)` 是子进程 cwd 下一个名为 `NUL` 的**普通文件**——在工作区内允许、在工作区外被拒，与其他文件名完全同等。
 
 **常驻的安全描述符改动。** 授权幂等但**不回收**：pi 退出后，工作区与 `%TEMP%` 上的 ACE、world `FILE_DELETE_CHILD` 拒绝项与 Low 强制标签仍然保留。`workspace-write` 下 `~/.pi/agent/sandbox-writable.json` 里列出的目录与检测到的内置工具存储根同样留下常驻改动（按目录派生的 capability ACE、world `FILE_DELETE_CHILD` 拒绝项与 Low 标签）；若目录不可授予（你无法改 ACL——没有 WRITE_DAC/WRITE_OWNER），受限命令 **fail-closed**，绝不降级裸跑。已有大缓存的首次授权会递归传播描述符，可能明显延长当次命令；传播在独立 runner 进程中执行，后续命中精确匹配快路径。这会向**任何**以同一用户身份运行在 Low 完整性的进程放宽该目录树；事后再清除可继承标签也不会回退已传播到子对象的标签。切回 `read-only` 会让能力 ACE 失效（该令牌不携带能力 SID），但不会移除它们。首次授权会在整棵 `%TEMP%` 树上做急切传播（大树可能耗时数秒），之后每次调用命中精确匹配的快路径。`%TEMP%` 与 `TMP` 本身**不**被重写——沙箱的可写临时根就是宿主 `%TEMP%`。
 
 **`%TEMP%` 的代价。** `%TEMP%` 是用户共享树：其子目录会继承拒绝项，因此第三方程序用 `GENERIC_ALL`/`FullControl` 打开自己的 temp 子目录会被拒。基于 DELETE 的删除、`MAXIMUM_ALLOWED` 与常规读写打开不受影响。
 
-**拒绝分类只认英文消息文本。** 工具用来注入 `[sandbox: …]` 拒绝标记、提权提示与 denial 记账的方言，都是英文的 Win32 / `cmd` / PowerShell 消息文本，且只匹配子进程的 **stderr**。在本地化（如 zh-CN）的 Windows 上这些消息会被本地化：沙箱**仍然拒绝**访问（强制层与语言无关），但工具可能不会标注该拒绝，denial-first 提权也不会记账。看不到拒绝标记时按“分类缺口”而非“强制失效”处理。
+**拒绝分类只认英文消息文本。** 工具用来注入 `[sandbox: …]` 拒绝标记、提权提示与 denial 记账的**文件访问拒绝**方言，都是英文的 Win32 / `cmd` / PowerShell 消息文本，且只匹配子进程的 **stderr**。在本地化（如 zh-CN）的 Windows 上这些消息会被本地化：沙箱**仍然拒绝**访问（强制层与语言无关），但工具可能不会标注该拒绝，denial-first 提权也不会记账。看不到拒绝标记时按“分类缺口”而非“强制失效”处理。
 
 `koffi`（Win32 调用的 FFI 层）是常规依赖，懒加载且仅在 Windows 上加载——Win32 绑定表在其他平台上永不物化。
 
@@ -66,7 +79,7 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 | `workspace-write`（默认） | 工作目录 + `/tmp` + `os.tmpdir()` + 检测到的内置工具存储 + `sandbox-writable.json` 里的额外根可写，其余只读 |
 | `danger-full-access` | 完全绕过沙箱（显式逃生门） |
 
-网络始终放行（不做网络隔离）。
+不做网络隔离。TCP 与 Node/OpenSSL 等非 SSPI TLS 栈因此可用，但这不代表 `windows-acl` 下的 Windows Schannel/SSPI 可用；见上文的 Windows 兼容性表。
 
 ## /permission 命令
 

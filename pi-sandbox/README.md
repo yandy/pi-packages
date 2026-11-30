@@ -46,13 +46,26 @@ Known limitation: **`defaultTools` cannot deselect an extension-registered tool*
 
 PowerShell language mode follows startup constraints, not the ACL boundary: under `read-only` PowerShell may degrade to ConstrainedLanguage (`Add-Type`/COM/reflection fail) because `%TEMP%` is not writable; `workspace-write` keeps FullLanguage.
 
+**Windows toolchain compatibility (measured).** The current `windows-acl` token has four OS-level compatibility limits. They are not fixed by adding more writable directories:
+
+| Workload | Behavior in a confined mode | Recovery |
+|---|---|---|
+| `pnpm install` with the isolated linker | Low integrity can terminate linking with `0xC00000FD` (`STATUS_STACK_OVERFLOW`); the hoisted linker is a verified control, but pi-sandbox never changes a project's linker automatically | Retry the exact command once with approved `danger-full-access` |
+| Node `spawn` / `spawnSync` with piped stdio | Both fail with `EPERM`; inherit/ignore stdio still works | Retry the exact command once with approved `danger-full-access` |
+| Schannel/SSPI clients (Windows `curl.exe`, .NET HTTPS, Git's default HTTPS transport) | `AcquireCredentialsHandle` fails with `SEC_E_NO_CREDENTIALS` (`0x8009030e`) | Retry the exact command once with approved `danger-full-access` |
+| Git for Windows credential helpers or other MSYS programs | MSYS can fail signal-pipe initialization with Win32 error 5 / `0xC0000142` | Retry the exact command once with approved `danger-full-access` |
+
+When its exact signature is observed, the tool emits `[sandbox: Windows compatibility limitation (...)]` and arms the same denial-first command ledger as a file-access denial. This does **not** change the permission mode or rerun the command. Retry that exact command once with `sandbox_permissions: "danger-full-access"` and a justification; the user approval covers that call only. These markers describe compatibility boundaries, not successful confined execution. Signatures are English/numeric, so localized output without one of the stable codes can still escape classification.
+
+TCP sockets and TLS stacks that do not use SSPI (for example Node's OpenSSL) are not blocked by the Schannel limitation. No extra filesystem write access is granted by these diagnostics.
+
 **`NUL` is writable in both modes** — an environment property of the device (its DACL grants Everyone read/write/execute), not a capability grant, so it holds regardless of which roots the token was granted. It is reachable only through the device spellings: `cmd`'s `> NUL` and Node's `\\.\NUL`. A *relative* `NUL` is not the device: libuv builds NT paths and does not apply the Win32 device-name mapping, so `writeFileSync('NUL', …)` is an ordinary file named `NUL` in the child's cwd — allowed inside the workspace, denied outside it, exactly like any other name.
 
 **Standing security-descriptor changes.** Granting is idempotent but never revoked: after pi exits, the ACEs, the world `FILE_DELETE_CHILD` deny and the Low mandatory label on the workspace and `%TEMP%` remain. Directories listed in `~/.pi/agent/sandbox-writable.json` and detected built-in tool storage roots get the same standing changes in `workspace-write` (a per-directory capability ACE, the world `FILE_DELETE_CHILD` deny and a Low label); a directory that cannot be granted (you cannot change its ACL — no WRITE_DAC/WRITE_OWNER) makes the confined command **fail closed** — it is never run unconfined. The first grant to a large existing store recursively propagates descriptors and can lengthen that command substantially; propagation runs in the standalone runner, and later calls hit the exact-match fast path. This relaxes those trees for **any** Low-integrity process running as the same user, and clearing an inheritable label later does not walk back what already propagated to child objects. Switching back to `read-only` makes the capability ACEs inert (that token carries no capability SID) but does not remove them. The first grant eagerly propagates across the whole `%TEMP%` tree (seconds on a large tree); later calls hit the exact-match fast path. `%TEMP%` and `TMP` themselves are **not** rewritten — the sandbox's writable temp root is the host `%TEMP%`.
 
 **The `%TEMP%` cost.** `%TEMP%` is a shared user tree: its subdirectories inherit the deny ACE, so a third party that opens its own temp subdirectory with `GENERIC_ALL`/`FullControl` is refused. DELETE-based deletes, `MAXIMUM_ALLOWED` and ordinary read/write opens are unaffected.
 
-**Denial classification is English-only.** The denial dialects the tool matches to inject the `[sandbox: …]` denial marker, the escalation hint and the denial ledger are English Win32/`cmd`/PowerShell message text, matched against the child's **stderr**. On a localized Windows those messages are localized: the sandbox still denies the access (enforcement is language-independent), but the tool may not annotate the denial and denial-first escalation will not arm. Treat a missing marker as a classification gap, not as a confinement failure.
+**Denial classification is English-only.** The file-access denial dialects the tool matches to inject the `[sandbox: …]` denial marker, the escalation hint and the denial ledger are English Win32/`cmd`/PowerShell message text, matched against the child's **stderr**. On a localized Windows those messages are localized: the sandbox still denies the access (enforcement is language-independent), but the tool may not annotate the denial and denial-first escalation will not arm. Treat a missing marker as a classification gap, not as a confinement failure.
 
 `koffi` (the FFI layer for the Win32 calls) is a regular dependency, loaded lazily and only on Windows — the Win32 binding table is never materialized elsewhere.
 
@@ -66,7 +79,7 @@ The bundled `diagnose-windows-sandbox-acl` skill (diagnoses and repairs cases wh
 | `workspace-write` (default) | working directory + `/tmp` + `os.tmpdir()` + detected built-in tool storage + the extra roots listed in `sandbox-writable.json` writable, everything else read-only |
 | `danger-full-access` | sandbox bypassed entirely (explicit escape hatch) |
 
-Network is always allowed (no network isolation).
+No network isolation is applied. This permits TCP and non-SSPI TLS stacks such as Node/OpenSSL, but it does not make Windows Schannel/SSPI available under `windows-acl`; see the Windows compatibility table above.
 
 ## /permission command
 
