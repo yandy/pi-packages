@@ -141,7 +141,7 @@ export function escalationAppliedMarker(mode: SandboxMode): string {
 /**
  * 主动提权限流时的结果标记：请求没被受理（主动提权额度已耗尽、未显示任何审批），调用按当前档位执行。
  * 三件事缺一不可：① 没弹窗（否则模型会以为用户在静默放行）② 实际用了哪个档 ③ 不得重试或改写绕行，
- * 但真实被拒后的原样重试仍可走 denial 快速通道（那才是唯一的升级入口）。
+ * 但真实被拒后的原样重试仍可走 denial 快速通道（那是唯一不消耗主动额度的入口）。
  */
 export function proactiveEscalationRateLimitedMarker(mode: SandboxMode): string {
 	return `[sandbox: proactive escalation was rate-limited — no approval prompt was shown; the call ran under "${mode}" mode. Do not retry it proactively or rewrite it to bypass the sandbox. If a confined call returns a denial marker, retry that exact call once with escalation.]`;

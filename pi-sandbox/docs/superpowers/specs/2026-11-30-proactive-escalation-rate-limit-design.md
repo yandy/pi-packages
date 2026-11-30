@@ -1,7 +1,7 @@
 # pi-sandbox：主动提权双轨令牌桶设计
 
 日期：2026-11-30
-状态：已批准，待实现
+状态：已批准，已实现
 前置设计：`2026-10-02-denial-first-escalation-design.md`、`2026-09-29-process-sandbox-design.md` §7、`2026-09-30-escalation-approval-forwarding-design.md`
 
 ## 1. 意图

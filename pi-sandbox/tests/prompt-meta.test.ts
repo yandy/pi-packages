@@ -19,7 +19,7 @@ describe("prompt hygiene", () => {
 			budget: 4800,
 			tools: [bash, write, edit],
 			// 内置 snippet/guideline 是 pi 写的，不参与本仓措辞检查；两条沙箱规则仍按长度闸。
-			// 2026-11-30 双轨文案实测 4764 / 4800（Sandbox 行 ×3 = 540 ≤ 560，ESCALATION_GUIDELINE = 532 ≤ 700）。
+			// 当前实测值不写进注释：真正预算由 assertPromptHygiene 动态计算，超限时失败信息自带实测与上限。
 			authored: [],
 		});
 	});

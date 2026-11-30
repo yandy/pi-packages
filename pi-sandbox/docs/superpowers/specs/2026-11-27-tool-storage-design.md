@@ -29,7 +29,7 @@
 - 不执行 `npm config get`、`uv cache dir`、`go env` 等外部工具，不读取工具配置文件来推导路径。
 - 不支持 CLI 参数、项目配置或 `go env -w` 等持久配置里的自定义存储路径；这些仍由用户显式加入 `sandbox-writable.json`。
 - 不开放用户配置、凭据、全局安装前缀、PATH 上的 bin/shim 目录。
-- 不引入主动提权、存储级审批参数或新的权限模式；既有 denial-first 不变。
+- 不引入主动提权、存储级审批参数或新的权限模式；提权准入沿用当前双轨语义（denial 快速通道 + 主动令牌桶）不变。
 - 不改变 read-only、danger-full-access、网络、GPU、拒绝分类或 Windows ACL 回收语义。
 - 不追求首版覆盖所有语言与包管理器；档案必须可独立扩充。
 
@@ -198,7 +198,7 @@ Gradle 只开放 `caches/`、`daemon/`、`jdks/`、`wrapper/dists/`。不开放 
 - 只有生效模式为 `workspace-write` 时才创建；read-only、danger-full-access、`/permission` 均不写宿主。
 - 每次调用对 plan 的全部候选重新检查；缺失时使用宿主扩展进程的 `mkdirSync(path, {recursive:true})`，只创建最终具名存储根及必要父目录，不修改工具环境。
 - 创建后 `statSync().isDirectory()` + `realpathSync.native`，再 canonical 去重。已物化根被删除后于下次调用重建，绝不把不存在根交给 bwrap/windows-acl。
-- 创建、校验或 realpath 失败：经现有配置告警通道按根报告一次，省略该根，其余根和命令仍 confined 执行。真正需要该目录的命令可在沙箱内失败，再走既有 denial-first；后续调用可重试物化。
+- 创建、校验或 realpath 失败：经现有配置告警通道按根报告一次，省略该根，其余根和命令仍 confined 执行。真正需要该目录的命令可在沙箱内失败，再走当前提权准入（denial 快速通道或主动请求）；后续调用可重试物化。
 - Windows runner 对最终授予根仍按既有规则 fail-closed；本设计不隐藏 ACL 错误，不在命令可能已运行后重试。
 - Windows 首次给已有大存储树授权时，`grantWrite` 会在**独立 runner 进程**同步传播 ACE/Low 标签，可能明显延长当次命令，但不阻塞 pi 扩展进程的事件循环；后续调用命中精确 ACE 快路径。物化侧只创建目录，不遍历存储树，也不另加目录大小上限或递归扫描。
 

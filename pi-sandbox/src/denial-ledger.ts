@@ -1,10 +1,12 @@
 /**
- * denial-ledger.ts — denial-first 提权门禁的会话级拒绝账本。
+ * denial-ledger.ts — 提权双轨准入中 denial 快速通道的会话级拒绝账本。
  *
  * 语义：bash/write/edit 被沙箱真正拒绝时记一笔；模型对同一会话、同一工具类
  * （command ↔ bash，operation ↔ write/edit）的下一次提权请求消费这笔记录。
- * 没有未消费记录时的提权参数被 resolveCall 忽略——这是"未经拒绝不提权"的硬约束，
- * 消除模型先发制人带提权参数导致的审批轰炸（spec 2026-10-02 §4.2）。
+ * 这笔记录是**快速通道的唯一凭证**：命中即直接进入审批，既不读也不扣主动令牌桶。
+ * 没有未消费记录时提权参数不再被忽略——请求改走主动轨（进程级令牌桶，额度耗尽才
+ * rate-limited），账本本身不参与主动轨判定。记录语义的原始设计与仍然有效的约束见
+ * spec 2026-10-02 §4.2（D2 一次性消费、D3 kind 隔离不变；D1/D7 已被 2026-11-30 双轨准入取代）。
  *
  * 跨 jiti 实例：父子会话是各自独立的模块实例，globalThis 是唯一共享点
  * （与 permission.ts / escalation-broker.ts 同构）；按 sessionId 隔离，子会话各记各的。
