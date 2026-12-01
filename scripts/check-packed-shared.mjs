@@ -27,6 +27,7 @@ import {
 	runTracked,
 	spawnTracked,
 	TrackedProcessError,
+	writeTrackedStdin,
 } from "./lib/process-tree.mjs";
 import { SHARED_PACKAGE } from "./lib/shared-deps.mjs";
 import { readWorkspaceDirs } from "./lib/workspaces.mjs";
@@ -186,7 +187,9 @@ async function assertExtensionLoaded({ filterDir, packageName, agentDir, command
 				}
 			});
 
-			child.stdin.write(`${JSON.stringify({ id: requestId, type: "get_commands" })}\n`);
+			writeTrackedStdin(child, `${JSON.stringify({ id: requestId, type: "get_commands" })}\n`, (error) => {
+				fail(new StepError(`pi RPC stdin 写入失败：${error.message}`));
+			});
 		});
 
 		if (response.success !== true) {
@@ -223,7 +226,7 @@ async function assertExtensionLoaded({ filterDir, packageName, agentDir, command
 		// 强杀后必须等进程组真的消失，否则残留的 pi 会在调用方删掉临时目录后继续写。
 		const reaped = await reapTree(child, { exitGraceMs: EXIT_GRACE_MS, killGraceMs: KILL_GRACE_MS });
 		if (!reaped) {
-			console.error(`警告：pi RPC 进程组（pid ${child.pid}）在 ${KILL_GRACE_MS / 1000}s 内未确认退出`);
+			console.error(`警告：pi RPC 进程树（pid ${child.pid}）在 ${KILL_GRACE_MS / 1000}s 内未确认退出`);
 		}
 	}
 }

@@ -13,7 +13,8 @@
  *    函数返回后调用方才可以删除临时目录。
  *
  * Windows 说明：没有进程组，`taskkill /T /F` 同步杀完整棵树后才返回；这里只额外等待直接
- * 子进程退出，无法再轮询后代，`reapTree` 在 Windows 上返回 `true` 表示 taskkill 已完成。
+ * 子进程退出，无法再轮询后代。`reapTree` 只有在 taskkill 成功且直接子进程确认退出时才返回
+ * `true`，强杀失败或等待超时都必须由调用方报告。
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -112,17 +113,22 @@ export function processGroupAlive(groupId) {
 	}
 }
 
-/** 连子进程组一起杀掉，避免 `pnpm exec` 留下的 pi 进程占着临时目录。 */
+/**
+ * 连子进程组一起杀掉，避免 `pnpm exec` 留下的 pi 进程占着临时目录。
+ *
+ * 返回强杀命令是否成功；这不代替后续的直接子进程 / 进程组退出确认。
+ */
 export function killTree(child) {
-	if (child?.pid === undefined) return;
+	if (child?.pid === undefined) return false;
 	if (IS_WINDOWS) {
-		spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-		return;
+		const result = spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+		return result.error === undefined && result.status === 0;
 	}
 	try {
 		process.kill(-child.pid, "SIGKILL");
+		return true;
 	} catch {
-		child.kill("SIGKILL");
+		return child.kill("SIGKILL");
 	}
 }
 
@@ -148,10 +154,11 @@ export async function reapTree(child, options = {}) {
 
 	const exited = await waitForExit(child, exitGraceMs);
 	if (IS_WINDOWS) {
-		// 没有进程组可轮询；taskkill /T /F 同步杀完整棵树才返回。
+		// 没有进程组可轮询；强杀失败或直接子进程未确认退出都不能报告回收成功。
 		if (!exited) {
-			killTree(child);
-			await waitForExit(child, killGraceMs);
+			const killed = killTree(child);
+			const directExited = await waitForExit(child, killGraceMs);
+			return killed && directExited;
 		}
 		return true;
 	}
@@ -161,6 +168,17 @@ export async function reapTree(child, options = {}) {
 		await waitForExit(child, killGraceMs);
 	}
 	return waitForGroupGone(pid, killGraceMs);
+}
+
+/**
+ * 向被追踪进程的 stdin 写入数据，写之前注册 error 监听。
+ *
+ * 子进程提前退出时 write/end 可能产生 EPIPE；监听保留到流销毁，错误统一交给调用方的失败路径，
+ * 不会成为绕过清理逻辑的未处理 stream error。
+ */
+export function writeTrackedStdin(child, data, onError) {
+	child.stdin.on("error", onError);
+	child.stdin.write(data);
 }
 
 /**

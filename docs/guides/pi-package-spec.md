@@ -45,7 +45,7 @@
 
 | 文件 | 用途 |
 |------|------|
-| `package.json` | 包元信息、scripts、pi 字段 |
+| `package.json` | 包元信息、scripts、pi 字段（Internal Library 无 `pi`） |
 | `.gitignore` | 忽略 `node_modules/`、`*.tsbuildinfo` |
 | `README.md` | 英文文档 |
 | `README.zh.md` | 中文文档 |
@@ -706,7 +706,7 @@ Pure Skills 无需 devDependencies。
 - [ ] README 已写明「private、仅 monorepo 内部、不能单独安装」
 - [ ] `tsconfig.json` 继承 `../tsconfig.base.json`，`vitest.config.ts` 已创建，根 `vitest.config.ts` `projects` 与 `test.yml` `paths-filter`（含 `root` 过滤器）已添加
 - [ ] `pnpm run check:dev-deps` 输出将其计为 Internal Library（非 unclassified）
-- [ ] 每个消费方都已成对声明 `devDependencies: "workspace:*"` 与 `bundleDependencies`，且没有写入 `dependencies`
+- [ ] 每个消费方都已成对声明 `devDependencies: "workspace:*"` 与 `bundleDependencies`，且没有写入 `dependencies` / `optionalDependencies` / `peerDependencies`
 - [ ] `pnpm run check:packed-shared` 通过（消费方 tarball 含共享源码，真实安装后能加载）
 
 ---

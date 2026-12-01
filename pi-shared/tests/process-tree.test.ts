@@ -2,10 +2,17 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Writable } from "node:stream";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { processGroupAlive, reapTree, runTracked, TrackedProcessError } from "../../scripts/lib/process-tree.mjs";
+import {
+	processGroupAlive,
+	reapTree,
+	runTracked,
+	TrackedProcessError,
+	writeTrackedStdin,
+} from "../../scripts/lib/process-tree.mjs";
 
 /** 临时目录，测试结束后删除。 */
 const tempRoots: string[] = [];
@@ -58,8 +65,9 @@ afterEach(() => {
 	}
 });
 
-// Windows 没有进程组，`taskkill /T` 的树回收无法用 pid 断言；脚本侧已显式分支。
+// 进程组断言只在 POSIX 运行；Windows 用下面的真实 Node 后代断言 taskkill /T 的树回收。
 const posixIt = process.platform === "win32" ? it.skip : it;
+const windowsIt = process.platform === "win32" ? it : it.skip;
 
 describe("runTracked", () => {
 	it("collects stdout and the exit status of a finished command", async () => {
@@ -72,6 +80,22 @@ describe("runTracked", () => {
 
 		expect(result.status).toBe(3);
 		expect(result.stdout.trim()).toBe("hello");
+	});
+
+	it("routes an early-exit stdin EPIPE to the RPC failure path", async () => {
+		const epipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+		const stdin = new Writable({
+			write(_chunk, _encoding, callback) {
+				// 确定性模拟 RPC 目标在请求写入前退出，不依赖真实进程的调度时序。
+				callback(epipe);
+			},
+		});
+
+		const reported = new Promise<Error>((resolveReported) => {
+			writeTrackedStdin({ stdin }, "request\n", resolveReported);
+		});
+
+		await expect(reported).resolves.toBe(epipe);
 	});
 
 	posixIt("reaps the whole process group before reporting a timeout", async () => {
@@ -122,6 +146,37 @@ describe("runTracked", () => {
 		expect(processGroupAlive(child.pid as number)).toBe(false);
 		expect(isAlive(orphanPid)).toBe(false);
 	});
+
+	windowsIt("reaps a Node descendant before reporting a timeout on Windows", async () => {
+		const pidFile = join(tempDir(), "descendant.pid");
+		// 直接子进程和后代都是 Node；后代不脱离任务树，并由父进程在超时前写下 pid。
+		const script = `
+			const { spawn } = require("node:child_process");
+			const { writeFileSync } = require("node:fs");
+			const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+			writeFileSync(process.argv[1], String(descendant.pid));
+			setInterval(() => {}, 1000);
+		`;
+		const outcome = runTracked(process.execPath, ["-e", script, pidFile], {
+			shell: false,
+			timeoutMs: 5_000,
+		}).then(
+			() => undefined,
+			(error: unknown) => error,
+		);
+
+		const wrotePid = await waitFor(() => readFileSize(pidFile) > 0, 4_000);
+		const failure = await outcome;
+		expect(failure).toBeInstanceOf(TrackedProcessError);
+		expect((failure as TrackedProcessError).timedOut).toBe(true);
+		expect(wrotePid).toBe(true);
+
+		const descendantPid = readPidFile(pidFile);
+		spawnedPids.push(descendantPid);
+		expect(descendantPid).toBeGreaterThan(0);
+		// taskkill /T /F 返回且直接子进程退出后，后代也必须已经退出。
+		expect(isAlive(descendantPid)).toBe(false);
+	}, 30_000);
 });
 
 /** 文件存在且非空时返回字节数，否则 0。 */
