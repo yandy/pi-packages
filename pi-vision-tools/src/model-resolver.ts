@@ -1,4 +1,5 @@
 import type { Model } from "@earendil-works/pi-ai";
+import { findBestModelMatch, formatModelList } from "@yandy0725/pi-shared/model";
 
 /**
  * Structural subset of the pi model registry the resolver needs.
@@ -15,46 +16,11 @@ function hasImageInput(model: Model<any>): boolean {
 }
 
 function visionList(models: Model<any>[]): string {
-	return models
-		.map((m) => `  ${m.provider}/${m.id}`)
-		.sort()
-		.join("\n");
+	return formatModelList(models);
 }
 
 function cannotAcceptImages(input: string, vision: Model<any>[]): string {
 	return `Model "${input}" does not support image input.\n\nAvailable vision models:\n${visionList(vision)}`;
-}
-
-/** Score: exact id / full name 100, id substring 60+, display-name substring 40+, all query parts present 20. */
-function scoreModel(query: string, m: Model<any>): number {
-	const id = m.id.toLowerCase();
-	const name = m.name.toLowerCase();
-	const full = `${m.provider}/${m.id}`.toLowerCase();
-
-	if (id === query || full === query) return 100;
-	if (id.includes(query) || full.includes(query)) return 60 + (query.length / id.length) * 30;
-	if (name.includes(query)) return 40 + (query.length / name.length) * 20;
-	if (
-		query
-			.split(/[\s\-/]+/)
-			.every((part) => id.includes(part) || name.includes(part) || m.provider.toLowerCase().includes(part))
-	) {
-		return 20;
-	}
-	return 0;
-}
-
-function bestMatch(query: string, models: Model<any>[]): Model<any> | undefined {
-	let best: Model<any> | undefined;
-	let bestScore = 0;
-	for (const m of models) {
-		const score = scoreModel(query, m);
-		if (score > bestScore) {
-			bestScore = score;
-			best = m;
-		}
-	}
-	return bestScore >= 20 ? best : undefined;
 }
 
 /**
@@ -84,17 +50,16 @@ export function resolveModel(input: string, registry: VisionModelRegistry): Mode
 		}
 	}
 
-	// 2. Fuzzy match against vision-capable models
-	const best = bestMatch(query, vision);
+	// 2. Fuzzy match against vision-capable models（共享实现只做 lowercase，trim 由上面完成）
+	const best = findBestModelMatch(query, vision);
 	if (best) return registry.find(best.provider, best.id) ?? best;
 
 	// 3. A fuzzy hit on a text-only model deserves a clearer error than "not found"
-	if (
-		bestMatch(
-			query,
-			all.filter((m) => !hasImageInput(m)),
-		)
-	) {
+	const textOnlyMatch = findBestModelMatch(
+		query,
+		all.filter((m) => !hasImageInput(m)),
+	);
+	if (textOnlyMatch) {
 		return cannotAcceptImages(input, vision);
 	}
 
