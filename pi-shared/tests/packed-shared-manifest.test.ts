@@ -126,6 +126,52 @@ describe("validatePackedShared", () => {
 		}
 	});
 
+	it("rejects the shared package in optionalDependencies", () => {
+		// 共享包以可选形式残留：安装方会尝试解析一个永不发布的私有包名。
+		const manifest = packedManifest();
+		manifest.optionalDependencies = {
+			...(manifest.optionalDependencies as Record<string, string>),
+			[SHARED_PACKAGE]: "0.0.0",
+		};
+
+		const problems = validatePackedShared(packResult({ manifest }), sourceManifest());
+
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain(`optionalDependencies["${SHARED_PACKAGE}"]`);
+	});
+
+	it("rejects the shared package in peerDependencies", () => {
+		const manifest = packedManifest();
+		manifest.peerDependencies = {
+			...(manifest.peerDependencies as Record<string, string>),
+			[SHARED_PACKAGE]: "0.0.0",
+		};
+
+		const problems = validatePackedShared(packResult({ manifest }), sourceManifest());
+
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain(`peerDependencies["${SHARED_PACKAGE}"]`);
+	});
+
+	it("rejects nested host-provided package copies", () => {
+		// 只看顶层 `node_modules/` 前缀会漏掉出现在依赖的 node_modules 里的副本。
+		const nested = [
+			"node_modules/some-dep/node_modules/@earendil-works/pi-ai/package.json",
+			"node_modules/some-dep/node_modules/typebox/package.json",
+		];
+		const baseFiles = packResult().files.map((entry) => (entry as { path: string }).path);
+
+		for (const path of nested) {
+			const problems = validatePackedShared(
+				packResult({ files: [...baseFiles, path] }),
+				sourceManifest(),
+			);
+
+			expect(problems).toHaveLength(1);
+			expect(problems[0]).toContain(path);
+		}
+	});
+
 	it("reports runtime dependencies that no longer match the source manifest", () => {
 		// 接入共享包时误删了 optionalDependencies.sharp：tarball 安装后拿不到可选依赖。
 		const manifest = packedManifest();

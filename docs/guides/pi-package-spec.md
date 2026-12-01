@@ -505,9 +505,9 @@ pi-<name>/
 
 - `devDependencies` + `workspace:*` 让开发、测试和打包阶段解析到 workspace 源码；
 - `bundleDependencies` 让共享包物理进入消费方 tarball；只有前者时安装后的扩展会报 `Cannot find module`；
-- 不得写入普通 `dependencies`：pnpm 会以 `ERR_PNPM_PRIVATE_WORKSPACE_DEPENDENCY` 拒绝公开包依赖私有 workspace 包。
+- 不得写入任何运行期依赖字段（`dependencies` / `optionalDependencies` / `peerDependencies`）：普通 `dependencies` 会被 pnpm 以 `ERR_PNPM_PRIVATE_WORKSPACE_DEPENDENCY` 拒绝，可选与 peer 形式则让安装方去解析一个永不发布的私有包名；
 
-发布物验收：消费方 tarball 必须包含 `node_modules/@yandy0725/pi-shared/package.json` 与它导出的源码，且不带宿主提供包副本；由 `pnpm run check:packed-shared` 在本地与 publish 前用真实 tarball 安装 + 真实 `pi` 加载验证。workspace 链接下的单元测试不能替代该检查。
+发布物验收：消费方 tarball 必须包含 `node_modules/@yandy0725/pi-shared/package.json` 与它导出的源码，且不带宿主提供包副本（含依赖的 `node_modules` 里的嵌套副本）；由 `pnpm run check:packed-shared` 在本地与 publish 前用真实 tarball 安装 + 真实 `pi` 加载验证。workspace 链接下的单元测试不能替代该检查。
 
 ---
 
@@ -566,7 +566,7 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 
 ### Internal Library 依赖对
 
-引用 `@yandy0725/pi-shared/*` 的公开包必须成对声明 `devDependencies` 的 `"workspace:*"` 与 `bundleDependencies`（写法与理由见 [消费方声明](#消费方声明)）。只写其中一项都会产出坏包：缺 `bundleDependencies` 时安装后的扩展找不到模块，缺 `devDependencies` 时打包阶段拿不到 workspace 源码；写入普通 `dependencies` 会被 pnpm 拒绝。
+引用 `@yandy0725/pi-shared/*` 的公开包必须成对声明 `devDependencies` 的 `"workspace:*"` 与 `bundleDependencies`（写法与理由见 [消费方声明](#消费方声明)）。只写其中一项都会产出坏包：缺 `bundleDependencies` 时安装后的扩展找不到模块，缺 `devDependencies` 时打包阶段拿不到 workspace 源码；写入 `dependencies` 会被 pnpm 拒绝，写入 `optionalDependencies` / `peerDependencies` 会被 `check:packed-shared` 拒绝。
 
 ### 宿主提供包（host-provided packages）
 

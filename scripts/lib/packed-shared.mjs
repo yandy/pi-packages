@@ -19,7 +19,12 @@ const REQUIRED_SHARED_FILES = [
 	`node_modules/${SHARED_PACKAGE}/src/model.ts`,
 ];
 
-/** 运行期依赖字段：pack 后必须与源 manifest 逐项一致。 */
+/**
+ * 运行期依赖字段：pack 后必须与源 manifest 逐项一致，且都不得出现共享包。
+ *
+ * `optionalDependencies` / `peerDependencies` 同属运行期依赖：把私有共享包写进去，安装方要额外
+ * 去 registry 解析一个永远不发布的包名，peer 形式在消费方宿主里也解析不到 tarball 内的副本。
+ */
 const RUNTIME_DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"];
 
 /** 扫描 `workspace:` 协议残留的字段（含 devDependencies：发布 manifest 不该带协议前缀）。 */
@@ -29,12 +34,25 @@ const PROTOCOL_FIELDS = ["dependencies", "optionalDependencies", "peerDependenci
  * 宿主注入的包：出现在 tarball 的 `node_modules` 里就会绕过 Pi 的模块映射，
  * 造成重复类与重复注册（见 packages.md「Declare dependencies」）。
  */
-const HOST_PACKAGE_DIRS = [
-	"node_modules/@earendil-works/",
-	"node_modules/@mariozechner/",
-	"node_modules/@sinclair/typebox/",
-	"node_modules/typebox/",
-];
+const HOST_PACKAGE_DIRS = ["@earendil-works/", "@mariozechner/", "@sinclair/typebox/", "typebox/"];
+
+/**
+ * 找出 `path` 里第一个宿主包副本目录，返回形如 `node_modules/typebox` 的定位串。
+ *
+ * 按**任意层级**的 `node_modules` 判定：顶层前缀匹配会漏掉
+ * `node_modules/some-dep/node_modules/@earendil-works/pi-ai/package.json` 这类嵌套副本，
+ * 而嵌套副本同样是重复模块实例（pnpm 的 `.pnpm/…/node_modules/…` 布局也落在这条规则里）。
+ */
+function hostPackageCopy(path) {
+	const segments = path.split("/");
+	for (let index = 0; index < segments.length; index += 1) {
+		if (segments[index] !== "node_modules") continue;
+		const rest = segments.slice(index + 1).join("/");
+		const dir = HOST_PACKAGE_DIRS.find((candidate) => rest.startsWith(candidate));
+		if (dir !== undefined) return `node_modules/${dir.replace(/\/$/, "")}`;
+	}
+	return undefined;
+}
 
 /** pack JSON 的 `files` 只取路径字符串（npm 可能给出带 size 的对象）。 */
 function packedFilePaths(packResult) {
@@ -67,18 +85,6 @@ function formatDependencies(map) {
 }
 
 /**
- * 比较运行时依赖表，忽略共享包自身：它出现在普通 `dependencies` 里由专门的一条规则报告，
- * 不要让同一个根因产出两条信息。
- */
-function sameRuntimeDependencies(expected, actual) {
-	const normalize = (map) =>
-		Object.fromEntries(Object.entries(map).filter(([name]) => name !== SHARED_PACKAGE));
-	const left = normalize(expected);
-	const right = normalize(actual);
-	return formatDependencies(left) === formatDependencies(right);
-}
-
-/**
  * 返回 pack 结果的全部问题（空数组表示合规）。保持只读：不打印、不退出，便于测试与 CI 复用。
  *
  * @param {unknown} packResult `pnpm pack --json` 解析出的对象
@@ -98,11 +104,20 @@ export function validatePackedShared(packResult, sourceManifest) {
 		}
 	}
 
-	const dependencies = dependencyMap(manifest, "dependencies");
-	if (Object.hasOwn(dependencies, SHARED_PACKAGE)) {
+	// 三个运行期依赖字段都只允许出现在 bundleDependencies 里。
+	// 共享包混进其中任一字段时，后面的源/发布对照跳过该字段（同一根因不重复报）。
+	const sharedInRuntimeField = new Set();
+	for (const field of RUNTIME_DEPENDENCY_FIELDS) {
+		const map = dependencyMap(manifest, field);
+		if (!Object.hasOwn(map, SHARED_PACKAGE)) continue;
+		sharedInRuntimeField.add(field);
+		const reason =
+			field === "dependencies"
+				? "写进普通 dependencies 会被 pnpm 拒绝，也不会进入 tarball"
+				: "可选/peer 形式同样要安装方解析一个永不发布的私有包名";
 		problems.push(
-			`manifest.dependencies["${SHARED_PACKAGE}"] = "${dependencies[SHARED_PACKAGE]}"，` +
-				`共享包只能是 bundleDependencies 里的 bundled dependency（写进普通 dependencies 会被 pnpm 拒绝，也不会进入 tarball）`,
+			`manifest.${field}["${SHARED_PACKAGE}"] = "${map[SHARED_PACKAGE]}"，` +
+				`共享包只能是 bundleDependencies 里的 bundled dependency（${reason}）`,
 		);
 	}
 
@@ -124,18 +139,20 @@ export function validatePackedShared(packResult, sourceManifest) {
 	}
 
 	for (const path of files) {
-		const hostDir = HOST_PACKAGE_DIRS.find((prefix) => path.startsWith(prefix));
-		if (hostDir !== undefined) {
+		const copy = hostPackageCopy(path);
+		if (copy !== undefined) {
 			problems.push(
-				`pack files 打入了宿主注入包副本 "${path}"：${hostDir} 由 Pi 提供，随 tarball 分发会产生重复模块实例`,
+				`pack files 打入了宿主注入包副本 "${path}"：${copy} 由 Pi 提供，随 tarball 分发会产生重复模块实例`,
 			);
 		}
 	}
 
 	for (const field of RUNTIME_DEPENDENCY_FIELDS) {
+		// 共享包混进该字段已由上面的专门规则报告，这里只对剩余条目做精确对照，避免同一根因报两条。
+		if (sharedInRuntimeField.has(field)) continue;
 		const expected = dependencyMap(sourceManifest, field);
 		const actual = dependencyMap(manifest, field);
-		if (!sameRuntimeDependencies(expected, actual)) {
+		if (formatDependencies(expected) !== formatDependencies(actual)) {
 			problems.push(
 				`manifest.${field} 与源 package.json 不一致：期望 ${formatDependencies(expected)}，` +
 					`实际 ${formatDependencies(actual)}（发布 manifest 不得增删运行期依赖）`,

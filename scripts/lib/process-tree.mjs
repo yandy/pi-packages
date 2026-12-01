@@ -1,0 +1,204 @@
+/**
+ * 可追踪的子进程树生命周期：`pnpm pack`、`pi install`、`pi --mode rpc` 三步都必须保证
+ * 「超时之后后代进程真的退出」才能继续删临时目录。
+ *
+ * 为什么 `spawnSync` + `timeout` 不够：它只终止直接子进程（Windows 上还可能只是那个 shell），
+ * 而 `pnpm` 自己会派生 `pi`、`npm`、`node`。临时安装目录随后就被删掉，残留后代仍会往里写，
+ * Windows 上甚至会因为文件被占用直接删不掉。
+ *
+ * 统一协议：
+ * 1. POSIX 用 `detached: true` 建独立进程组（`pgid === pid`），Windows 用 `taskkill /T /F`；
+ * 2. 先给宽限期等自行退出；超时或组内仍有成员存活时整组强杀；
+ * 3. **强杀后必须等到进程组真的消失**（POSIX 轮询 `kill(-pgid, 0)` 到 ESRCH，含回收僵尸），
+ *    函数返回后调用方才可以删除临时目录。
+ *
+ * Windows 说明：没有进程组，`taskkill /T /F` 同步杀完整棵树后才返回；这里只额外等待直接
+ * 子进程退出，无法再轮询后代，`reapTree` 在 Windows 上返回 `true` 表示 taskkill 已完成。
+ */
+
+import { spawn, spawnSync } from "node:child_process";
+
+/** Windows 上 `pnpm` 是 `.cmd`/`.exe` 包装，Node 20+ 不允许无 shell 直接 spawn `.cmd`。 */
+export const IS_WINDOWS = process.platform === "win32";
+
+/** 默认宽限：等进程自行退出多久再强杀。 */
+export const DEFAULT_EXIT_GRACE_MS = 15_000;
+
+/** 强杀后等进程组消失的上限。 */
+export const DEFAULT_KILL_GRACE_MS = 10_000;
+
+/** 轮询进程组存活状态的间隔。 */
+const GROUP_POLL_INTERVAL_MS = 25;
+
+/** 被追踪命令自身失败（spawn 失败 / 超时）时抛出，消息里带完整命令与输出。 */
+export class TrackedProcessError extends Error {
+	constructor(message, { stdout = "", stderr = "", timedOut = false } = {}) {
+		super(message);
+		this.name = "TrackedProcessError";
+		this.stdout = stdout;
+		this.stderr = stderr;
+		this.timedOut = timedOut;
+	}
+}
+
+function delay(ms) {
+	return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+}
+
+/**
+ * 启动一个可追踪的进程：POSIX 独立进程组，Windows 走 shell（`pnpm` 是 `.cmd`）。
+ *
+ * stdout/stderr 始终按字符串累积，调用方既可以用 `output()` 事后取全文，也可以自己再挂
+ * `data` 监听做流式解析（RPC 步骤就是这样读 JSON 行的）。
+ */
+export function spawnTracked(command, args, options = {}) {
+	const child = spawn(command, args, {
+		stdio: ["pipe", "pipe", "pipe"],
+		detached: !IS_WINDOWS,
+		shell: IS_WINDOWS,
+		...options,
+	});
+	let stdout = "";
+	let stderr = "";
+	child.stdout?.setEncoding("utf8");
+	child.stderr?.setEncoding("utf8");
+	child.stdout?.on("data", (chunk) => {
+		stdout += chunk;
+	});
+	child.stderr?.on("data", (chunk) => {
+		stderr += chunk;
+	});
+	return { child, output: () => ({ stdout, stderr }) };
+}
+
+/**
+ * 等待进程退出；`timeoutMs` 为 `null` 时无限等待。
+ *
+ * spawn 失败（如 ENOENT）只会触发 `error` 而没有 `exit`，同样按「已结束」返回，避免调用方
+ * 一直等到超时。
+ */
+export function waitForExit(child, timeoutMs = null) {
+	if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+	return new Promise((resolveExit) => {
+		let timer;
+		const cleanup = () => {
+			if (timer !== undefined) clearTimeout(timer);
+			child.off("exit", onDone);
+			child.off("error", onDone);
+		};
+		const onDone = () => {
+			cleanup();
+			resolveExit(true);
+		};
+		timer = timeoutMs === null ? undefined : setTimeout(() => {
+			cleanup();
+			resolveExit(false);
+		}, timeoutMs);
+		child.once("exit", onDone);
+		child.once("error", onDone);
+	});
+}
+
+/**
+ * 进程组是否还有成员（POSIX）。僵尸进程在被回收前仍然算存活，这正是删除临时目录前必须
+ * 确认的条件；`EPERM` 说明组存在但无权限，保守当作存活。
+ */
+export function processGroupAlive(groupId) {
+	try {
+		process.kill(-groupId, 0);
+		return true;
+	} catch (error) {
+		return error.code === "EPERM";
+	}
+}
+
+/** 连子进程组一起杀掉，避免 `pnpm exec` 留下的 pi 进程占着临时目录。 */
+export function killTree(child) {
+	if (child?.pid === undefined) return;
+	if (IS_WINDOWS) {
+		spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+		return;
+	}
+	try {
+		process.kill(-child.pid, "SIGKILL");
+	} catch {
+		child.kill("SIGKILL");
+	}
+}
+
+async function waitForGroupGone(groupId, timeoutMs) {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		if (!processGroupAlive(groupId)) return true;
+		if (Date.now() >= deadline) return false;
+		await delay(GROUP_POLL_INTERVAL_MS);
+	}
+}
+
+/**
+ * 回收一个被追踪的进程树，返回「是否确认已经全部退出」。
+ *
+ * 与简单 `child.kill()` 的区别：直接子进程退出不代表组空了（`pnpm` 退出后 `pi` 可能还在跑），
+ * 所以先看组是否存活，必要时整组强杀；强杀后还要等到组消失才返回。
+ */
+export async function reapTree(child, options = {}) {
+	const { exitGraceMs = DEFAULT_EXIT_GRACE_MS, killGraceMs = DEFAULT_KILL_GRACE_MS } = options;
+	const pid = child?.pid;
+	if (pid === undefined) return true;
+
+	const exited = await waitForExit(child, exitGraceMs);
+	if (IS_WINDOWS) {
+		// 没有进程组可轮询；taskkill /T /F 同步杀完整棵树才返回。
+		if (!exited) {
+			killTree(child);
+			await waitForExit(child, killGraceMs);
+		}
+		return true;
+	}
+
+	if (!exited || processGroupAlive(pid)) {
+		killTree(child);
+		await waitForExit(child, killGraceMs);
+	}
+	return waitForGroupGone(pid, killGraceMs);
+}
+
+/**
+ * 跑一条非交互命令（stdin 立即关闭），带可选超时。
+ *
+ * 超时时**先回收整棵树再抛错**，这样调用方 catch 之后立刻删临时目录是安全的。
+ * 返回值 `{ status, signal, stdout, stderr }` 与 `spawnSync` 的形状一致，便于替换。
+ */
+export async function runTracked(command, args, options = {}) {
+	const {
+		timeoutMs = 0,
+		exitGraceMs = 0,
+		killGraceMs = DEFAULT_KILL_GRACE_MS,
+		...spawnOptions
+	} = options;
+	const { child, output } = spawnTracked(command, args, spawnOptions);
+	let spawnError;
+	child.on("error", (error) => {
+		spawnError = error;
+	});
+	if (child.stdin !== null) {
+		// 子进程提前退出时写 stdin 会 EPIPE，这里只关心命令本身的结果。
+		child.stdin.on("error", () => {});
+		child.stdin.end();
+	}
+
+	const finished = await waitForExit(child, timeoutMs > 0 ? timeoutMs : null);
+	if (!finished) {
+		const reaped = await reapTree(child, { exitGraceMs, killGraceMs });
+		const { stdout, stderr } = output();
+		throw new TrackedProcessError(
+			`${command} ${args.join(" ")} 超过 ${timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`} 未结束，` +
+				`已强杀进程树${reaped ? "" : "（未能确认后代退出）"}：\n${(stderr || stdout).trim()}`,
+			{ stdout, stderr, timedOut: true },
+		);
+	}
+	if (spawnError !== undefined) {
+		throw new TrackedProcessError(`无法执行 ${command}：${spawnError.message}`, output());
+	}
+	return { status: child.exitCode, signal: child.signalCode, ...output() };
+}

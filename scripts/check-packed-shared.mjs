@@ -15,13 +15,19 @@
  * 全程不写包目录、不碰真实 agent 配置：tarball 与 `PI_CODING_AGENT_DIR` 都在 mkdtemp 目录里，
  * 结束（含失败）后删除；不调用模型，也从不读取凭据或会话文件。
  */
-import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { validatePackedShared } from "./lib/packed-shared.mjs";
+import {
+	DEFAULT_KILL_GRACE_MS,
+	reapTree,
+	runTracked,
+	spawnTracked,
+	TrackedProcessError,
+} from "./lib/process-tree.mjs";
 import { SHARED_PACKAGE } from "./lib/shared-deps.mjs";
 import { readWorkspaceDirs } from "./lib/workspaces.mjs";
 
@@ -42,25 +48,21 @@ const PACK_TIMEOUT_MS = 5 * 60_000;
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const RPC_DEADLINE_MS = 2 * 60_000;
 const EXIT_GRACE_MS = 15_000;
+const KILL_GRACE_MS = DEFAULT_KILL_GRACE_MS;
 
 /** 子步骤失败的统一错误类型：带命令与输出，错误信息直接进报告。 */
 class StepError extends Error {}
 
-/** Windows 上 `pnpm` 是 `.cmd`/`.exe` 包装，Node 20+ 不允许无 shell 直接 spawn `.cmd`。 */
-function spawnPnpmSync(args, options) {
-	return spawnSync("pnpm", args, {
-		encoding: "utf8",
-		maxBuffer: 64 * 1024 * 1024,
-		...options,
-		shell: process.platform === "win32",
-	});
-}
-
-/** 跑一条会失败的 pnpm 命令；非零退出或 spawn 失败都转成 StepError。 */
-function runPnpm(args, options) {
-	const result = spawnPnpmSync(args, options);
-	if (result.error !== undefined) {
-		throw new StepError(`无法执行 pnpm ${args.join(" ")}：${result.error.message}`);
+/**
+ * 跑一条会失败的 pnpm 命令；超时（已回收整棵树）、spawn 失败、非零退出都转成 StepError。
+ */
+async function runPnpm(args, options) {
+	let result;
+	try {
+		result = await runTracked("pnpm", args, options);
+	} catch (error) {
+		if (error instanceof TrackedProcessError) throw new StepError(error.message);
+		throw error;
 	}
 	if (result.status !== 0) {
 		const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();
@@ -109,55 +111,9 @@ function isInside(parent, child) {
 	return left.startsWith(right);
 }
 
-/** 等待子进程退出；超时返回 false，由调用方决定是否强杀。 */
-function waitForExit(child, timeoutMs) {
-	if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
-	return new Promise((resolveExit) => {
-		const timer = setTimeout(() => {
-			child.off("exit", onExit);
-			resolveExit(false);
-		}, timeoutMs);
-		const onExit = () => {
-			clearTimeout(timer);
-			resolveExit(true);
-		};
-		child.once("exit", onExit);
-	});
-}
-
-/** 连子进程组一起杀掉，避免 `pnpm exec` 留下的 pi 进程占着临时目录。 */
-function killTree(child) {
-	if (child.pid === undefined) return;
-	if (process.platform === "win32") {
-		spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-		return;
-	}
-	try {
-		process.kill(-child.pid, "SIGKILL");
-	} catch {
-		child.kill("SIGKILL");
-	}
-}
-
 /** 启动 `pnpm --filter <dir> exec pi …`：与安装步骤同一套解析，避免直接拼平台相关的 bin shim。 */
 function spawnPi(packageDir, extraArgs, env) {
-	const child = spawn("pnpm", ["--filter", packageDir, "exec", "pi", ...extraArgs], {
-		cwd: repoRoot,
-		env,
-		stdio: ["pipe", "pipe", "pipe"],
-		// POSIX 下建独立进程组，超时能整组回收；Windows 走 taskkill /T。
-		detached: process.platform !== "win32",
-		shell: process.platform === "win32",
-	});
-	let stdout = "";
-	let stderr = "";
-	child.stdout.on("data", (chunk) => {
-		stdout += chunk.toString();
-	});
-	child.stderr.on("data", (chunk) => {
-		stderr += chunk.toString();
-	});
-	return { child, output: () => ({ stdout, stderr }) };
+	return spawnTracked("pnpm", ["--filter", packageDir, "exec", "pi", ...extraArgs], { cwd: repoRoot, env });
 }
 
 /**
@@ -263,9 +219,12 @@ async function assertExtensionLoaded({ filterDir, packageName, agentDir, command
 		}
 		log(`RPC 加载通过：命令 "${command}" 由 ${sourcePath} 注册`);
 	} finally {
-		if (child.stdin.writable) child.stdin.end();
-		const exited = await waitForExit(child, EXIT_GRACE_MS);
-		if (!exited) killTree(child);
+		if (child.stdin?.writable) child.stdin.end();
+		// 强杀后必须等进程组真的消失，否则残留的 pi 会在调用方删掉临时目录后继续写。
+		const reaped = await reapTree(child, { exitGraceMs: EXIT_GRACE_MS, killGraceMs: KILL_GRACE_MS });
+		if (!reaped) {
+			console.error(`警告：pi RPC 进程组（pid ${child.pid}）在 ${KILL_GRACE_MS / 1000}s 内未确认退出`);
+		}
 	}
 }
 
@@ -287,9 +246,9 @@ async function checkConsumer({ dir, command }, log) {
 	const tempRoot = mkdtempSync(join(tmpdir(), `pi-packed-shared-${dir}-`));
 	const agentDir = join(tempRoot, "agent");
 	try {
-		const pack = runPnpm(["--filter", dir, "pack", "--json", "--pack-destination", tempRoot], {
+		const pack = await runPnpm(["--filter", dir, "pack", "--json", "--pack-destination", tempRoot], {
 			cwd: repoRoot,
-			timeout: PACK_TIMEOUT_MS,
+			timeoutMs: PACK_TIMEOUT_MS,
 		});
 		let packResult;
 		try {
@@ -318,10 +277,10 @@ async function checkConsumer({ dir, command }, log) {
 		// 只写 `npm:<file-url>` 时它会把整个 file URL 当成包名，每次启动都重装且永不加载。
 		// 带上包名后安装路径与直接装 tarball 完全一致（同一份 file URL、同一个 npm 前缀）。
 		const installSpec = `npm:${packageName}@${pathToFileURL(tarballPath).href}`;
-		const install = runPnpm(["--filter", dir, "exec", "pi", "install", installSpec], {
+		const install = await runPnpm(["--filter", dir, "exec", "pi", "install", installSpec], {
 			cwd: repoRoot,
 			env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
-			timeout: INSTALL_TIMEOUT_MS,
+			timeoutMs: INSTALL_TIMEOUT_MS,
 		});
 		const installedManifest = join(agentDir, "npm", "node_modules", packageName, "package.json");
 		if (!existsSync(installedManifest)) {
@@ -336,6 +295,7 @@ async function checkConsumer({ dir, command }, log) {
 		problems.push(`${dir}: ${error instanceof Error ? error.message : String(error)}`);
 		return problems;
 	} finally {
+		// pack / install / RPC 的子进程树都已在各自的超时路径上等强杀完成后才抛错，这里删目录安全。
 		rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 });
 	}
 }
