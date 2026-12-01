@@ -27,6 +27,7 @@ jobs:
               - "biome.json"
               - "LICENSE"
               - "scripts/**"
+              - "pi-shared/**"
             pi-ask-user:
               - "pi-ask-user/**"
             pi-sandbox:
@@ -39,6 +40,8 @@ jobs:
               - "pi-context-insight/**"
             pi-notify:
               - "pi-notify/**"
+            pi-shared:
+              - "pi-shared/**"
             pi-subagents:
               - "pi-subagents/**"
             pi-todo:
@@ -71,10 +74,14 @@ jobs:
         if: runner.os == 'Linux'
       - run: pnpm run check:license
         if: runner.os == 'Linux'
+      - run: pnpm run check:shared-deps
+        if: runner.os == 'Linux'
       - run: pnpm run typecheck && pnpm run lint && pnpm test
         if: runner.os == 'Linux'
       - run: pnpm test
         if: runner.os == 'Windows'
+      # 真实 tarball 验收：workspace 链接会掩盖缺 bundleDependencies 的坏包，两个 OS 都跑。
+      - run: pnpm run check:packed-shared
 
   test-packages:
     needs: changes
@@ -98,6 +105,8 @@ jobs:
         if: runner.os == 'Linux'
       - run: pnpm run check:license
         if: runner.os == 'Linux'
+      - run: pnpm run check:shared-deps
+        if: runner.os == 'Linux'
       - run: |
           pnpm --filter "${{ matrix.package }}" run typecheck
           pnpm --filter "${{ matrix.package }}" run lint
@@ -105,3 +114,5 @@ jobs:
         if: runner.os == 'Linux'
       - run: pnpm --filter "${{ matrix.package }}" run test
         if: runner.os == 'Windows'
+      # 非消费方的目录会打印 skip 并成功；消费方必须真实打包、安装并加载到目标命令。
+      - run: node scripts/check-packed-shared.mjs "${{ matrix.package }}"

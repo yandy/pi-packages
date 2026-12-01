@@ -14,6 +14,7 @@
 		"check:dev-deps": "node scripts/check-dev-deps.mjs",
 		"check:host-deps": "node scripts/check-host-deps.mjs",
 		"check:shared-deps": "node scripts/check-shared-deps.mjs",
+		"check:packed-shared": "node scripts/check-packed-shared.mjs",
 		"check:license": "node scripts/check-license.mjs"
 	},
 	"devDependencies": {
