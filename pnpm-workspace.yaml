@@ -4,6 +4,7 @@ packages:
   - pi-context-insight
   - pi-notify
   - pi-sandbox
+  - pi-shared
   - pi-subagents
   - pi-todo
   - pi-vision-tools

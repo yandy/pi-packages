@@ -6,6 +6,7 @@
  * - 任何在 `pnpm-workspace.yaml` 的 `catalog` 里出现的依赖，包内都必须写 `"catalog:"`
  *   （写死字面版本会绕开「版本唯一来源」，pnpm 照常安装、不会有任何提示）；
  * - Pure Skills 包（`pi.skills` 非空且无 `pi.extensions`）不得声明这四个共享 devDependencies；
+ * - Internal Library 包（`private: true` 且无 `pi` 字段，见 pi-shared）与 Extension 同样声明这四个；
  * - 其它 workspace 跳过（只提示，不算失败）。
  *
  * 为什么 isolated 布局替代不了这个脚本：pnpm 会把**仓库根**的 `node_modules/.bin` 也放进
@@ -62,15 +63,27 @@ checkCatalogUsage("根 package.json", rootPkg);
 
 let extensionCount = 0;
 let pureSkillsCount = 0;
+let internalLibraryCount = 0;
 const unclassified = [];
+
+/** Extension / Internal Library 都要逐项声明的四个共享 devDependencies。 */
+const requireSharedDevDeps = (label, pkg) => {
+	for (const dep of SHARED_DEV_DEPS) {
+		const value = pkg.devDependencies?.[dep];
+		if (value === undefined) problems.push(`${label}: 缺少 devDependencies["${dep}"]（应为 "catalog:"）`);
+		else if (value !== "catalog:") problems.push(`${label}: devDependencies["${dep}"] = "${value}"，应为 "catalog:"`);
+	}
+};
 
 for (const workspace of readWorkspaceDirs(repoRoot)) {
 	const pkg = readJson(join(repoRoot, workspace, "package.json"));
 	const label = pkg.name ?? workspace;
 	const isExtension = Array.isArray(pkg.pi?.extensions) && pkg.pi.extensions.length > 0;
 	const isPureSkills = !isExtension && Array.isArray(pkg.pi?.skills) && pkg.pi.skills.length > 0;
+	// Internal Library：私有、不是 Pi 扩展、不发布，只作为其它 workspace 的共享源码。
+	const isInternalLibrary = !isExtension && !isPureSkills && pkg.private === true && pkg.pi === undefined;
 
-	if (!isExtension && !isPureSkills) {
+	if (!isExtension && !isPureSkills && !isInternalLibrary) {
 		unclassified.push(label);
 		continue;
 	}
@@ -87,12 +100,14 @@ for (const workspace of readWorkspaceDirs(repoRoot)) {
 		continue;
 	}
 
-	extensionCount++;
-	for (const dep of SHARED_DEV_DEPS) {
-		const value = pkg.devDependencies?.[dep];
-		if (value === undefined) problems.push(`${label}: 缺少 devDependencies["${dep}"]（应为 "catalog:"）`);
-		else if (value !== "catalog:") problems.push(`${label}: devDependencies["${dep}"] = "${value}"，应为 "catalog:"`);
+	if (isInternalLibrary) {
+		internalLibraryCount++;
+		requireSharedDevDeps(label, pkg);
+		continue;
 	}
+
+	extensionCount++;
+	requireSharedDevDeps(label, pkg);
 }
 
 if (problems.length > 0) {
@@ -103,10 +118,12 @@ if (problems.length > 0) {
 }
 
 if (unclassified.length > 0) {
-	console.warn(`提示：以下 workspace 既非 Extension 也非 Pure Skills，已跳过 Extension/Pure Skills 专属检查：${unclassified.join("、")}`);
+	console.warn(
+		`提示：以下 workspace 既非 Extension、Pure Skills 也非 Internal Library，已跳过其专属检查：${unclassified.join("、")}`,
+	);
 }
 
 console.log(
-	`依赖声明检查通过：${extensionCount} 个 Extension 包声明了与 catalog 一致的 ${SHARED_DEV_DEPS.join("、")}；` +
+	`依赖声明检查通过：${extensionCount} 个 Extension 包、${internalLibraryCount} 个 Internal Library 包声明了与 catalog 一致的 ${SHARED_DEV_DEPS.join("、")}；` +
 		`${pureSkillsCount} 个 Pure Skills 包未声明；所有包对 catalog 内依赖均写 "catalog:"。`,
 );

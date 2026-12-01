@@ -8,6 +8,7 @@
 - [通用约定](#通用约定)
 - [Extension Package](#extension-package)
 - [Pure Skills Package](#pure-skills-package)
+- [Internal Library Package](#internal-library-package)
 - [CI/CD 集成](#cicd-集成)
 - [依赖管理](#依赖管理)
 - [发布流程](#发布流程)
@@ -18,12 +19,13 @@
 
 ## Packages 总览
 
-### 两种类型
+### 三种类型
 
 | 类型 | 特征 | 适用场景 |
 |------|------|----------|
 | **Extension** | 有 TS 代码，`index.ts` 入口，注册工具/命令/hooks | 需要运行时逻辑的功能 |
 | **Pure Skills** | 无代码，仅提供 `skills/` 目录 | 纯知识/指引类能力 |
+| **Internal Library** | `private: true`、无 `pi` 字段、不发布，仅在本 workspace 内被引用 | 多个 Extension 共用的纯逻辑源码 |
 
 ---
 
@@ -35,7 +37,7 @@
 
 - 目录名：`pi-<name>`，全小写，单词间用连字符分隔（kebab-case）
 - npm 名：`@yandy0725/pi-<name>`
-- scope 固定为 `@yandy0725`，所有 package 均为 public
+- scope 固定为 `@yandy0725`，除 Internal Library 外所有 package 均为 public
 
 ### 必需文件
 
@@ -90,6 +92,8 @@ README 至少包含：功能简介、安装方式、工具/命令/参数的完�
 ```
 
 `keywords` 中必须包含 `"pi-package"`，可追加领域相关关键词。
+
+Internal Library 是唯一例外：它没有任何发布元数据，`publishConfig`、`keywords` 都不写，改用 `"private": true` 与固定版本 `0.0.0`（见 [Internal Library Package](#internal-library-package)）。
 
 `license` 的值必须与根 `package.json` 一致（见 [License：全仓单一来源](#license全仓单一来源)）。
 
@@ -424,6 +428,89 @@ Pure Skills 不需要：
 
 ---
 
+## Internal Library Package
+
+只在本 workspace 内被引用的私有包，不是 Pi 扩展，也不单独发布。当前实例：目录 `pi-shared`，包名 `@yandy0725/pi-shared`。
+
+### 目录结构
+
+```
+pi-<name>/
+├── .gitignore
+├── README.md
+├── README.zh.md
+├── package.json
+├── tsconfig.json
+├── vitest.config.ts
+├── src/
+│   └── <module>.ts
+└── tests/
+    └── <module>.test.ts
+```
+
+### package.json
+
+```jsonc
+{
+  "name": "@yandy0725/pi-shared",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Private shared utilities for workspace extensions",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "...", "directory": "pi-shared" },
+  "type": "module",
+  "files": ["src/"],
+  "exports": {
+    "./model": "./src/model.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint .",
+    "format": "biome format --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
+```
+
+约束：
+
+- `private: true`，**不写** `publishConfig` / `keywords` / `pi`（既无 `pi.extensions` 也无 `pi.skills`）；
+- `version` 固定为 `0.0.0`：共享代码随消费方版本发布，不参与版本编排；
+- 不加入 `publish.yml` 的 case 分支；registry 上不存在、也不需要存在这个包；
+- 保留 TS 源码发布形态：导出目标就是 `.ts` 源码，由宿主 jiti 加载；不引入 build / bundler / `dist` 入口；
+- `exports` 只用显式子路径（如 `./model`），避免根入口把以后所有模块一起 eager import；
+- 四个标准 scripts、`tsconfig.json`（继承 `../tsconfig.base.json`）与 `vitest.config.ts` 均与 Extension 相同；
+- 源码只放纯逻辑：不得 import 宿主提供包（见 [宿主提供包](#宿主提供包host-provided-packages)），不得保存跨调用 / 跨包状态（消费方安装后各有自己的模块根）；
+- README 必须写明「private、仅供本 monorepo 内部、不能单独安装」。
+
+### 消费方声明
+
+引用内部包的公开 Extension 必须同时声明两项：
+
+```jsonc
+{
+  "devDependencies": {
+    "@yandy0725/pi-shared": "workspace:*"
+  },
+  "bundleDependencies": ["@yandy0725/pi-shared"]
+}
+```
+
+- `devDependencies` + `workspace:*` 让开发、测试和打包阶段解析到 workspace 源码；
+- `bundleDependencies` 让共享包物理进入消费方 tarball；只有前者时安装后的扩展会报 `Cannot find module`；
+- 不得写入普通 `dependencies`：pnpm 会以 `ERR_PNPM_PRIVATE_WORKSPACE_DEPENDENCY` 拒绝公开包依赖私有 workspace 包。
+
+发布物验收：消费方 tarball 必须包含 `node_modules/@yandy0725/pi-shared/package.json` 与它导出的源码，且不带宿主提供包副本；由 `pnpm run check:packed-shared` 在本地与 publish 前用真实 tarball 安装 + 真实 `pi` 加载验证。workspace 链接下的单元测试不能替代该检查。
+
+---
+
 ## CI/CD 集成
 
 新 package 需要在以下两处注册：
@@ -449,7 +536,13 @@ pi-<name>:
 
 Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR 中不会触发 CI。
 
-### vitest.config.ts（仅 Extension）
+### Internal Library
+
+- **`publish.yml` 不添加 case 分支**：内部包不独立发版，它的改动随每个消费方的新版本进入 tarball，发布前通过 `pnpm run check:packed-shared` 验收；
+- **`test.yml`**：除自身的 `pi-<name>` 过滤条目外，还要把 `pi-<name>/**` 加进 `root` 过滤器——共享代码变化必须触发全量测试，覆盖所有直接和潜在消费方；
+- 其余注册（`pnpm-workspace.yaml` 的 `packages`、根 `vitest.config.ts` 的 `projects`、`check:dev-deps` 要求的四个共享 devDependencies）与 Extension 相同。
+
+### vitest.config.ts（仅 Extension / Internal Library）
 
 在根 `vitest.config.ts` 的 `projects` 数组中添加：
 
@@ -470,6 +563,10 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 | pi 核心 API（agent、tui、ai） | `peerDependencies` |
 | 外部工具库（如 `@ast-grep/cli`、`turndown`） | `dependencies` |
 | 第三方 CLI（如 `@larksuite/cli`） | `optional` peerDependencies |
+
+### Internal Library 依赖对
+
+引用 `@yandy0725/pi-shared/*` 的公开包必须成对声明 `devDependencies` 的 `"workspace:*"` 与 `bundleDependencies`（写法与理由见 [消费方声明](#消费方声明)）。只写其中一项都会产出坏包：缺 `bundleDependencies` 时安装后的扩展找不到模块，缺 `devDependencies` 时打包阶段拿不到 workspace 源码；写入普通 `dependencies` 会被 pnpm 拒绝。
 
 ### 宿主提供包（host-provided packages）
 
@@ -527,7 +624,7 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 
 ### devDependencies
 
-所有 Extension 包统一使用以下 devDependencies（**版本锁定在 `pnpm-workspace.yaml` 的 `catalog`**，包内写 `"catalog:"`）：
+所有 Extension 与 Internal Library 包统一使用以下 devDependencies（**版本锁定在 `pnpm-workspace.yaml` 的 `catalog`**，包内写 `"catalog:"`）：
 
 - `@biomejs/biome`：格式化 + lint
 - `typescript`：类型检查
@@ -536,7 +633,7 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 
 Pure Skills 无需 devDependencies。
 
-一致性由 `pnpm run check:dev-deps` 校验（CI 中执行）：四个共享 devDependencies 必须声明且值为 `"catalog:"`；任何在 catalog 里出现过的依赖，包内都必须写 `catalog:`；Pure Skills 包不得声明这四个。
+一致性由 `pnpm run check:dev-deps` 校验（CI 中执行）：Extension 与 Internal Library 的四个共享 devDependencies 必须声明且值为 `"catalog:"`；任何在 catalog 里出现过的依赖，包内都必须写 `catalog:`；Pure Skills 包不得声明这四个。
 
 为什么 isolated 布局替代不了这个脚本：pnpm 会把**仓库根**的 `node_modules/.bin` 也放进脚本的 PATH，包内漏声明 `vitest` 仍能跑到根上的副本；catalog 也只在使用 `catalog:` 协议时生效，手写一个字面版本会原样安装。
 
@@ -600,6 +697,18 @@ Pure Skills 无需 devDependencies。
 - [ ] 无 `extensions` 字段
 - [ ] skills 目录结构和 SKILL.md 正确
 
+### Internal Library
+
+- [ ] `package.json` 字段完整（name、固定 `version: "0.0.0"`、`private: true`、description、license、repository、type、files、exports、scripts、devDependencies）
+- [ ] 无 `publishConfig` / `keywords` / `pi` 字段，不加入 `publish.yml` case，不单独发版
+- [ ] `exports` 只用显式子路径，指向 `.ts` 源码（无 build / `dist`）
+- [ ] 源码不 import 宿主提供包，不保存跨调用 / 跨包状态
+- [ ] README 已写明「private、仅 monorepo 内部、不能单独安装」
+- [ ] `tsconfig.json` 继承 `../tsconfig.base.json`，`vitest.config.ts` 已创建，根 `vitest.config.ts` `projects` 与 `test.yml` `paths-filter`（含 `root` 过滤器）已添加
+- [ ] `pnpm run check:dev-deps` 输出将其计为 Internal Library（非 unclassified）
+- [ ] 每个消费方都已成对声明 `devDependencies: "workspace:*"` 与 `bundleDependencies`，且没有写入 `dependencies`
+- [ ] `pnpm run check:packed-shared` 通过（消费方 tarball 含共享源码，真实安装后能加载）
+
 ---
 
 ## 附录 B：重构 / 迁移指南
@@ -609,12 +718,12 @@ Pure Skills 无需 devDependencies。
 ### 检查范围
 
 - [ ] 所有 package 的 `package.json` 字段是否与本文档一致
-- [ ] 所有 Extension package 的 `tsconfig.json` 是否统一继承 `../tsconfig.base.json`
-- [ ] 所有 Extension package 的 `vitest.config.ts` 是否统一
+- [ ] 所有 Extension / Internal Library package 的 `tsconfig.json` 是否统一继承 `../tsconfig.base.json`
+- [ ] 所有 Extension / Internal Library package 的 `vitest.config.ts` 是否统一
 - [ ] 所有 package 的 `.gitignore` 是否统一
 - [ ] 所有 `README.md` / `README.zh.md` 是否存在且格式一致
-- [ ] 根 `vitest.config.ts` 的 `projects` 是否涵盖所有 Extension package
-- [ ] `.github/workflows/publish.yml` 是否涵盖所有 package
+- [ ] 根 `vitest.config.ts` 的 `projects` 是否涵盖所有 Extension / Internal Library package
+- [ ] `.github/workflows/publish.yml` 是否涵盖所有可发布 package（Internal Library 不应出现）
 - [ ] `.github/workflows/test.yml` 的 `paths-filter` 是否涵盖所有 package
 - [ ] `pnpm run typecheck && pnpm run lint && pnpm test` 全部通过
 - [ ] `pnpm run check:host-deps` 通过（宿主提供包未写入 `dependencies`，import 的宿主提供包已在 `peerDependencies` 声明）
