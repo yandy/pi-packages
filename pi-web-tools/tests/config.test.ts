@@ -1,10 +1,9 @@
-import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// 与实现同构：实现用 join(agentDir, "web-tools.json") 与 join(cwd, CONFIG_DIR_NAME, "web-tools.json")
-// 构造路径（src/config.ts），mock 期望值必须走同一组合，Windows 上才会命中。
-const GLOBAL_CONFIG_PATH = resolve("/home/user/.myapp/agent", "web-tools.json");
-const PROJECT_CONFIG_PATH = resolve("/project", ".myapp", "web-tools.json");
+// 按路径后缀匹配两层配置，避免 Windows 下 resolve() 给 mock 键补上盘符，
+// 而宿主 mock 返回的 agentDir 仍是 POSIX 字符串。
+const GLOBAL_CONFIG_SUFFIX = "agent/web-tools.json";
+const PROJECT_CONFIG_SUFFIX = ".myapp/web-tools.json";
 
 const mockReadFileSync = vi.fn();
 const mockExistsSync = vi.fn();
@@ -32,9 +31,12 @@ beforeEach(() => {
  */
 function setConfigFiles(files: { global?: unknown; project?: unknown }): void {
 	const entries: Array<[string, string]> = [];
-	if (files.global !== undefined) entries.push([GLOBAL_CONFIG_PATH, JSON.stringify(files.global)]);
-	if (files.project !== undefined) entries.push([PROJECT_CONFIG_PATH, JSON.stringify(files.project)]);
-	const lookup = (path: string): string | undefined => entries.find(([key]) => key === path)?.[1];
+	if (files.global !== undefined) entries.push([GLOBAL_CONFIG_SUFFIX, JSON.stringify(files.global)]);
+	if (files.project !== undefined) entries.push([PROJECT_CONFIG_SUFFIX, JSON.stringify(files.project)]);
+	const lookup = (path: string): string | undefined => {
+		const normalized = path.replaceAll("\\", "/");
+		return entries.find(([suffix]) => normalized.endsWith(suffix))?.[1];
+	};
 	mockExistsSync.mockImplementation((path: string) => lookup(path) !== undefined);
 	mockReadFileSync.mockImplementation((path: string) => {
 		const content = lookup(path);
