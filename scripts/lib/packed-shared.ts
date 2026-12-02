@@ -251,13 +251,18 @@ function isInsideDir(parent: string, child: string, platform: NodeJS.Platform): 
 	return normalizedChild === normalizedParent || normalizedChild.startsWith(`${normalizedParent}/`);
 }
 
-/** 一条工具探针记录：工具名 + 注册该工具的扩展文件路径。 */
+/** 一条工具探针记录：工具名 + 注册该工具的扩展文件路径（`sourceInfo` 缺失时没有路径）。 */
 interface ProbedTool {
 	name: string;
-	path: string;
+	path?: string;
 }
 
-/** 从工具探针输出里取出 `tools`：不是对象、不是数组、条目字段不合法都返回问题。 */
+/**
+ * 从工具探针输出里取出 `tools`：不是对象、不是数组、或条目没有可用的 `name` 都返回问题。
+ *
+ * `path` 不作结构性要求：宿主/内置工具（以及未来可能不带 `sourceInfo` 的 Pi 版本）没有来源路径，
+ * 按条目一律报错会把健康的安装判红。缺路径只在它恰好是期望工具时才算问题，见 `validateToolProbe`。
+ */
 function probedTools(payload: unknown): { tools: ProbedTool[]; problems: string[] } {
 	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
 		return { tools: [], problems: [`工具探针输出不是对象：${JSON.stringify(payload)}`] };
@@ -271,12 +276,12 @@ function probedTools(payload: unknown): { tools: ProbedTool[]; problems: string[
 	const problems: string[] = [];
 	raw.forEach((entry: unknown, index: number) => {
 		const name = (entry as { name?: unknown } | null | undefined)?.name;
-		const path = (entry as { path?: unknown } | null | undefined)?.path;
-		if (typeof name !== "string" || name === "" || typeof path !== "string" || path === "") {
-			problems.push(`工具探针输出的第 ${index + 1} 项不是 { name, path } 字符串对：${JSON.stringify(entry)}`);
+		if (typeof name !== "string" || name === "") {
+			problems.push(`工具探针输出的第 ${index + 1} 项没有非空字符串 name：${JSON.stringify(entry)}`);
 			return;
 		}
-		tools.push({ name, path });
+		const path = (entry as { path?: unknown } | null | undefined)?.path;
+		tools.push(typeof path === "string" && path !== "" ? { name, path } : { name });
 	});
 	return { tools, problems };
 }
@@ -303,6 +308,13 @@ export function validateToolProbe(
 		if (found === undefined) {
 			problems.push(
 				`安装后的扩展没有注册工具 "${expected}"：tarball 里的工具实现没有被加载（当前工具：${names || "无"}）`,
+			);
+			continue;
+		}
+		if (found.path === undefined) {
+			problems.push(
+				`工具 "${expected}" 缺少来源路径：无法证明它由 ${installDir} 中的扩展注册` +
+					"（probe 输出里该工具没有 sourceInfo.path）",
 			);
 			continue;
 		}

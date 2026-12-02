@@ -114,6 +114,23 @@ describe("validatePackedShared", () => {
 		expect(problems[0]).toContain("不是字符串");
 	});
 
+	it.each([
+		["a shared manifest without exports", undefined, "缺少 exports"],
+		["exports that is not a subpath map", ["./src/model.ts"], "不是子路径映射对象"],
+		["an export target without the ./ prefix", { "./model": "src/model.ts" }, "不是包内相对路径"],
+		["an export target escaping the package root", { "./model": "./../src/model.ts" }, "不是包内相对路径"],
+		["an exports map without any entry", {}, "没有任何字符串目标"],
+	])("rejects %s", (_description, exportsMap, fragment) => {
+		const manifest = sharedManifest();
+		if (exportsMap === undefined) delete manifest.exports;
+		else manifest.exports = exportsMap;
+
+		const problems = validatePackedShared(packResult(), sourceManifest(), manifest);
+
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain(fragment);
+	});
+
 	it("reports the missing bundled shared package manifest", () => {
 		const files = [
 			"index.ts",

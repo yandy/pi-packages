@@ -62,11 +62,12 @@ const CONSUMERS: Consumer[] = [
 
 const PACK_TIMEOUT_MS = 5 * 60_000;
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
-const RPC_DEADLINE_MS = 2 * 60_000;
+/** 单次 RPC 等待上限；命令探针与工具探针共用。导出供单测固定超时分支。 */
+export const RPC_DEADLINE_MS = 2 * 60_000;
 const EXIT_GRACE_MS = 15_000;
 const KILL_GRACE_MS = DEFAULT_KILL_GRACE_MS;
 /** 等 probe 输出文件时的轮询间隔：条件轮询，不猜「应该够了」的固定 sleep。 */
-const PROBE_POLL_INTERVAL_MS = 10;
+export const PROBE_POLL_INTERVAL_MS = 10;
 
 /** 子步骤失败的统一错误类型：带命令与输出，错误信息直接进报告。 */
 class StepError extends Error {}
@@ -304,19 +305,26 @@ function readProbeOutput(path: string): unknown {
 /**
  * 等 probe 写出工具清单：每 `PROBE_POLL_INTERVAL_MS` 重读一次，不猜固定 sleep。
  *
- * 进程提前退出（扩展加载失败）与超时都算失败；判定退出前会再读一次文件，避开「写盘后立即
- * 退出」被当成没写出。
+ * 进程启动失败（`pnpm`/`pi` 的 ENOENT、EACCES 只会发 `error` 不发 `exit`）、提前退出（扩展加载
+ * 失败）与超时都算失败；`spawnTracked` 不挂 `error` 监听，不在这里接管就会变成未捕获异常并跳过
+ * 调用方的清理。判定退出前会再读一次文件，避开「写盘后立即退出」被当成没写出。
  */
-async function waitForProbeOutput(
+export async function waitForProbeOutput(
 	child: TrackedChildProcess,
 	probeOutput: string,
 	output: () => { stdout: string; stderr: string },
 ): Promise<unknown> {
 	let exited = false;
+	let spawnError: Error | undefined;
 	const onExit = (): void => {
 		exited = true;
 	};
+	const onError = (error: Error): void => {
+		spawnError = error;
+		exited = true;
+	};
 	child.once("exit", onExit);
+	child.once("error", onError);
 	const deadline = Date.now() + RPC_DEADLINE_MS;
 	try {
 		for (;;) {
@@ -326,6 +334,9 @@ async function waitForProbeOutput(
 			if (exited || child.exitCode !== null) {
 				const late = readProbeOutput(probeOutput);
 				if (late !== undefined) return late;
+				if (spawnError !== undefined) {
+					throw new StepError(`pi 探针进程启动失败：${spawnError.message}`);
+				}
 				throw new StepError(`pi 探针进程在写出工具清单前退出（code ${child.exitCode}）：\n${stderr}`);
 			}
 			if (Date.now() >= deadline) {
@@ -335,6 +346,7 @@ async function waitForProbeOutput(
 		}
 	} finally {
 		child.off("exit", onExit);
+		child.off("error", onError);
 	}
 }
 
@@ -368,6 +380,8 @@ async function assertToolsLoaded({
 
 	const env = { ...process.env, PI_CODING_AGENT_DIR: agentDir };
 	const { child, output } = spawnPi(filterDir, ["--extension", probeScript, "--mode", "rpc", "--no-session"], env);
+	// 探针不写 stdin：spawn 失败时 stdin 的 EPIPE/EPERM 也只会变成未处理流错误，一并交给下面的等待逻辑。
+	child.stdin?.on("error", () => {});
 	try {
 		const payload = await waitForProbeOutput(child, probeOutput, output);
 		const installDir = join(agentDir, "npm", "node_modules", packageName);
