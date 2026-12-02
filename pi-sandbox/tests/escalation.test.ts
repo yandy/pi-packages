@@ -188,7 +188,7 @@ describe("markers", () => {
 		expect(text).toBe(
 			[
 				"<sandbox-escalation-budget>",
-				"Automatic note from pi-sandbox, not a user message. Each proactive escalation request you just made (sandbox_permissions without a prior denial marker) spent one token from the process-wide proactive-approval budget. Tokens are never refunded, whatever the user answered, and the budget is rate-limited: once it is empty, proactive requests show no prompt and run under the current mode. Retrying after a real denial marker spends none of it.",
+				"Automatic note from pi-sandbox, not a user message. Each proactive escalation request that entered approval spent one token from the process-wide proactive-approval budget (rate-limited ones spent none). Tokens are never refunded, whatever the user answered, and the budget is rate-limited: once it is empty, proactive requests show no prompt and run under the current mode. Retrying after a real denial marker spends none of it.",
 				"</sandbox-escalation-budget>",
 			].join("\n"),
 		);

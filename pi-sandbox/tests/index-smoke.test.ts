@@ -133,8 +133,8 @@ describe("extension activate", () => {
 		activate(fakePi as never);
 		expect(tools.sort()).toEqual(registeredToolNames());
 		expect(commands).toEqual(["permission"]);
-		// T15 起多一个 resources_discover（技能平台门控）；扣款提醒起多 context / message_end；其余注册面不变。
-		expect(Object.keys(hooks).sort()).toEqual(["context", "message_end", "resources_discover", "session_shutdown", "session_start"]);
+		// T15 起多一个 resources_discover（技能平台门控）；扣款提醒起多 context_with_system / message_end；其余注册面不变。
+		expect(Object.keys(hooks).sort()).toEqual(["context_with_system", "message_end", "resources_discover", "session_shutdown", "session_start"]);
 		expect(Object.keys(channels).sort()).toEqual(["subagents:child:disposed", "subagents:child:session-created"]);
 	});
 
@@ -797,9 +797,17 @@ describe("父通道 approval deadline 按父会话 ctx.mode 判定（issue #253�
 	});
 });
 
-describe("主动轨扣款提醒（context 注入，spec 2026-12-02）", () => {
+describe("主动轨扣款提醒（context_with_system 注入，spec 2026-12-02）", () => {
 	type ToolDefinitionLike = { execute: (...args: unknown[]) => Promise<unknown> };
-	type ContextHook = (event: { type: "context"; messages: unknown[] }, ctx: unknown) => Promise<{ messages: unknown[] } | undefined>;
+	type Injected = { messages: unknown[] };
+	type InjectHook = (
+		event: { type: "context_with_system"; messages: unknown[] },
+		ctx: unknown,
+	) => Promise<Injected | undefined>;
+
+	const systemPrompt = { role: "system", content: "You are pi.", timestamp: 0 };
+	/** 工具中途加入会话时宿主插入的 system 更新：提醒不得让它被改写或挪位。 */
+	const toolUpdate = { role: "system", content: "", toolsAdded: [{ name: "lsp" }], timestamp: 3 };
 
 	/** 一笔无前置拒绝的主动提权写请求，落点在测试临时目录内（workspace-write 下本就放行）。 */
 	const proactiveWrite = (name: string) => ({
@@ -819,36 +827,44 @@ describe("主动轨扣款提醒（context 注入，spec 2026-12-02）", () => {
 		};
 	}
 
-	/** 一次工具回合之后、下一次 provider 请求之前的会话形状。 */
 	const assistant = (stopReason: string) => ({ role: "assistant", content: [], stopReason, timestamp: 1 });
-	const transcript = () => [
-		assistant("toolUse"),
-		{ role: "toolResult", content: [{ type: "text", text: "ok" }], toolCallId: "c-1", toolName: "write", isError: false, timestamp: 2 },
-	];
+	const user = () => ({ role: "user", content: "hi", timestamp: 0.5 });
+	const toolResult = () => ({
+		role: "toolResult",
+		content: [{ type: "text", text: "ok" }],
+		toolCallId: "c-1",
+		toolName: "write",
+		isError: false,
+		timestamp: 2,
+	});
+	/** 一次工具回合之后、下一次 provider 请求之前的完整会话（含中途的 system 更新）。 */
+	const transcript = () => [systemPrompt, user(), toolUpdate, assistant("toolUse"), toolResult()];
 
 	async function activate() {
 		const made = makeFakePi();
 		(await import("../index")).default(made.fakePi as never);
-		const context = () => (made.hooks.context as unknown as ContextHook)({ type: "context", messages: transcript() }, undefined);
-		return { ...made, write: made.definitions.write as ToolDefinitionLike, context };
+		const inject = (messages: unknown[] = transcript()) =>
+			(made.hooks.context_with_system as unknown as InjectHook)({ type: "context_with_system", messages }, undefined);
+		/** 注入后的列表比原会话多几条；未注入时为 undefined。 */
+		const appendedCount = async (messages?: unknown[]) => {
+			const out = await inject(messages);
+			return out === undefined ? undefined : out.messages.length - (messages ?? transcript()).length;
+		};
+		const endMessage = (message: unknown) => made.hooks.message_end({ type: "message_end", message }, undefined);
+		return { ...made, write: made.definitions.write as ToolDefinitionLike, inject, appendedCount, endMessage };
 	}
 
-	/** 注入后的列表长度相对原会话多几条（未注入时为 undefined）。 */
-	async function appendedCount(session: ReturnType<typeof activate>): Promise<number | undefined> {
-		const out = await session.context();
-		return out?.messages.length === undefined ? undefined : out.messages.length - transcript().length;
-	}
-
-	it("未扣款：context 不返回消息", async () => {
-		expect(await appendedCount(await activate())).toBeUndefined();
+	it("未扣款：不返回消息", async () => {
+		expect(await (await activate()).appendedCount()).toBeUndefined();
 	});
 
-	it("扣款后：下一次 context 在末尾追加一条 user 提醒，原有消息原样保留", async () => {
+	it("扣款后：下一次请求在末尾追加一条 user 提醒，含中途 system 更新在内的原有消息原样保留", async () => {
 		const session = await activate();
 		await session.write.execute("c-1", proactiveWrite("reminder-a.txt"), undefined, undefined, toolCtxFor("s-reminder"));
-		const out = await session.context();
 		const messages = transcript();
+		const out = await session.inject(messages);
 		expect(out?.messages).toHaveLength(messages.length + 1);
+		// 中途的 system 更新仍在第 3 个位置：没有被折叠进头部 system 消息，前缀缓存不受影响。
 		expect(out?.messages.slice(0, messages.length)).toEqual(messages);
 		const note = out?.messages[out.messages.length - 1] as { role: string; content: { text: string }[] };
 		expect(note.role).toBe("user");
@@ -856,39 +872,59 @@ describe("主动轨扣款提醒（context 注入，spec 2026-12-02）", () => {
 		expect(note.content[0].text).toContain("spent one token from the process-wide proactive-approval budget");
 	});
 
-	it("同一回合两笔扣款合并成一条提醒", async () => {
+	it("同一回合并发两笔扣款合并成一条提醒", async () => {
 		const session = await activate();
 		const ctx = toolCtxFor("s-merge");
-		await session.write.execute("c-1", proactiveWrite("reminder-b.txt"), undefined, undefined, ctx);
-		await session.write.execute("c-2", proactiveWrite("reminder-c.txt"), undefined, undefined, ctx);
-		expect(await appendedCount(session)).toBe(1);
+		await Promise.all([
+			session.write.execute("c-1", proactiveWrite("reminder-b1.txt"), undefined, undefined, ctx),
+			session.write.execute("c-2", proactiveWrite("reminder-b2.txt"), undefined, undefined, ctx),
+		]);
+		expect(await session.appendedCount()).toBe(1);
 	});
 
-	it("assistant 正常完成后清除；error / aborted 的 assistant 消息不清除", async () => {
+	it("注入之后请求报错或被中断：assistant 消息没正常完成、或完成的不是 assistant 消息，提醒都不丢", async () => {
 		const session = await activate();
 		await session.write.execute("c-1", proactiveWrite("reminder-d.txt"), undefined, undefined, toolCtxFor("s-settle"));
-		await session.hooks.message_end({ type: "message_end", message: assistant("error") }, undefined);
-		expect(await appendedCount(session)).toBe(1);
-		await session.hooks.message_end({ type: "message_end", message: assistant("aborted") }, undefined);
-		expect(await appendedCount(session)).toBe(1);
-		await session.hooks.message_end({ type: "message_end", message: { role: "user", content: "hi", timestamp: 3 } }, undefined);
-		expect(await appendedCount(session)).toBe(1);
-		await session.hooks.message_end({ type: "message_end", message: assistant("stop") }, undefined);
-		expect(await appendedCount(session)).toBeUndefined();
+		expect(await session.appendedCount()).toBe(1); // 带提醒的那次请求
+		await session.endMessage(assistant("error")); // provider 报错：这次响应作废
+		expect(await session.appendedCount()).toBe(1); // 重试的请求仍带着
+		await session.endMessage(assistant("aborted")); // 用户中断
+		expect(await session.appendedCount()).toBe(1);
+		await session.endMessage(user()); // 不是 assistant 消息
+		expect(await session.appendedCount()).toBe(1);
+	});
+
+	it.each(["stop", "length"])("assistant 消息以 %s 正常完成后清除", async (stopReason) => {
+		const session = await activate();
+		await session.write.execute("c-1", proactiveWrite(`reminder-done-${stopReason}.txt`), undefined, undefined, toolCtxFor("s-done"));
+		await session.endMessage(assistant(stopReason));
+		expect(await session.appendedCount()).toBeUndefined();
 	});
 
 	it("Deny 的主动请求同样提醒", async () => {
 		const session = await activate();
 		await expect(session.write.execute("c-1", proactiveWrite("reminder-e.txt"), undefined, undefined, toolCtxFor("s-deny", "Deny")))
 			.rejects.toThrow(/the user rejected escalating/);
-		expect(await appendedCount(session)).toBe(1);
+		expect(await session.appendedCount()).toBe(1);
 	});
 
-	it("会话隔离：子会话扣款不提醒父会话", async () => {
+	it("会话隔离：任一会话的扣款只提醒它自己", async () => {
 		const parent = await activate();
 		const child = await activate();
-		await child.write.execute("c-1", proactiveWrite("reminder-f.txt"), undefined, undefined, toolCtxFor("s-child"));
-		expect(await appendedCount(parent)).toBeUndefined();
-		expect(await appendedCount(child)).toBe(1);
+		await child.write.execute("c-1", proactiveWrite("reminder-f1.txt"), undefined, undefined, toolCtxFor("s-child"));
+		expect(await parent.appendedCount()).toBeUndefined();
+		expect(await child.appendedCount()).toBe(1);
+		await parent.write.execute("c-2", proactiveWrite("reminder-f2.txt"), undefined, undefined, toolCtxFor("s-parent"));
+		expect(await parent.appendedCount()).toBe(1);
+		await child.endMessage(assistant("stop")); // 子会话自己的提醒已正常完成
+		expect(await child.appendedCount()).toBeUndefined();
+	});
+
+	it("空会话：提醒是唯一一条消息", async () => {
+		const session = await activate();
+		await session.write.execute("c-1", proactiveWrite("reminder-g.txt"), undefined, undefined, toolCtxFor("s-empty"));
+		const out = await session.inject([]);
+		expect(out?.messages).toHaveLength(1);
+		expect((out?.messages[0] as { role: string }).role).toBe("user");
 	});
 });

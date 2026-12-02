@@ -516,12 +516,14 @@ describe("bash tool wiring", () => {
 		const p = bash.execute("call-rl-nonzero", {
 			command: "touch /etc/x",
 			sandbox_permissions: "danger-full-access", justification: "preemptive",
-		}, undefined, undefined, ctx as never) as Promise<{ content: { text: string }[] }>;
+		}, undefined, undefined, ctx as never) as Promise<{ isError?: boolean; content: { text: string }[] }>;
 		await vi.waitFor(() => { expect(spawnFn).toHaveBeenCalled(); });
 		child.stderr.write("touch: cannot touch '/etc/x': Read-only file system\n");
 		child.emit("close", 1, undefined);
 		const result = await p;
 		expect(ctx.ui.select).not.toHaveBeenCalled();
+		// 宿主对非零退出返回 isError 结果（pi ≥1.5.0），本标记才有可追加的落点。
+		expect(result.isError).toBe(true);
 		const text = result.content.map((c) => c.text).join("\n");
 		expect(text).toContain("file access denied under workspace-write mode");
 		expect(text).toContain("proactive escalation was rate-limited");

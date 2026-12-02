@@ -128,7 +128,10 @@ export default function (pi: ExtensionAPI) {
 	pi.on("resources_discover", () => ({ skillPaths: aclSkillPaths() }));
 	// 非 win32 平台不装配 pwsh 覆盖 → tools.powershell 为 undefined：跳过注册。
 	if (tools.powershell !== undefined) pi.registerTool(tools.powershell as never);
-	pi.on("context", (event) => {
+	// 注入点必须是 context_with_system 而不是 context：context 的 handler 一旦改动消息列表，宿主会把
+	// 所有 system 消息（含工具中途变更时插入的更新）回放折叠成一条头部消息，带提醒的那次请求就丢了
+	// 已缓存的前缀；context_with_system 收到含 system 消息的完整会话且原样发出，只追加末尾一条。
+	pi.on("context_with_system", (event) => {
 		if (!proactiveReminderPending) return;
 		return {
 			messages: [

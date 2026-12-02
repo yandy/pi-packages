@@ -35,7 +35,7 @@
 
 ## 3. 方案比较
 
-### A. `context` 事件注入一次性 user 消息（采用）
+### A. `context_with_system` 事件注入一次性 user 消息（采用）
 
 每次 provider 请求前触发，返回的消息列表只作用于本次请求。批准、拒绝、取消、抛错之后都还没有发出
 下一次请求，所以一个「扣款即置位」的标记能统一覆盖全部结算结果。
@@ -52,11 +52,14 @@
 
 按 pi 1.5.0 核实（本包 `peerDependencies` 下限）：
 
-- `context` 事件在 agent 主循环每次 provider 请求之前触发：`streamAssistantResponse` →
-  `transformContext` → 扩展 runner 的 `emitContext`。`event.messages` 是不含 system 消息的会话副本；
-  handler 返回的 `{ messages }` 只影响本次请求，不写 session。标题生成、压缩等旁路模型调用不经过这里。
-- handler 把新消息追加在列表末尾：`[...event.messages, note]`，既有消息的顺序与内容不变，
-  对应的前缀缓存不受影响。
+- `context` 与 `context_with_system` 事件在 agent 主循环每次 provider 请求之前触发：`streamAssistantResponse` →
+  `transformContext` → 扩展 runner 的 `emitContext`。两类 handler 的返回都只影响本次请求，不写 session。
+  标题生成、压缩等旁路模型调用不经过这里。
+- `context` 的 handler 只看到不含 system 消息的会话；它一旦返回改动后的列表，宿主会把所有 system 消息
+  （含工具中途变更时插入的更新）回放折叠成一条头部消息，带提醒的那次请求因此失去已缓存的前缀。
+  `context_with_system` 的 handler 收到含 system 消息的完整会话，返回的列表原样发出。
+- 注入点因此是 `context_with_system`：把新消息追加在列表末尾 `[...event.messages, note]`，
+  既有消息（含中途的 system 更新）的位置与内容不变，前缀缓存不受影响。
 - `message_end` 在每条 assistant 消息完成时触发；`message.stopReason` 为 `error` 或 `aborted`
   表示这次响应没有正常完成，模型没有产出可用回复。
 - 扩展工厂对每个会话各调用一次，父子会话各自持有工厂闭包里的状态。
@@ -78,7 +81,7 @@
 | 事件 | 行为 |
 |---|---|
 | `onProactiveTokenConsumed` | 置位 |
-| `context` | 已置位 → 末尾追加一条提醒；未置位 → 不返回消息 |
+| `context_with_system` | 已置位 → 末尾追加一条提醒；未置位 → 不返回消息 |
 | `message_end`（assistant，`stopReason` 不是 `error` / `aborted`） | 清除 |
 
 时序：assistant 消息发起工具调用 → 工具执行并扣款（置位）→ 下一次 provider 请求带提醒 →
@@ -86,7 +89,8 @@ assistant 消息正常完成（清除）。清除放在 assistant 完成而不�
 重试请求、用户中断后的下一次请求仍然带着提醒；两条正常完成的 assistant 消息之间只有一次
 provider 请求，所以每次扣款恰好提醒一次。
 
-同一个 assistant 回合里并发多笔主动请求只置位一次，合并成一条提醒。
+同一个 assistant 回合里并发多笔主动请求只置位一次，合并成一条提醒。一笔回合里既有扣款又有被限流的
+请求时，被限流的那笔在自己的结果里带限流标记，提醒的措辞只针对实际进入审批的请求。
 
 两个 handler 都不读取 `ctx`：会话替换或 reload 之后 `ctx` 的取值器会抛 stale 错误，提醒不依赖它。
 
@@ -100,11 +104,10 @@ provider 请求，所以每次扣款恰好提醒一次。
 
 ```
 <sandbox-escalation-budget>
-Automatic note from pi-sandbox, not a user message. Each proactive escalation request you just made
-(sandbox_permissions without a prior denial marker) spent one token from the process-wide
-proactive-approval budget. Tokens are never refunded, whatever the user answered, and the budget is
-rate-limited: once it is empty, proactive requests show no prompt and run under the current mode.
-Retrying after a real denial marker spends none of it.
+Automatic note from pi-sandbox, not a user message. Each proactive escalation request that entered approval
+spent one token from the process-wide proactive-approval budget (rate-limited ones spent none). Tokens are
+never refunded, whatever the user answered, and the budget is rate-limited: once it is empty, proactive
+requests show no prompt and run under the current mode. Retrying after a real denial marker spends none of it.
 </sandbox-escalation-budget>
 ```
 
@@ -114,22 +117,24 @@ Retrying after a real denial marker spends none of it.
 
 - 提醒只传递信息，不授予任何权限；提权仍只由逐字 `Allow once` 产生。
 - 待发标记随 activate 闭包回收：会话结束、reload、会话替换之后自然清空，无需清理钩子，也不落盘。
-- 子会话扣的令牌由子会话自己的 `context` handler 注入，提醒发给实际发起请求的模型；
+- 子会话扣的令牌由子会话自己的 `context_with_system` handler 注入，提醒发给实际发起请求的模型；
   弹窗仍按既有规则转发到父会话。
 
 ## 8. 附带更正：结果标记的追加边界
 
 pi 1.5.0 起 bash 非零退出返回 `isError: true` 的结果而不是 throw，所以限流标记与批准标记
-同样随非零退出的结果下发。拿不到标记的只有真正 throw 的路径：abort、timeout、
-`SANDBOX_UNAVAILABLE`、Windows 上的 bash 拒绝壳，以及 write / edit 的围栏拒绝
-（`FenceDenialError`，其文本自带拒绝标记与提权提示）。
+同样随非零退出的结果下发。拿不到标记的只有 throw 路径：abort、timeout、`SANDBOX_UNAVAILABLE`、
+Windows 上的 bash 拒绝壳、write / edit 的围栏拒绝（`FenceDenialError` 自带拒绝标记与提权提示），
+以及工具自身抛出的其它错误（例如 edit 找不到 `oldText`）。
 
 ## 9. 验收标准
 
 - `escalation.test.ts` 逐字钉住提醒文案。
 - `tools.test.ts`：主动轨 Allow / Deny / 取消 / 审批异常各登记一次；denial 快速通道、被限流、
   无通道、同档、非法目标不登记。
-- `index-smoke.test.ts`：经扩展工厂走通「扣款 → 下一次 `context` 带一条末尾 user 消息且原消息不变 →
-  assistant 正常完成后不再带」；`error` / `aborted` 的 assistant 消息不清除；未扣款时不注入。
-- bash 非零退出且被限流时结果仍带限流标记（钉住 §8）。
+- `index-smoke.test.ts`：经扩展工厂走通「扣款 → 下一次 `context_with_system` 在末尾多一条 user 消息，
+  含中途 system 更新的原有消息原样保留 → assistant 以 `stop` / `length` 正常完成后不再带」；注入之后请求
+  以 `error` / `aborted` 结束、或完成的是非 assistant 消息时不清除；并发两笔扣款合并为一条；Deny 同样
+  提醒；父子会话互不提醒；空会话只多一条；未扣款时不注入。
+- bash 非零退出且被限流时结果为 `isError: true` 且仍带限流标记（钉住 §8）。
 - `pnpm --filter @yandy0725/pi-sandbox test`、`typecheck`、`lint` 全部通过。
