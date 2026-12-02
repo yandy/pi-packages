@@ -1,3 +1,4 @@
+import { SUBAGENT_RECORD_CUSTOM_TYPE, type SubagentRecordData } from "@yandy0725/pi-shared/subagent-contract";
 import type { SubagentManagerObserver } from "../lifecycle/subagent-manager";
 import { buildEventData, type NotificationSystem } from "../observation/notification";
 import type { CompactionInfo, Subagent } from "../types";
@@ -53,7 +54,9 @@ export class SubagentEventsObserver implements SubagentManagerObserver {
 		}
 
 		// Persist final record for cross-extension history reconstruction.
-		this.appendEntry("subagents:record", {
+		// The shape is the shared `subagents:record` contract: readers in other packages
+		// parse it with the same module, so a field added here must be added there first.
+		const persisted: SubagentRecordData = {
 			id: record.id,
 			type: record.type,
 			description: record.description,
@@ -68,7 +71,8 @@ export class SubagentEventsObserver implements SubagentManagerObserver {
 			outputFile: record.outputFile,
 			lifetimeUsage: { ...record.lifetimeUsage },
 			lifetimeCost: record.lifetimeCost,
-		});
+		};
+		this.appendEntry(SUBAGENT_RECORD_CUSTOM_TYPE, persisted);
 
 		// Skip notification if result was already consumed via get_subagent_result.
 		if (record.notification?.resultConsumed) return;

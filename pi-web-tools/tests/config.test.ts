@@ -1,13 +1,14 @@
-import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// 与实现同构：实现用 resolve(agentDir, "web-tools.json") 与 resolve(cwd, CONFIG_DIR_NAME, "web-tools.json")
-// 构造路径（src/config.ts），mock 期望值必须走同一组合，Windows 上才会命中。
-const GLOBAL_CONFIG_PATH = resolve("/home/user/.myapp/agent", "web-tools.json");
-const PROJECT_CONFIG_PATH = resolve("/project", ".myapp", "web-tools.json");
+// 按路径后缀匹配两层配置，避免 Windows 下 resolve() 给 mock 键补上盘符，
+// 而宿主 mock 返回的 agentDir 仍是 POSIX 字符串。
+const GLOBAL_CONFIG_SUFFIX = "agent/web-tools.json";
+const PROJECT_CONFIG_SUFFIX = ".myapp/web-tools.json";
 
 const mockReadFileSync = vi.fn();
+const mockExistsSync = vi.fn();
 vi.mock("node:fs", () => ({
+	existsSync: mockExistsSync,
 	readFileSync: mockReadFileSync,
 }));
 
@@ -21,7 +22,28 @@ let loadConfig: typeof import("../src/config.js").loadConfig;
 beforeEach(() => {
 	vi.resetModules();
 	mockReadFileSync.mockReset();
+	mockExistsSync.mockReset();
 });
+
+/**
+ * 两层配置文件的真实形状：只有提供内容的那一层才算存在；
+ * `existsSync` 与 `readFileSync` 共用同一张表，避免测试里出现“文件存在但内容缺失”。
+ */
+function setConfigFiles(files: { global?: unknown; project?: unknown }): void {
+	const entries: Array<[string, string]> = [];
+	if (files.global !== undefined) entries.push([GLOBAL_CONFIG_SUFFIX, JSON.stringify(files.global)]);
+	if (files.project !== undefined) entries.push([PROJECT_CONFIG_SUFFIX, JSON.stringify(files.project)]);
+	const lookup = (path: string): string | undefined => {
+		const normalized = path.replaceAll("\\", "/");
+		return entries.find(([suffix]) => normalized.endsWith(suffix))?.[1];
+	};
+	mockExistsSync.mockImplementation((path: string) => lookup(path) !== undefined);
+	mockReadFileSync.mockImplementation((path: string) => {
+		const content = lookup(path);
+		if (content === undefined) throw new Error("ENOENT");
+		return content;
+	});
+}
 
 async function importModule() {
 	const mod = await import("../src/config.js");
@@ -31,12 +53,7 @@ async function importModule() {
 
 describe("loadConfig", () => {
 	it("loads global config from AgentDir/web-tools.json", async () => {
-		mockReadFileSync.mockImplementation((path: string) => {
-			if (path === GLOBAL_CONFIG_PATH) {
-				return JSON.stringify({ websearch: { provider: "deepseek" } });
-			}
-			throw new Error("ENOENT");
-		});
+		setConfigFiles({ global: { websearch: { provider: "deepseek" } } });
 
 		await importModule();
 		const config = loadConfig("/project");
@@ -45,12 +62,7 @@ describe("loadConfig", () => {
 	});
 
 	it("loads project config from cwd/CONFIG_DIR_NAME/web-tools.json", async () => {
-		mockReadFileSync.mockImplementation((path: string) => {
-			if (path === PROJECT_CONFIG_PATH) {
-				return JSON.stringify({ webfetch: { provider: "deepseek" } });
-			}
-			throw new Error("ENOENT");
-		});
+		setConfigFiles({ project: { webfetch: { provider: "deepseek" } } });
 
 		await importModule();
 		const config = loadConfig("/project");
@@ -59,17 +71,9 @@ describe("loadConfig", () => {
 	});
 
 	it("project config overrides global config at section level", async () => {
-		mockReadFileSync.mockImplementation((path: string) => {
-			if (path === GLOBAL_CONFIG_PATH) {
-				return JSON.stringify({
-					websearch: { provider: "exa" },
-					webfetch: { provider: "deepseek" },
-				});
-			}
-			if (path === PROJECT_CONFIG_PATH) {
-				return JSON.stringify({ websearch: { provider: "aliyun" } });
-			}
-			throw new Error("ENOENT");
+		setConfigFiles({
+			global: { websearch: { provider: "exa" }, webfetch: { provider: "deepseek" } },
+			project: { websearch: { provider: "aliyun" } },
 		});
 
 		await importModule();
@@ -80,14 +84,9 @@ describe("loadConfig", () => {
 	});
 
 	it("merges independent sections from global and project", async () => {
-		mockReadFileSync.mockImplementation((path: string) => {
-			if (path === GLOBAL_CONFIG_PATH) {
-				return JSON.stringify({ websearch: { provider: "deepseek" } });
-			}
-			if (path === PROJECT_CONFIG_PATH) {
-				return JSON.stringify({ webfetch: { provider: "deepseek" } });
-			}
-			throw new Error("ENOENT");
+		setConfigFiles({
+			global: { websearch: { provider: "deepseek" } },
+			project: { webfetch: { provider: "deepseek" } },
 		});
 
 		await importModule();
@@ -98,9 +97,7 @@ describe("loadConfig", () => {
 	});
 
 	it("returns empty config when neither global nor project config exists", async () => {
-		mockReadFileSync.mockImplementation(() => {
-			throw new Error("ENOENT");
-		});
+		setConfigFiles({});
 
 		await importModule();
 		const config = loadConfig("/project");
@@ -109,20 +106,14 @@ describe("loadConfig", () => {
 	});
 
 	it("caches config per cwd", async () => {
-		let readCount = 0;
-		mockReadFileSync.mockImplementation((path: string) => {
-			readCount++;
-			if (path === GLOBAL_CONFIG_PATH) {
-				return JSON.stringify({ websearch: { provider: "exa" } });
-			}
-			throw new Error("ENOENT");
-		});
+		setConfigFiles({ global: { websearch: { provider: "exa" } } });
 
 		await importModule();
 		loadConfig("/project");
+		const readsAfterFirst = mockReadFileSync.mock.calls.length;
 		loadConfig("/project");
 
-		expect(readCount).toBeLessThanOrEqual(2);
+		expect(mockReadFileSync.mock.calls.length).toBe(readsAfterFirst);
 	});
 });
 

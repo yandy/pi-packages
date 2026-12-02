@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { buildParentContext, extractText } from "../../src/session/context";
+import { contentText } from "@earendil-works/pi-ai";
+import { describe, expect, it, vi } from "vitest";
+import { buildParentContext } from "../../src/session/context";
 import type { SessionContext } from "../../src/types";
+
+// Pass-through spy: every behavior test below exercises the real host helper,
+// so removing the local extraction is covered by the existing expectations.
+vi.mock("@earendil-works/pi-ai", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@earendil-works/pi-ai")>();
+	return { ...actual, contentText: vi.fn(actual.contentText) };
+});
 
 function makeCtx(entries: unknown[]): SessionContext {
 	return {
@@ -15,40 +23,76 @@ function makeCtx(entries: unknown[]): SessionContext {
 	};
 }
 
-describe("extractText", () => {
-	it("returns empty string for an empty array", () => {
-		expect(extractText([])).toBe("");
-	});
-
-	it("extracts text from a single text block", () => {
-		expect(extractText([{ type: "text", text: "hello" }])).toBe("hello");
-	});
-
+describe("content text extraction through the parent context", () => {
 	it("joins multiple text blocks with newlines", () => {
-		expect(
-			extractText([
-				{ type: "text", text: "first" },
-				{ type: "text", text: "second" },
+		const result = buildParentContext(
+			makeCtx([
+				{
+					type: "message",
+					message: {
+						role: "user",
+						content: [
+							{ type: "text", text: "first" },
+							{ type: "text", text: "second" },
+						],
+					},
+				},
 			]),
-		).toBe("first\nsecond");
+		);
+		expect(result).toContain("[User]: first\nsecond");
 	});
 
 	it("skips non-text blocks", () => {
-		expect(
-			extractText([
-				{ type: "thinking", thinking: "..." },
-				{ type: "text", text: "visible" },
-				{ type: "tool_use", name: "bash" },
+		const result = buildParentContext(
+			makeCtx([
+				{
+					type: "message",
+					message: {
+						role: "assistant",
+						content: [
+							{ type: "thinking", thinking: "..." },
+							{ type: "text", text: "visible" },
+							{ type: "tool_use", name: "bash" },
+						],
+					},
+				},
 			]),
-		).toBe("visible");
+		);
+		expect(result).toContain("[Assistant]: visible");
+		expect(result).not.toContain("thinking");
 	});
 
-	it("returns empty string when no text blocks exist", () => {
-		expect(extractText([{ type: "tool_result" }, { type: "thinking" }])).toBe("");
+	it("skips messages whose content has no text blocks", () => {
+		const result = buildParentContext(
+			makeCtx([
+				{
+					type: "message",
+					message: { role: "user", content: [{ type: "tool_result" }, { type: "thinking" }] },
+				},
+			]),
+		);
+		expect(result).toBe("");
+	});
+
+	it("skips messages with empty content arrays", () => {
+		const result = buildParentContext(
+			makeCtx([{ type: "message", message: { role: "user", content: [] } }]),
+		);
+		expect(result).toBe("");
 	});
 });
 
 describe("buildParentContext", () => {
+	it("uses the host contentText result for message content", () => {
+		const content = [{ type: "text", text: "local extraction" }];
+		const spy = vi.mocked(contentText);
+		spy.mockClear();
+		spy.mockImplementationOnce(() => "<host-content-text>");
+		const result = buildParentContext(makeCtx([{ type: "message", message: { role: "user", content } }]));
+		expect(result).toContain("[User]: <host-content-text>");
+		expect(spy).toHaveBeenCalledWith(content);
+	});
+
 	it("returns empty string for empty branch", () => {
 		expect(buildParentContext(makeCtx([]))).toBe("");
 	});

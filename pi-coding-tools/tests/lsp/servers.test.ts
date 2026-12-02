@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BUILTIN_SERVERS, detectLanguage, resolveServerForFile } from "../../src/lsp/servers";
+import { join, posix, win32 } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BUILTIN_SERVERS, detectLanguage, isCommandOnPath, resolveServerForFile } from "../../src/lsp/servers";
 
 /** 造一个 typescript 包（省略 version 则不造）；entry=false 时不给 lib/tsc.js */
 function writeTypescript(dir: string, version?: string, entry = true): void {
@@ -26,6 +26,7 @@ describe("servers", () => {
 		root = mkdtempSync(join(tmpdir(), "coding-tools-servers-"));
 	});
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		rmSync(root, { recursive: true, force: true });
 	});
 
@@ -115,5 +116,71 @@ describe("servers", () => {
 		expect(ids).toContain("jdtls");
 		expect(ids).toContain("kotlin-language-server");
 		expect(ids).toContain("clangd");
+	});
+
+	it("finds an installed server through PATH", () => {
+		const bin = join(root, "bin");
+		mkdirSync(bin, { recursive: true });
+		writeFileSync(join(bin, process.platform === "win32" ? "clangd.exe" : "clangd"), "");
+		vi.stubEnv("PATH", bin);
+
+		const r = resolveServerForFile("a.cpp", root);
+		expect(r?.server.id).toBe("clangd");
+		expect(r?.installed).toBe(true);
+	});
+});
+
+/**
+ * 命令探测只负责调度共享候选枚举器 + 本地验收谓词；这里注入两者，钉死它不再自己拼
+ * `${dir}/${cmd}${ext}`（那套拼接曾把 Windows `Path`、PATHEXT 和相对条目处理成另一套规则）。
+ */
+describe("isCommandOnPath", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+	});
+
+	it.skipIf(process.platform === "win32")("does not search cwd when POSIX PATH is missing", () => {
+		vi.spyOn(process, "cwd").mockReturnValue("/work");
+		vi.stubEnv("PATH", undefined);
+
+		expect(isCommandOnPath("clangd", { exists: () => true })).toBe(false);
+	});
+
+	it("probes the candidates produced by the shared enumerator in order", () => {
+		const candidates = [win32.join("C:\\tools", "clangd"), win32.join("C:\\tools", "clangd.EXE")];
+		const probed: string[] = [];
+		const commands: string[] = [];
+
+		const found = isCommandOnPath("clangd", {
+			enumerate: (command) => {
+				commands.push(command);
+				return candidates;
+			},
+			exists: (path) => {
+				probed.push(path);
+				return path === win32.join("C:\\tools", "clangd.EXE");
+			},
+		});
+
+		expect(found).toBe(true);
+		expect(commands).toEqual(["clangd"]);
+		expect(probed).toEqual(candidates);
+	});
+
+	it("reports a missing command without inventing candidates", () => {
+		const candidates = [posix.join("/opt/bin", "pyright-langserver")];
+		const probed: string[] = [];
+
+		const found = isCommandOnPath("pyright-langserver", {
+			enumerate: () => candidates,
+			exists: (path) => {
+				probed.push(path);
+				return false;
+			},
+		});
+
+		expect(found).toBe(false);
+		expect(probed).toEqual(candidates);
 	});
 });

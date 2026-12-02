@@ -21,7 +21,7 @@ function recordEntry(data: Record<string, unknown>): object {
 		parentId: null,
 		timestamp: "2026-06-23T00:00:10Z",
 		customType: "subagents:record",
-		data,
+		data: { type: "general-purpose", description: "record", status: "completed", ...data },
 	};
 }
 
@@ -178,5 +178,53 @@ describe("recoverEvictedSubagents", () => {
 		expect(result).toHaveLength(1);
 		expect(result[0].id).toBe("old-agent");
 		expect(result[0].outputFile).toBe(constructedOutput);
+	});
+
+	it("skips malformed records instead of reconstructing half-valid descriptors", () => {
+		const jsonl = parentJsonl([
+			HEADER,
+			// 缺 id / 缺 status：读方无法当导航键使用，跳过而不是返回 undefined 字段的对象
+			recordEntry({ status: "completed", startedAt: 1000, outputFile: "/tasks/no-id.jsonl" }),
+			recordEntry({ id: "no-status", status: undefined, startedAt: 1000, outputFile: "/tasks/no-status.jsonl" }),
+			recordEntry({ id: "  ", status: "completed", startedAt: 1000, outputFile: "/tasks/blank-id.jsonl" }),
+			// 状态不在 SubagentStatus 里：下游按穷举联合做分支，不认识的字符串一律不入列表
+			recordEntry({ id: "unknown-status", status: "hibernating", startedAt: 1000, outputFile: "/tasks/u.jsonl" }),
+			// 非对象载荷（自定义条目 data 可以是任意 JSON）
+			{ type: "custom", id: "c-array", parentId: null, timestamp: "t", customType: "subagents:record", data: [1, 2] },
+			{ type: "custom", id: "c-null", parentId: null, timestamp: "t", customType: "subagents:record", data: null },
+			recordEntry({ id: "good", startedAt: 1000, completedAt: 2000, outputFile: "/tasks/good.jsonl" }),
+		]);
+
+		const result = recoverEvictedSubagents("/parent.jsonl", () => jsonl);
+
+		expect(result.map((r) => r.id)).toEqual(["good"]);
+	});
+
+	it("falls back to the entry timestamp only when startedAt is not a number", () => {
+		const jsonl = parentJsonl([
+			HEADER,
+			recordEntry({ id: "no-start", startedAt: undefined, outputFile: "/tasks/no-start.jsonl" }),
+			recordEntry({ id: "string-start", startedAt: "1000", outputFile: "/tasks/string-start.jsonl" }),
+		]);
+
+		const result = recoverEvictedSubagents("/parent.jsonl", () => jsonl);
+
+		expect(result.map((r) => [r.id, r.startedAt])).toEqual([
+			["no-start", Date.parse("2026-06-23T00:00:10Z")],
+			["string-start", Date.parse("2026-06-23T00:00:10Z")],
+		]);
+	});
+
+	it("falls back for a startedAt that JSON could not carry (NaN serializes to null)", () => {
+		const jsonl = parentJsonl([
+			HEADER,
+			recordEntry({ id: "nan-start", startedAt: Number.NaN, outputFile: "/tasks/nan-start.jsonl" }),
+		]);
+
+		// 磁盘上的 JSONL 里 NaN 只能是 null（不是 number），所以恢复路径走条目时间戳回落；
+		// 内存里的数字（含 NaN）不被改写这一点由共享契约测试钉住。
+		expect(jsonl).toContain('"startedAt":null');
+		const [entry] = recoverEvictedSubagents("/parent.jsonl", () => jsonl);
+		expect(entry.startedAt).toBe(Date.parse("2026-06-23T00:00:10Z"));
 	});
 });

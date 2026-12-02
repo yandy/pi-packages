@@ -1,4 +1,5 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { formatModelRef } from "@yandy0725/pi-shared/model";
 import type { Msg } from "../model";
 import { skillNameOfPath } from "./categorize";
 import { type Step, stepIndexOf } from "./steps";
@@ -148,7 +149,10 @@ export function collectEvents(args: {
 				kind: "model",
 				timestamp,
 				stepIndex,
-				text: { key: "event.model", params: { to: `${entry.provider}/${entry.modelId}` } },
+				text: {
+					key: "event.model",
+					params: { to: formatModelRef({ provider: entry.provider, id: entry.modelId }) },
+				},
 			});
 			continue;
 		}

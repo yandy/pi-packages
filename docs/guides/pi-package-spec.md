@@ -299,6 +299,8 @@ export default function (pi: ExtensionAPI) {
 - **不要用 `hasUI` 守卫终端组件。** 它在 RPC 下为真，守卫会放行，然后组件被静默丢弃：用户既看不到东西，也得不到任何提示。
 - **`hasUI` 为真不代表对话框会被回答。** 请求只是转发给客户端，客户端可以不实现、也可以静默丢弃（实例：T3 Code 的 PiDriver 只处理 `notify` / `setStatus` / `select` / `confirm` / `input` / `editor`，其余一律 `logDebug("Ignoring pi extension UI update.")`）。
 
+仓库内需要本地 deadline / abort 结算的对话框统一用 `@yandy0725/pi-shared/dialog`（见 [共享模块调用规范](#共享模块调用规范)）；它只负责本地结算，上表的 `timeout` 取值与非 TUI 降级路径仍由调用方决定。
+
 #### RPC 能力矩阵
 
 逐条核对自 `dist/modes/rpc/rpc-mode.js` 的 `createExtensionUIContext()`（宿主 1.5.0）。
@@ -461,7 +463,12 @@ pi-<name>/
   "type": "module",
   "files": ["src/"],
   "exports": {
-    "./model": "./src/model.ts"
+    "./model": "./src/model.ts",
+    "./config": "./src/config.ts",
+    "./notify-contract": "./src/notify-contract.ts",
+    "./subagent-contract": "./src/subagent-contract.ts",
+    "./path-exec": "./src/path-exec.ts",
+    "./dialog": "./src/dialog.ts"
   },
   "scripts": {
     "test": "vitest run",
@@ -485,7 +492,7 @@ pi-<name>/
 - `version` 固定为 `0.0.0`：共享代码随消费方版本发布，不参与版本编排；
 - 不加入 `publish.yml` 的 case 分支；registry 上不存在、也不需要存在这个包；
 - 保留 TS 源码发布形态：导出目标就是 `.ts` 源码，由宿主 jiti 加载；不引入 build / bundler / `dist` 入口；
-- `exports` 只用显式子路径（如 `./model`），避免根入口把以后所有模块一起 eager import；
+- `exports` 只用非根、`./` 前缀的显式子路径（如 `./model`），避免根入口把以后所有模块一起 eager import；key 与 target 均不得含 `*`、反斜杠或空/`.`/`..` 段；
 - 四个标准 scripts、`tsconfig.json`（继承 `../tsconfig.base.json`）与 `vitest.config.ts` 均与 Extension 相同；
 - 源码只放纯逻辑：不得 import 宿主提供包（见 [宿主提供包](#宿主提供包host-provided-packages)），不得保存跨调用 / 跨包状态（消费方安装后各有自己的模块根）；
 - README 必须写明「private、仅供本 monorepo 内部、不能单独安装」。
@@ -508,6 +515,30 @@ pi-<name>/
 - 不得写入任何运行期依赖字段（`dependencies` / `optionalDependencies` / `peerDependencies`）：普通 `dependencies` 会被 pnpm 以 `ERR_PNPM_PRIVATE_WORKSPACE_DEPENDENCY` 拒绝，可选与 peer 形式则让安装方去解析一个永不发布的私有包名；
 
 发布物验收：消费方 tarball 必须包含 `node_modules/@yandy0725/pi-shared/package.json` 与它导出的源码，且不带宿主提供包副本（含依赖的 `node_modules` 里的嵌套副本）；由 `pnpm run check:packed-shared` 在本地与 publish 前用真实 tarball 安装 + 真实 `pi` 加载验证。workspace 链接下的单元测试不能替代该检查。
+
+该检查从 `pi-shared/package.json` 的 `exports` 派生 tarball 内的必需文件，因此新增导出的 key 与 target 必须是非根、`./` 前缀的显式子路径，target 必须是字符串；通配符、反斜杠、空/`.`/`..` 段、非字符串或其它不受支持的形态直接失败。每个消费方至少要有一条真实加载探针：有 slash command 的包查 `get_commands`，纯工具包用临时 probe 扩展在同一真实 `pi` 进程里读 `pi.getAllTools()`，两者都要求来源路径位于隔离安装树内。声明了 `bundleDependencies` 却未在 `scripts/checks/packed-shared.ts` 的 `CONSUMERS` 登记的包会被 `unregisteredConsumers` 直接判失败。
+
+### 共享模块调用规范
+
+已有共享模块覆盖的机制，**仓库内扩展必须 import 对应子路径**，不得复制平行实现。共享的是机制，语义不同的产品策略仍留在调用方。
+
+| 子路径 | 共享的机制 | 调用方仍负责 |
+|---|---|---|
+| `@yandy0725/pi-shared/config` | `loadLayeredConfig`：全局 + 项目两层 JSON 配置的读取骨架（缺失层 `{}`，读取 / 解析 / sanitize 失败该层按 `{}` 处理并走 `onInvalid`） | 宿主目录（`getAgentDir()` 与 `CONFIG_DIR_NAME`）、`sanitize` 字段校验、`merge` 合并语义（默认浅 spread，项目层覆盖）、`onInvalid` 告警出口、缓存生命周期 |
+| `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST` 通道名、`NotifyRequest` / `NotifyUrgency` 类型、`parseNotifyRequest` | 标题 / 正文 / urgency 文案与发射时机；渲染、实例装饰、后端投递 |
+| `@yandy0725/pi-shared/subagent-contract` | 四个 `SUBAGENT_CHILD_*` 事件、`SUBAGENT_RECORD_CUSTOM_TYPE`、事件与记录类型、`parseChild*` / `parseSubagentRecordData` guard | 事件的发布时机、fail-closed 路由、祖先链与报告族谱重建、记录回填与展示 |
+| `@yandy0725/pi-shared/path-exec` | `enumeratePathCandidates`：`PATH` / `PATHEXT` 展开、环境变量名大小写、相对与空条目解析、候选去重 | 候选验收谓词（`existsSync`、最小体积、`X_OK`）、是否回查平台包 |
+| `@yandy0725/pi-shared/dialog` | `createDialogSettlement`：一次逻辑交互的本地 deadline / abort / 迟到 Promise 结算 | 宿主调用与多步顺序、`unrefTimer` 选择、错误映射与 `details` 文案；**非 TUI 的 `timeout` 取值仍由调用方决定** |
+| `@yandy0725/pi-shared/model` | `formatModelRef` / `formatModelList` / `findBestModelMatch` | 可用模型与图片输入过滤、精确 `provider/id` 回查、缺字段回落、错误文案 |
+
+逐项约束：
+
+- **配置**：不得再在包内写一套 `<dir>/<name>.json` 的 `readFileSync` + `JSON.parse` 骨架。全局目录必须传宿主 `getAgentDir()`（从而尊重 `PI_CODING_AGENT_DIR`），项目目录名必须传宿主 `CONFIG_DIR_NAME`——这是配置路径与宿主对齐的唯一来源。缓存、section 级合并、告警去重与写回仍在调用方组合（参考 `pi-coding-tools` 的 `(cachedConfig, cachedCwd)` 与 `pi-web-tools` 的 section 浅合并）；只读单层或带校验 / 原子写回的策略不接入该双层 API。
+- **事件与记录**：第一方扩展不得手写通道字符串、payload 结构，也不得把读到的东西直接当结构体断言。解析失败必须按 `undefined` 或文档化默认值处理，不得构造半有效对象再让下游去猜。对外仍是公开事件协议：第三方可以直接 emit，未知字段被忽略，协议演进遵守向后兼容；共享源码不提供跨版本 runtime 协商。
+- **PATH**：只共享候选枚举，不共享验收策略，也不得新增按平台复制 `PATH` / `PATHEXT` 规则的分支。默认基准是 `process.cwd()`，需要相对别的根解析时显式传 `cwd`。POSIX 未设置 `PATH` 时无候选，显式空 `PATH` 与空条目仍解析到 cwd；Windows 未设置或显式空 `PATH` 都保留 cwd 候选。
+- **dialog**：需要本地 deadline / abort 结算的对话框统一走 `createDialogSettlement`；它只做本地结算，仍必须遵守 [UI 能力与跨模式降级](#ui-能力与跨模式降级) 的「弹对话框必须给 `timeout`」。不得复活已退役的 `notify:non-blocking-prompt`，也不得用 prompt-start 推断通知。
+- **模型引用**：完整 `provider/id` 的展示与可用性键用 `formatModelRef`；来源字段叫 `model` / `modelId` 时在调用点做显式适配，不要再内联一份 `` `${provider}/${id}` ``。缺字段回落与条件 guard 留在调用方。
+- **宿主 helper 优先**：与宿主包根公开 helper 语义一致时直接 import 宿主，不在本包建副本（例如 `contentText`，见 [宿主提供包](#宿主提供包host-provided-packages)）。
 
 ---
 
@@ -590,6 +621,8 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 - pi 核心包（`@earendil-works/*`）的范围用最小宿主版本表达（当前 `>=1.5.0`），不要写成 `*`。
 
 **只能 import 包根**（`typebox` 系例外，见下文）。宿主的模块注入表按模块 ID **精确匹配**：`@earendil-works/pi-ai` 只有包根与 `/compat`、`/models`、`/oauth`、`/providers/all` 这几个子路径，`@earendil-works/pi-coding-agent`、`/pi-agent-core`、`/pi-tui` 只映射包根。其它子路径（例如 `@earendil-works/pi-ai/utils/estimate`）在 `pi install` 装出来的扩展里解析不到——宿主自己的 `node_modules` 不在扩展的解析链上——启动就报 `Cannot find module`；而开发树里 `node_modules` 躺着真实包，**测试、类型检查都发现不了**。需要这类内部实现时，把它复制进本包源码。
+
+反过来，**与宿主包根公开 helper 语义一致时优先复用宿主**，不要再复制进内部共享包：多一份副本就是第二事实源。典型例子是纯文本拼接直接从 `@earendil-works/pi-ai` 包根 import `contentText`；调用方仍自行决定分隔符和 trim / 回落策略。
 
 一致性由 `pnpm run check:host-deps` 校验（CI 中执行）：
 
@@ -707,6 +740,8 @@ Pure Skills 无需 devDependencies。
 - [ ] `tsconfig.json` 继承 `../tsconfig.base.json`，`vitest.config.ts` 已创建，根 `vitest.config.ts` `projects` 与 `test.yml` `paths-filter`（含 `root` 过滤器）已添加
 - [ ] `pnpm run check:dev-deps` 输出将其计为 Internal Library（非 unclassified）
 - [ ] 每个消费方都已成对声明 `devDependencies: "workspace:*"` 与 `bundleDependencies`，且没有写入 `dependencies` / `optionalDependencies` / `peerDependencies`
+- [ ] 已有共享机制按 [共享模块调用规范](#共享模块调用规范) 调用子路径，没有新增平行实现
+- [ ] 新增导出是 `exports` 的显式字符串子路径，消费方已在 `scripts/checks/packed-shared.ts` 登记命令或工具探针
 - [ ] `pnpm run check:packed-shared` 通过（消费方 tarball 含共享源码，真实安装后能加载）
 
 ---
@@ -728,6 +763,7 @@ Pure Skills 无需 devDependencies。
 - [ ] `pnpm run typecheck && pnpm run lint && pnpm test` 全部通过
 - [ ] `pnpm run check:host-deps` 通过（宿主提供包未写入 `dependencies`，import 的宿主提供包已在 `peerDependencies` 声明）
 - [ ] `pnpm run check:license` 通过（全仓单一 `LICENSE`，各包 `license` 字段与根一致，包内无副本）
+- [ ] `pnpm run check:shared-deps` 与 `pnpm run check:packed-shared` 通过（共享依赖成对声明，真实 tarball 能加载）
 
 ### 常见重构项
 

@@ -2,7 +2,7 @@
  * context.ts — Extract parent conversation context for subagent inheritance.
  */
 
-import type { TextContent } from "@earendil-works/pi-ai";
+import { contentText, type TextContent } from "@earendil-works/pi-ai";
 import type { SessionContext } from "../types";
 
 /**
@@ -12,28 +12,15 @@ import type { SessionContext } from "../types";
  */
 type MessageEntry = {
 	type: "message";
-	message: { role: string; content: string | { type: string }[] };
+	message: { role: string; content: string | TextContent[] };
 };
 type CompactionEntry = { type: "compaction"; summary?: string };
 type BranchEntry = MessageEntry | CompactionEntry | { type: string };
 
-/** Type predicate: narrow an unknown content block to TextContent. */
-function isTextContent(c: unknown): c is TextContent {
-	return typeof c === "object" && c !== null && (c as { type: string }).type === "text";
-}
-
-/** Extract text from a message content block array. */
-export function extractText(content: unknown[]): string {
-	return content
-		.filter(isTextContent)
-		.map((c) => c.text)
-		.join("\n");
-}
-
 /** Format a message entry (user/assistant); returns undefined for roles to skip. */
 function formatMessageEntry(entry: MessageEntry): string | undefined {
 	const msg = entry.message;
-	const text = typeof msg.content === "string" ? msg.content : extractText(msg.content);
+	const text = contentText(msg.content);
 	if (!text.trim()) return undefined;
 	if (msg.role === "user") return `[User]: ${text.trim()}`;
 	if (msg.role === "assistant") return `[Assistant]: ${text.trim()}`;

@@ -1,11 +1,13 @@
 // Persistence for pi-subagents operational settings.
-// - Global:  ~/.pi/agent/subagents.json (agentDir injected at construction) — manual defaults, never written here
-// - Project: <cwd>/.pi/subagents.json — written by /agents → Settings; overrides global on load
+// - Global:   <agentDir>/subagents.json (injected at construction) — manual defaults, never written here
+// - Project:  <cwd>/<CONFIG_DIR_NAME>/subagents.json (`.pi` by default) — written by /agents → Settings;
+//             overrides global on load
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { loadLayeredConfig } from "@yandy0725/pi-shared/config";
 import { MODEL_TIERS, type ModelTierMap } from "./config/model-tiers";
-import { type LayeredSettingsSource, loadLayeredSettings } from "./layered-settings";
 export interface SubagentsSettings {
 	maxConcurrent?: number;
 	/**
@@ -264,19 +266,23 @@ function sanitizeModelTiers(raw: unknown): ModelTierMap | undefined {
 }
 
 function projectPath(cwd: string): string {
-	return join(cwd, ".pi", "subagents.json");
+	return join(cwd, CONFIG_DIR_NAME, "subagents.json");
 }
 
 /** Load merged settings: global provides defaults, project overrides. */
 export function loadSettings(agentDir: string, cwd: string): SubagentsSettings {
-	return loadLayeredSettings({
+	return loadLayeredConfig<SubagentsSettings>({
 		agentDir,
 		cwd,
+		configDirName: CONFIG_DIR_NAME,
 		filename: "subagents.json",
 		sanitize,
-		warnLabel: "pi-subagents",
 		merge: mergeSettings,
-	} satisfies LayeredSettingsSource<SubagentsSettings>);
+		onInvalid: ({ path, error }) => {
+			const reason = error instanceof Error ? error.message : String(error);
+			console.warn(`[pi-subagents] Ignoring malformed settings at ${path}: ${reason}`);
+		},
+	});
 }
 
 /**

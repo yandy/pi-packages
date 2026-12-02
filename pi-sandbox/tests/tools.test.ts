@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NOTIFY_REQUEST } from "@yandy0725/pi-shared/notify-contract";
 import { createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createSandboxTools, ESCALATION_PROPS, resolveCall, resolveCallMode } from "../src/tools";
 import { canonicalizeTarget, isWithinRoots } from "../src/fence";
@@ -1725,7 +1726,7 @@ describe("审批桌面通知请求", () => {
 			"command",
 			() => "echo hi",
 		);
-		expect(emitEvent).toHaveBeenCalledExactlyOnceWith("notify:request", {
+		expect(emitEvent).toHaveBeenCalledExactlyOnceWith(NOTIFY_REQUEST, {
 			title: "Approval required",
 			body: expect.stringContaining("notify me"),
 			urgency: "critical",

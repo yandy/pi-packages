@@ -8,6 +8,7 @@
  */
 
 import type { Model } from "@earendil-works/pi-ai";
+import { formatModelRef } from "@yandy0725/pi-shared/model";
 import type { AgentTypeRegistry } from "../config/agent-types";
 import { resolveAgentInvocationConfig } from "../config/invocation-config";
 import { type ModelTier, type ModelTierMap, normalizeModelTier, resolveModelTier } from "../config/model-tiers";
@@ -22,7 +23,7 @@ export function resolveModelName(
 ): string | undefined {
 	if (!model) return undefined;
 	// Primary: provider/id complete format
-	if (model.provider && model.id) return `${model.provider}/${model.id}`;
+	if (model.provider && model.id) return formatModelRef({ provider: model.provider, id: model.id });
 	// Fallback: raw name or id, no transformation
 	return model.name ?? model.id ?? undefined;
 }

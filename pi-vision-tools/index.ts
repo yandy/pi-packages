@@ -2,6 +2,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { complete } from "@earendil-works/pi-ai/compat";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { formatModelRef } from "@yandy0725/pi-shared/model";
 import { Type } from "typebox";
 import { compressImage, readCompressionSettings } from "./src/compress.js";
 import { loadConfig, saveConfig, THINK_LEVELS, type VisionConfig } from "./src/config.js";
@@ -106,7 +107,9 @@ export default function (pi: ExtensionAPI) {
 
 			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(resolved.model);
 			if (!auth.ok || !auth.apiKey) {
-				const msg = auth.ok ? `No API key for ${resolved.model.provider}/${resolved.model.id}` : auth.error;
+				const msg = auth.ok
+					? `No API key for ${formatModelRef({ provider: resolved.model.provider, id: resolved.model.id })}`
+					: auth.error;
 				return { content: [{ type: "text", text: msg }], details: { error: msg }, isError: true };
 			}
 
@@ -150,7 +153,10 @@ export default function (pi: ExtensionAPI) {
 			if (result.errorMessage) {
 				return {
 					content: [{ type: "text", text: `Vision model error: ${result.errorMessage}` }],
-					details: { error: result.errorMessage, model: `${resolved.model.provider}/${resolved.model.id}` },
+					details: {
+						error: result.errorMessage,
+						model: formatModelRef({ provider: resolved.model.provider, id: resolved.model.id }),
+					},
 					isError: true,
 				};
 			}
@@ -158,7 +164,7 @@ export default function (pi: ExtensionAPI) {
 			return {
 				content: [{ type: "text", text: result.text }],
 				details: {
-					model: `${resolved.model.provider}/${resolved.model.id}`,
+					model: formatModelRef({ provider: resolved.model.provider, id: resolved.model.id }),
 					usage: result.usage,
 					compressed,
 					mimeType,
@@ -180,7 +186,7 @@ export default function (pi: ExtensionAPI) {
 				const target = !config.model
 					? "(unconfigured)"
 					: resolved.ok
-						? `${resolved.model.provider}/${resolved.model.id}`
+						? formatModelRef({ provider: resolved.model.provider, id: resolved.model.id })
 						: `${config.model} (unresolved)`;
 				const lines = [
 					`vision: ${target}`,
@@ -215,7 +221,11 @@ export default function (pi: ExtensionAPI) {
 				refresh(ctx);
 				if (key === "model") {
 					const resolved = resolveVisionModel(ctx.modelRegistry, config);
-					if (resolved.ok) ctx.ui.notify(`vision model = ${resolved.model.provider}/${resolved.model.id}`, "info");
+					if (resolved.ok)
+						ctx.ui.notify(
+							`vision model = ${formatModelRef({ provider: resolved.model.provider, id: resolved.model.id })}`,
+							"info",
+						);
 					else ctx.ui.notify(resolved.error, "warning");
 				} else {
 					ctx.ui.notify(`vision default-think-level = ${val}`, "info");

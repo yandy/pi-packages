@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { delimiter, dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
+import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
 import type { CodingToolsConfig, ServerOverride } from "../config";
 
 /** LSP 服务器定义；`command` 与 `resolve` 至少提供一个 */
@@ -18,15 +19,23 @@ export interface ServerSpec {
 /** 已解析的服务器（`command` 一定存在），供 client 使用 */
 export type ServerDef = ServerSpec & { command: string[] };
 
-function isCommandOnPath(cmd: string): boolean {
-	// 简化：用 existsSync 扫 PATH（与 binary.ts 一致风格）
-	const pathEnv = process.env.PATH ?? "";
-	const isWin = process.platform === "win32";
-	const exts = isWin ? (process.env.PATHEXT ?? ".exe").split(";") : [""];
-	for (const dir of pathEnv.split(delimiter)) {
-		for (const ext of exts) {
-			if (existsSync(`${dir}/${cmd}${ext}`)) return true;
-		}
+/** 命令探测的窄依赖：候选生成与本地验收谓词，缺省即生产实现（注入仅供单测）。 */
+export interface CommandLookupDeps {
+	/** PATH 候选枚举；缺省走共享 `enumeratePathCandidates`。 */
+	enumerate?: (command: string) => readonly string[];
+	/** 候选验收谓词；缺省 `existsSync`。 */
+	exists?: (path: string) => boolean;
+}
+
+/**
+ * 命令是否在 PATH 上。只遍历共享枚举器给出的候选，本函数不自己拼 `${dir}/${cmd}${ext}`
+ * （那套拼接把 Windows `Path`、PATHEXT 和相对条目带成了另一套规则）。
+ */
+export function isCommandOnPath(command: string, deps: CommandLookupDeps = {}): boolean {
+	const enumerate = deps.enumerate ?? enumeratePathCandidates;
+	const exists = deps.exists ?? existsSync;
+	for (const candidate of enumerate(command)) {
+		if (exists(candidate)) return true;
 	}
 	return false;
 }

@@ -17,37 +17,38 @@
 
 import { join } from "node:path";
 import { type CustomEntry, parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { parseSubagentRecordData, SUBAGENT_RECORD_CUSTOM_TYPE } from "@yandy0725/pi-shared/subagent-contract";
 import type { EvictedSubagent } from "../lifecycle/subagent-manager";
-import type { LifetimeUsage } from "../lifecycle/usage";
 import type { SubagentStatus } from "../lifecycle/subagent-state";
-import type { SubagentType } from "../types";
 import { deriveSubagentSessionDir } from "./session-dir";
 
-/** The customType under which completed-subagent records are persisted. */
-export const SUBAGENT_RECORD_CUSTOM_TYPE = "subagents:record";
+/**
+ * Statuses the manager can persist on a completion record. A record carrying anything else is
+ * malformed: `EvictedSubagent.status` is a closed union that the session list switches on, so an
+ * unrecognized string is dropped rather than cast into it.
+ */
+const PERSISTED_STATUSES = new Set<string>([
+	"queued",
+	"running",
+	"completed",
+	"steered",
+	"aborted",
+	"stopped",
+	"error",
+] satisfies SubagentStatus[]);
 
-/** Fields persisted on each `subagents:record` entry (see onSubagentCompleted). */
-interface PersistedSubagentRecord {
-	id: string;
-	type: SubagentType;
-	description: string;
-	status: SubagentStatus;
-	result?: string;
-	error?: string;
-	startedAt: number;
-	completedAt: number | undefined;
-	toolUses?: number;
-	modelName?: string;
-	thinking?: string;
-	outputFile?: string;
-	lifetimeUsage?: LifetimeUsage;
-	lifetimeCost?: number;
+function isPersistedStatus(value: string): value is SubagentStatus {
+	return PERSISTED_STATUSES.has(value);
 }
 
 /**
  * Read the parent session file and rebuild `EvictedSubagent` descriptors from
  * its `subagents:record` entries, most-recent-first. Records without an
  * `outputFile` are dropped — their transcript is not navigable from disk.
+ *
+ * Records are read through the shared `subagents:record` parser: entries whose payload is not an
+ * object, or lacks a non-blank `id`/`status` (or carries a status outside `SubagentStatus`), are
+ * skipped instead of becoming descriptors with holes.
  *
  * Returns `[]` when the parent session is not persisted (no file) or the file
  * cannot be read, so callers can invoke unconditionally on session start.
@@ -83,7 +84,11 @@ export function recoverEvictedSubagents(
 	// derives the path from it and ignores cwd entirely.
 	const tasksDir = deriveSubagentSessionDir(parentSessionFile, "");
 	for (const entry of records) {
-		const data = (entry.data ?? {}) as PersistedSubagentRecord;
+		// Shared parser: 缺 id/status 或非对象载荷 → undefined（跳过），可选字段有据可查的回落值。
+		// startedAt 回落用条目自身的时间戳，让排序在坏记录上也有确定值。
+		const data = parseSubagentRecordData(entry.data, Date.parse(entry.timestamp));
+		if (data === undefined) continue;
+		if (!isPersistedStatus(data.status)) continue;
 		// Try to determine outputFile: prefer the persisted one, else construct
 		// from the agent id and tasks directory (backwards compat for pre-fix records).
 		let outputFile: string | undefined = data.outputFile;

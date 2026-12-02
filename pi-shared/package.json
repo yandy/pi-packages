@@ -14,7 +14,12 @@
 		"src/"
 	],
 	"exports": {
-		"./model": "./src/model.ts"
+		"./model": "./src/model.ts",
+		"./config": "./src/config.ts",
+		"./notify-contract": "./src/notify-contract.ts",
+		"./subagent-contract": "./src/subagent-contract.ts",
+		"./path-exec": "./src/path-exec.ts",
+		"./dialog": "./src/dialog.ts"
 	},
 	"scripts": {
 		"test": "vitest run",

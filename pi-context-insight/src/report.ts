@@ -8,6 +8,8 @@ interface HostActions {
 }
 
 import { SessionManager as SessionManagerClass } from "@earendil-works/pi-coding-agent";
+import { parseSubagentRecordData, SUBAGENT_RECORD_CUSTOM_TYPE } from "@yandy0725/pi-shared/subagent-contract";
+import { formatModelRef } from "@yandy0725/pi-shared/model";
 import { type CommandReport, collectCommands } from "./activity/commands";
 import { aggregateFiles, collectFileOps, type FileRow, type FileSort } from "./activity/files";
 import { aggregateTools, collectToolExecutions, type ToolRow } from "./activity/tools";
@@ -277,7 +279,10 @@ export function buildSessionReport(input: SessionInput): SessionReport {
 		totalEntries: entries.length,
 	};
 	if (lastAssistant?.type === "message" && lastAssistant.message.role === "assistant" && metadata.model === undefined) {
-		metadata.model = `${lastAssistant.message.provider}/${lastAssistant.message.responseModel ?? lastAssistant.message.model}`;
+		metadata.model = formatModelRef({
+			provider: lastAssistant.message.provider,
+			id: lastAssistant.message.responseModel ?? lastAssistant.message.model,
+		});
 	}
 
 	const currentContext = currentContextOf({
@@ -359,12 +364,6 @@ function childSessionOf(
 	};
 }
 
-function isLifetime(value: unknown): value is { input: number; output: number; cacheWrite: number } {
-	if (typeof value !== "object" || value === null) return false;
-	const usage = value as Record<string, unknown>;
-	return ["input", "output", "cacheWrite"].every((key) => typeof usage[key] === "number" && Number.isFinite(usage[key]));
-}
-
 function trimSessionId(value: string | undefined): string | undefined {
 	if (value === undefined) return undefined;
 	return value.endsWith(".jsonl") ? basename(value, ".jsonl") : value;
@@ -373,25 +372,13 @@ function trimSessionId(value: string | undefined): string | undefined {
 function parseSubagentRecords(entries: readonly SessionEntry[]): SubagentRecord[] {
 	const records: SubagentRecord[] = [];
 	for (const entry of entries) {
-		if (entry.type !== "custom" || entry.customType !== "subagents:record") continue;
-		const data = (entry.data ?? {}) as Record<string, unknown>;
-		if (typeof data.id !== "string" || typeof data.status !== "string") continue;
-		records.push({
-			id: data.id,
-			type: typeof data.type === "string" ? data.type : "unknown",
-			description: typeof data.description === "string" ? data.description : data.id,
-			status: data.status,
-			...(typeof data.result === "string" ? { result: data.result } : {}),
-			...(typeof data.error === "string" ? { error: data.error } : {}),
-			startedAt: typeof data.startedAt === "number" ? data.startedAt : Date.parse(entry.timestamp),
-			...(typeof data.completedAt === "number" ? { completedAt: data.completedAt } : {}),
-			...(typeof data.toolUses === "number" ? { toolUses: data.toolUses } : {}),
-			...(typeof data.modelName === "string" ? { modelName: data.modelName } : {}),
-			...(typeof data.thinking === "string" ? { thinking: data.thinking } : {}),
-			...(typeof data.outputFile === "string" ? { outputFile: data.outputFile } : {}),
-			...(isLifetime(data.lifetimeUsage) ? { lifetimeUsage: data.lifetimeUsage } : {}),
-			...(typeof data.lifetimeCost === "number" ? { lifetimeCost: data.lifetimeCost } : {}),
-		});
+		if (entry.type !== "custom" || entry.customType !== SUBAGENT_RECORD_CUSTOM_TYPE) continue;
+		// 共享 parser 负责脏载荷：缺 id/status 的记录被跳过，可选字段要么入表、要么用文档化默认值；
+		// `startedAt` 只在非数字时回落到条目自身的时间戳，数值（含 NaN）按写入方的 typeof 规则原样保留，
+		// 报告在把时间戳用于时间线前过滤非有限值。
+		const parsed = parseSubagentRecordData(entry.data, Date.parse(entry.timestamp));
+		if (parsed === undefined) continue;
+		records.push(parsed);
 	}
 	return records;
 }
@@ -445,7 +432,7 @@ export function buildReport(
 		lang: options.lang,
 		bodyScale: options.bodyScale ?? 1,
 		detailSteps: options.detailSteps ?? 300,
-		...(ctx.model === undefined ? {} : { model: `${ctx.model.provider}/${ctx.model.id}` }),
+		...(ctx.model === undefined ? {} : { model: formatModelRef({ provider: ctx.model.provider, id: ctx.model.id }) }),
 		thinkingLevel: ctx.thinkingLevel,
 		...(contextUsage === undefined ? {} : { contextUsage }),
 		toolInfos,

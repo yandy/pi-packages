@@ -1,4 +1,11 @@
-import type { AssistantMessage, Context, Model, ProviderHeaders, UserMessage } from "@earendil-works/pi-ai";
+import {
+	contentText,
+	type AssistantMessage,
+	type Context,
+	type Model,
+	type ProviderHeaders,
+	type UserMessage,
+} from "@earendil-works/pi-ai";
 import type { VisionConfig } from "./config.js";
 import type { DecodedImage } from "./image.js";
 import { resolveModel, type VisionModelRegistry } from "./model-resolver.js";
@@ -66,10 +73,7 @@ export async function callVision(input: VisionCallInput, completeFn: CompleteFn)
 
 	try {
 		const res = await completeFn(input.model, context, options);
-		const text = res.content
-			.filter((c): c is { type: "text"; text: string } => c.type === "text")
-			.map((c) => c.text)
-			.join("\n");
+		const text = contentText(res.content);
 		return {
 			text,
 			usage: { input: res.usage?.input, output: res.usage?.output },

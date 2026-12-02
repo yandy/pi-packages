@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
+import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
 
 const MIN_BINARY_SIZE_BYTES = 10_000;
 
@@ -36,15 +37,8 @@ export function getPlatformPackageName(): string | null {
 }
 
 function findOnPath(binaryName: string): string | null {
-	const isWindows = process.platform === "win32";
-	const pathEnv = process.env.PATH ?? (isWindows ? (process.env.Path ?? "") : "");
-	if (!pathEnv) return null;
-	const exts = isWindows ? ["", ".exe"] : [""];
-	for (const dir of pathEnv.split(delimiter)) {
-		for (const suffix of exts) {
-			const candidate = join(dir, binaryName + suffix);
-			if (existsSync(candidate) && isValidBinary(candidate)) return candidate;
-		}
+	for (const candidate of enumeratePathCandidates(binaryName)) {
+		if (existsSync(candidate) && isValidBinary(candidate)) return candidate;
 	}
 	return null;
 }

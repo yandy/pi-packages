@@ -331,7 +331,12 @@ describe("escalation approval forwarding wiring (spec 2026-09-30 §4.5)", () => 
 		// 上游契约漂移（缺字段 / 类型错）→ 不 link、不抛错，子会话保持 fail-closed
 		expect(() => channels["subagents:child:session-created"]?.({})).not.toThrow();
 		expect(() => channels["subagents:child:session-created"]?.({ sessionId: 42, parentSessionId: "p" })).not.toThrow();
-		// 数字载荷被 typeof 守卫拦下：既没建立 link，也没污染后续合法 link（正对照）
+		// 非对象载荷（第三方生产者 emit null / 数组）同样不得抛错，也不得建立 link
+		expect(() => channels["subagents:child:session-created"]?.(null)).not.toThrow();
+		expect(() => channels["subagents:child:session-created"]?.([{ sessionId: "c9", parentSessionId: "p" }])).not.toThrow();
+		expect(() => channels["subagents:child:disposed"]?.(null)).not.toThrow();
+		expect(broker.resolveChannel("c9")).toBeNull();
+		// 数字载荷被共享 guard 拦下：既没建立 link，也没污染后续合法 link（正对照）
 		channels["subagents:child:session-created"]?.({ sessionId: "c2", parentSessionId: "p" });
 		expect(broker.resolveChannel("c2")).not.toBeNull();
 		expect(broker.resolveChannel("42")).toBeNull();

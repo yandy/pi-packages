@@ -1,3 +1,4 @@
+import { formatModelRef } from "@yandy0725/pi-shared/model";
 import { fmtCost, fmtDuration, fmtShare, fmtTokens } from "../format";
 import { t } from "../i18n";
 import type { InsightReport } from "../report";
@@ -109,7 +110,7 @@ export function renderOverview(report: InsightReport): string {
 		.slice(0, USAGE_ROW_LIMIT)
 		.map(
 			(row) =>
-				`<tr><td>${esc(row.timestamp)}</td><td>${esc(row.source)}</td><td>${esc(row.provider && row.model ? `${row.provider}/${row.model}` : "—")}</td><td class="num">${fmtTokens(row.input + row.cacheRead + row.cacheWrite)}</td><td class="num">${fmtTokens(row.output)}</td><td class="num">${fmtCost(row.cost)}</td></tr>`,
+				`<tr><td>${esc(row.timestamp)}</td><td>${esc(row.source)}</td><td>${esc(row.provider && row.model ? formatModelRef({ provider: row.provider, id: row.model }) : "—")}</td><td class="num">${fmtTokens(row.input + row.cacheRead + row.cacheWrite)}</td><td class="num">${fmtTokens(row.output)}</td><td class="num">${fmtCost(row.cost)}</td></tr>`,
 		)
 		.join("");
 	const omitted =

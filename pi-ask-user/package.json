@@ -20,6 +20,9 @@
 		"src/",
 		"skills/"
 	],
+	"bundleDependencies": [
+		"@yandy0725/pi-shared"
+	],
 	"scripts": {
 		"test": "vitest run",
 		"test:watch": "vitest",
@@ -45,6 +48,7 @@
 		"@earendil-works/pi-coding-agent": "catalog:",
 		"@earendil-works/pi-tui": "catalog:",
 		"@types/node": "catalog:",
+		"@yandy0725/pi-shared": "workspace:*",
 		"typebox": "catalog:",
 		"typescript": "catalog:",
 		"vitest": "catalog:"

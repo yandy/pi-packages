@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { delimiter, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	findAstGrepPathSync,
 	findBinaryInPlatformPackage,
@@ -25,6 +25,8 @@ describe("ast-grep 平台包解析", () => {
 	});
 
 	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
 		rmSync(dir, { recursive: true, force: true });
 	});
 
@@ -55,5 +57,32 @@ describe("ast-grep 平台包解析", () => {
 		const path = findAstGrepPathSync();
 		expect(path).not.toBeNull();
 		expect(statSync(path as string).size).toBeGreaterThan(MIN_BINARY_SIZE_BYTES);
+	});
+
+	it.skipIf(process.platform === "win32")("POSIX PATH 缺失时不把 cwd 中的 ast-grep 当作 PATH 命中", () => {
+		const fromCwd = join(dir, "ast-grep");
+		writeFileSync(fromCwd, Buffer.alloc(MIN_BINARY_SIZE_BYTES + 1));
+		vi.spyOn(process, "cwd").mockReturnValue(dir);
+		vi.stubEnv("PATH", undefined);
+
+		expect(findAstGrepPathSync()).not.toBe(fromCwd);
+	});
+
+	// PATH 候选枚举已迁到共享 `./path-exec`；验收策略（exists + 最小体积）仍留在本包，
+	// 这条钉住迁移没把它降级成「存在即可」。
+	it("跳过 PATH 上体积不足的候选，继续找下一个目录", () => {
+		const small = join(dir, "small");
+		const big = join(dir, "big");
+		mkdirSync(small, { recursive: true });
+		mkdirSync(big, { recursive: true });
+		writeFileSync(join(small, "ast-grep"), Buffer.alloc(16));
+		const binary = join(big, "ast-grep");
+		writeFileSync(binary, Buffer.alloc(MIN_BINARY_SIZE_BYTES + 1));
+		vi.stubEnv("PATH", [small, big].join(delimiter));
+		try {
+			expect(findAstGrepPathSync()).toBe(binary);
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 });

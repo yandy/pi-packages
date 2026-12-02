@@ -6,6 +6,7 @@
 
 - [通用约定](#通用约定)
   - [异步等待](#异步等待)
+- [共享模块测试](#共享模块测试)
 - [环境隔离](#环境隔离)
   - [文件系统隔离](#文件系统隔离)
   - [环境变量隔离](#环境变量隔离)
@@ -91,6 +92,25 @@ expect(notify).toHaveBeenCalledWith("consolidated", "info");
   `vi.spyOn(SessionManager, "list")` 延迟 30ms），这样谁把 `waitFor` 换回 `flush`，用例会**确定性**变红。
 - 只有**确实在测时间行为**（debounce、interval、超时）时才用固定 sleep，并注明"为什么是这个值"。
 - 轮询间隔不要小于 10ms（`setTimeout(check, 1)` 白烧 CPU）。
+
+---
+
+## 共享模块测试
+
+引用 `@yandy0725/pi-shared/*` 的机制必须有三层证据，缺任一层都不算验收通过。理由：workspace 链接让 `import "@yandy0725/pi-shared/..."` 在开发树里永远解析得到，前两层全绿也可能产出装不起来的包。
+
+| 层 | 位置 | 覆盖什么 |
+|---|---|---|
+| 共享核心单测 | `pi-shared/tests/<module>.test.ts` | parser / guard / 纯函数的边界：畸形输入、默认值、平台分支、取消竞态。消费方不重复写这些用例 |
+| 消费方集成测试 | 各包 `tests/` | 调用方策略仍成立：配置路径与优先级、告警出口、多步 dialog 顺序与错误映射、候选验收谓词。迁移时不得修改既有行为期望来迁就新实现 |
+| 真实 tarball 探针 | `pnpm run check:packed-shared` | 装出来的包能加载：每个消费方至少一条命令或工具探针，来源路径必须在隔离安装树内 |
+
+具体做法：
+
+- **共享核心单测**：把所有外部性做成注入参数（`env` / `platform` / `cwd` / `signal` / `timeout` / `sanitize` / `onInvalid`），不读真实环境。Windows 语义（`Path` 大小写、`PATHEXT`、空条目与相对条目）用 `platform: "win32"` + 构造 `env` 在本地就能跑，不必等 CI。
+- **消费方集成测试**：用真实机制入口（`mkdtemp` 目录、fake timer、真实 `AbortController`），断言原有可观测行为不变；明确的行为修正（例如配置目录改为随宿主 `CONFIG_DIR_NAME`）必须有独立用例，不能被旧断言默默吸收。
+- **真实探针**：新增或变更消费方必须在 `scripts/checks/packed-shared.ts` 的 `CONSUMERS` 登记命令或工具，未登记会被 `unregisteredConsumers` 直接判失败。纯工具包无法用 `get_commands`，由临时 probe 扩展在同一 `pi` 进程读 `pi.getAllTools()`；两类探针都要求工具/命令来源位于隔离安装树。工具来源 containment 按目标平台 `resolve` / `relative` 判断，Windows 大小写无关，POSIX 反斜杠不作分隔符。
+- **新增共享导出**：key 与 target 必须是 `pi-shared/package.json` 中非根、`./` 前缀的显式子路径，target 必须是字符串——发布物校验从 `exports` 派生必需文件，通配符、反斜杠、空/`.`/`..` 段或非字符串形态都会被拒绝。
 
 ---
 
@@ -237,6 +257,8 @@ node -e 'const {win32}=require("node:path"); console.log(win32.join("/g","memory
 - [ ] 负向断言（"没被调用"）没有套用 `waitFor`；确有固定等待处注明了原因
 - [ ] 断言里的路径由 `join()` / `dirname()` / `relative()` 派生，没有写死 POSIX 字面量（见[路径断言必须跨平台](#路径断言必须跨平台)）
 - [ ] 涉及分隔符的正则同时接受 `/` 与 `\`；切分路径用 `/[/\\]/` 而不是 `"/"`
+- [ ] 共享机制的核心用例在 `pi-shared/tests/`，消费方只写策略层集成测试，没有复制平台的边界用例
+- [ ] 新增或变更的共享消费方已在 `scripts/checks/packed-shared.ts` 登记命令或工具探针，并实跑过 `pnpm run check:packed-shared`
 - [ ] 不钉宿主 dist 的内部事实（schema 的 `additionalProperties`、`promptGuidelines` 条数、渲染折叠默认值、dist 行号），只钉包内性质（base 的每条 guideline 都在、schema options 与 base 同值、增量渲染 == 从头渲染）——宿主补丁版本就能让这些断言假红
 
 ---
@@ -253,3 +275,6 @@ node -e 'const {win32}=require("node:path"); console.log(win32.join("/g","memory
 | `vi.stubEnv("PI_CODING_AGENT_DIR")` 隔离 getAgentDir + `mkdtempSync` 双目录（global/project）隔离 | `pi-sandbox/tests/config.test.ts` |
 | Stub `PI_CODING_AGENT_DIR` 隔离全局目录（跨平台） | `pi-subagents/tests/config/custom-agents.test.ts` |
 | 双目录隔离（globalDir + projectDir）工具函数 | `pi-subagents/tests/helpers/tmp-settings-dirs.ts` |
+| 共享核心纯函数单测（注入 `env` / `platform` / `cwd`） | `pi-shared/tests/path-exec.test.ts` |
+| 共享配置骨架单测（缺失层 / 损坏 / sanitize 抛错 / 自定义 merge） | `pi-shared/tests/config.test.ts` |
+| 真实 tarball 命令 / 工具探针 | `scripts/checks/packed-shared.ts` |

@@ -1,5 +1,6 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { formatModelRef } from "@yandy0725/pi-shared/model";
 import type { CostBasis, UsageAggregate, UsageLedger, UsageLedgerItem, UsageReport } from "../model";
 
 function isFiniteNumber(value: unknown): value is number {
@@ -123,7 +124,8 @@ export function summarizeUsage(ledger: UsageLedger): UsageReport {
 	for (const item of ledger.items) {
 		addItem(total, item);
 		addItem(item.source === "subagent" ? forwardedSubagents : direct, item);
-		const key = item.provider && item.model ? `${item.provider}/${item.model}` : "Tools / summaries";
+		const key =
+			item.provider && item.model ? formatModelRef({ provider: item.provider, id: item.model }) : "Tools / summaries";
 		let aggregate = byModel.get(key);
 		if (!aggregate) {
 			aggregate = emptyAggregate();

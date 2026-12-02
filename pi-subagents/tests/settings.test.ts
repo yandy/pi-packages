@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSettings, persistToastFor, SettingsManager, saveSettings } from "../src/settings";
+import { captureWarn } from "./helpers/capture-warn";
 import { createSettingsDirs, type SettingsDirs } from "./helpers/tmp-settings-dirs";
 
 /**
@@ -91,6 +92,27 @@ describe("settings persistence", () => {
 		expect(loaded.maxConcurrent).toBe(2);
 		// Unknown fields are stripped by the sanitizer — old versions won't persist garbage
 		expect((loaded as Record<string, unknown>).futureField).toBeUndefined();
+	});
+
+	describe("malformed config warnings", () => {
+		it("warns with the original pi-subagents wording and keeps the other layer", () => {
+			writeGlobal({ maxConcurrent: 16 });
+			mkdirSync(join(projectDir, ".pi"), { recursive: true });
+			writeFileSync(projectFile(), "not json {{{{");
+			const warnings = captureWarn(() => {
+				expect(loadSettings(globalDir, projectDir)).toEqual({ maxConcurrent: 16 });
+			});
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]).toMatch(/^\[pi-subagents\] Ignoring malformed settings at /);
+			expect(warnings[0]).toContain(projectFile());
+		});
+
+		it("stays silent when both config files are missing", () => {
+			const warnings = captureWarn(() => {
+				expect(loadSettings(globalDir, projectDir)).toEqual({});
+			});
+			expect(warnings).toEqual([]);
+		});
 	});
 
 	describe("sanitizer", () => {

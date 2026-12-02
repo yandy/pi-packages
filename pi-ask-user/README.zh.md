@@ -80,8 +80,8 @@ export PI_ASK_USER_COMMENT_TOGGLE_KEY=alt+c
 生效优先级：
 
 1. `PI_ASK_USER_DISPLAY_MODE`（如设置为 `"overlay"` 或 `"inline"`）
-2. 项目配置文件 `.pi/ask-user.json`（如存在）中的 `displayMode`
-3. 用户配置文件 `~/.pi/agent/ask-user.json`（如存在）中的 `displayMode`
+2. 项目配置文件 `<项目配置目录>/ask-user.json`（如存在）中的 `displayMode`；目录名取宿主的项目配置目录，默认为 `.pi`
+3. 用户配置文件 `$PI_CODING_AGENT_DIR/ask-user.json`（如存在）中的 `displayMode`
 4. 回退默认值：`"overlay"`
 
 （SDK/直接调用传入的 `displayMode` 仍会覆盖以上所有层级，但该字段已不在模型可见的 tool schema 里。）
@@ -92,13 +92,13 @@ export PI_ASK_USER_COMMENT_TOGGLE_KEY=alt+c
 
 除了环境变量，也可以通过 JSON 配置文件设置：
 
-**文件位置：**
-- 用户级（全局）：`~/.pi/agent/ask-user.json`
-- 项目级：`.pi/ask-user.json`
+**文件位置**（两者都由宿主解析，因此支持迁移过的 agent 目录与自定义项目配置目录）：
+- 用户级（全局）：`$PI_CODING_AGENT_DIR/ask-user.json`，即宿主 agent 目录，默认 `~/.pi/agent`
+- 项目级：`<项目配置目录>/ask-user.json`，即宿主的项目配置目录，默认 `.pi`
 
 项目级文件中的字段会覆盖用户级文件中同名字段。配置优先级：环境变量 > 项目配置 > 用户配置 > 默认值。
 
-**示例 `~/.pi/agent/ask-user.json`：**
+**示例 `$PI_CODING_AGENT_DIR/ask-user.json`：**
 
 ```json
 {
@@ -115,8 +115,8 @@ export PI_ASK_USER_COMMENT_TOGGLE_KEY=alt+c
 `overlayToggleKey` 和 `commentToggleKey` 的生效优先级：
 
 1. 对应的环境变量（`PI_ASK_USER_OVERLAY_TOGGLE_KEY` / `PI_ASK_USER_COMMENT_TOGGLE_KEY`）
-2. 项目配置文件 `.pi/ask-user.json`（如存在）
-3. 用户配置文件 `~/.pi/agent/ask-user.json`（如存在）
+2. 项目配置文件 `<项目配置目录>/ask-user.json`（如存在）
+3. 用户配置文件 `$PI_CODING_AGENT_DIR/ask-user.json`（如存在）
 5. 内置默认值：`alt+o` 和 `ctrl+g`
 
 传入 `"off"`、`"none"` 或 `"disabled"`（任意级别）可以完全禁用快捷键。无效的键位格式会被静默丢弃，使用下一个来源。键位格式遵循 Pi-TUI 的 [`KeyId`](https://github.com/earendil-works/pi-mono/blob/main/packages/tui/src/keys.ts) 格式：`[mod+]...key`，修饰键为 `ctrl`、`shift`、`alt`、`super`，可任意顺序用 `+` 连接（如 `ctrl+g`、`alt+shift+x`、`escape`、`tab`）。
