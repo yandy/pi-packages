@@ -98,8 +98,9 @@ describe("buildReport", () => {
 			customEntry({ id: "blank-status", status: "\n", outputFile: "/tasks/blank-status.jsonl" }),
 			customEntry(null),
 			customEntry([{ id: "array-payload", status: "completed" }]),
-			// 正对照：合法记录仍要被收下（告警证明它进入家族收集，只是子会话文件不存在）
-			customEntry({ id: "ok", status: "completed", startedAt: 1, outputFile: "/tasks/ok.jsonl" }),
+			// 正对照：合法记录仍要被收下。目录不是会话文件，在所有平台上打开都会失败；
+			// 不依赖 `/tasks` 在 POSIX 不可写、在 Windows 可写并触发新建空会话的权限差异。
+			customEntry({ id: "ok", status: "completed", startedAt: 1, outputFile: tmpdir() }),
 		];
 
 		const report = buildReport(fakeContext({ entries }), { mode: "full", lang: "en" });
