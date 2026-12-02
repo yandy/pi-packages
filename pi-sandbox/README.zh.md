@@ -68,7 +68,7 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 
 ### 会话 temp 目录
 
-每个会话有一个私有的 temp 目录，它是受限命令唯一可写的 temp 位置：
+每个会话有一个私有的 temp 目录，它是受限命令唯一可写的 temp 位置。「私有」指写入隔离：读取在整个沙箱里都不受限，另一个会话的 temp 目录可读、不可写：
 
 ```
 <os.tmpdir()>/pi-sandbox-<uid>/<会话 id>/      Linux、macOS
@@ -78,7 +78,7 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 - **位置跟随 pi 进程的 `os.tmpdir()`**：在内存盘还是磁盘上、受什么系统清理策略约束，都与该主机上其它 temp 一致；你给 pi 设的 `TMPDIR` / `TEMP` 同样生效。每个 subagent 子会话各有一个目录。
 - **命令如何找到它**：每条模型发起的命令——受限与否、三档模式——都在 `TMPDIR`、`TMP`、`TEMP` 指向该目录的环境下运行。遵循这些变量的工具（`mktemp`、Python、Node、Go、各类编译器……）自动落在那里，并在会话余下时间里保持可见。提权重试带同一组变量，所以受限调用写下的 `$TMPDIR/x` 正是非受限重试读到的文件。
 - **不覆盖什么**：宿主 temp 目录（`/tmp`、`$TMPDIR`、`%TEMP%`）在受限模式下只读。写死 `/tmp/...` 的命令会被拒，并收到点名会话 temp 目录的提示；读取宿主 temp 里的文件、连接那里的 socket（X11、ssh-agent）不受影响。macOS 上不读 `TMPDIR` 的 API（例如 Java 的 `java.io.tmpdir`）仍使用系统 temp 目录，因而被拒。
-- **生命周期**：会话的第一次模型发起的工具调用时创建（`/permission` 只显示路径、不创建），会话结束时删除。`/reload` 保留；`/new`、`/resume` 与 fork 结束它。pi 崩溃会留下带 pid 标记的目录，下一个 pi 进程在该 pid 消失或标记超过 7 天后清扫——因此空闲超过 7 天的会话可能丢失 temp 目录，下次调用时得到一个空的。
+- **生命周期**：会话的第一次模型发起的工具调用时创建（`/permission` 只显示路径、不创建），会话结束时删除（尽力而为：Windows 上仍被占用的文件留给清扫）。`/reload` 保留；`/new`、`/resume` 与 fork 结束它。pi 崩溃会留下带 pid 标记的目录，下一个 pi 进程在该 pid 消失或标记超过 7 天后清扫——因此空闲超过 7 天的会话可能丢失 temp 目录，下次调用时得到一个空的。
 - **授予**：四个 runner 与 write/edit 围栏都以该目录为 temp 根，按真实路径授予（bwrap `--bind`、Landlock `--rw`、seatbelt `subpath`、windows-acl `--temp`）。`read-only` 下它存在但不可写。
 
 ## /permission 命令
@@ -176,7 +176,7 @@ vcpkg cache 在 Windows 使用 `%LOCALAPPDATA%\vcpkg`，在 Linux/macOS 使用 `
 - 受约束进程可**读取**宿主上你有权读的一切（包括 `~/.ssh` 等）——这是本沙箱的设计语义（与 deepseek harness 一致）；root 专属文件受文件权限保护
 - 内置 store/cache/managed runtime 属于同用户信任域：受限进程写入的内容可能被后续非受限工具复用；pnpm store 的完整性检查不能让不可信写者变安全。设置 `toolStorage:false` 可关闭全部内置授权
 - **不要**把家目录、`~/.pi` 或 pi agent 目录的任何祖先目录放进 `sandbox-writable.json`：否则受限模型可改写全局沙箱配置、`AGENTS.md` 或扩展——它们会在下次启动时不受限运行；此类条目会在加载时告警，但仍会保留（warn-only）
-- 宿主 temp 目录在受限模式下只读：受限命令不能写 `/tmp`、`$TMPDIR`、`%TEMP%`。临时文件落到[会话 temp 目录](#会话-temp-目录)（`$TMPDIR`）；写死 `/tmp/...` 的命令被拒，并收到点名该目录的提示
+- 宿主自己的 temp 目录在受限模式下只读：受限命令不能写 pi 进程自身使用的 `/tmp` / `$TMPDIR` / `%TEMP%`——在命令内部，这些变量已经指向[会话 temp 目录](#会话-temp-目录)。写死 `/tmp/...` 的命令被拒，并收到点名该目录的提示
 - 临时文件不比会话活得久：会话 temp 目录在会话结束时删除，其后仍在运行的后台进程会失去它；空闲超过 7 天的会话，其 temp 目录可能被另一个 pi 进程清扫（下次调用时得到一个空的）。崩溃残留以同样方式清扫
 - 受限子进程强制 `LC_MESSAGES=C`（保证拒绝诊断可分类），不改动你的 `LANG`/`LC_CTYPE`
 - 受限 bash 在独立进程组中运行（detached）：timeout/abort 会杀掉整个进程组；但若 pi 自身被硬杀（如 SIGKILL），命令派生的后台孙进程可能存活（pi 内部的子进程追踪 API 不对扩展开放）

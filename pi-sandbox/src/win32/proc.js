@@ -191,7 +191,8 @@ function inheritedStandardHandles(api) {
  */
 function createRestrictedProcess(api, options, commandLine, creationFlags, startupInfo, processInfo) {
 	// lpEnvironment stays NULL so the child inherits the runner environment
-	// untouched: the sandbox deliberately does not rewrite TMP/TEMP.
+	// untouched: the runner does not rewrite TMP/TEMP (the TypeScript seam
+	// already points them at the session temp dir).
 	return api.createProcessAsUserW(
 		options.token,
 		null,

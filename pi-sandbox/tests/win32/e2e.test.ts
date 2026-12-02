@@ -722,8 +722,8 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 
 		// Effective proof: every expected root accepts a write from the confined
 		// child (the workspace target is outside the granted temp; the temp target
-		// is outside the workspace and inside the real %TEMP%).
-		const tempTarget = join(makeRealTempFixture(), "agreement-temp-written.txt");
+		// is outside the workspace and inside the granted session temp dir).
+		const tempTarget = join(sessionTemp, "agreement-temp-written.txt");
 		for (const target of [join(workspace, "agreement-ws-written.txt"), tempTarget]) {
 			const result = runConfined(
 				"workspace-write",

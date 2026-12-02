@@ -198,7 +198,8 @@ describe("createSandboxTools schemas", () => {
 			expect(tool.description).not.toContain("Writes outside the permitted roots are denied");
 			expect(tool.description).not.toContain("Pass justification:");
 		}
-		// /tmp 已 bind 宿主（2026-10-01 决策）→ 常驻面不再需要任何 /tmp 专属措辞。
+		// temp 根是会话私有目录（spec 2026-12-02）→ 常驻面不需要 /tmp 专属措辞：/tmp 的说明在 TEMP_GUIDELINE，
+		// 按字符串去重只付 1 份。
 		for (const tool of [bash, write, edit]) expect(tool.description).not.toContain("tmpfs");
 		// 预算回归闸（β′）：三个工具的常驻增量合计 ≤ 620 chars（当前 597；改前 1281 / 首稿 546）。
 		const added = [bash, write, edit].flatMap((t) =>

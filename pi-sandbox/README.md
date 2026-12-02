@@ -68,7 +68,7 @@ Network is always allowed (no network isolation).
 
 ### Session temp dir
 
-Every session gets one private temp directory, and it is the only temp location a confined command can write:
+Every session gets one private temp directory, and it is the only temp location a confined command can write. Private means write-private: reads are unconfined everywhere in this sandbox, so another session's temp dir is readable but never writable:
 
 ```
 <os.tmpdir()>/pi-sandbox-<uid>/<session id>/      Linux, macOS
@@ -78,7 +78,7 @@ Every session gets one private temp directory, and it is the only temp location 
 - **Location follows the pi process's `os.tmpdir()`**: memory-backed or on disk, and governed by the OS temp policy, like any other temp on that host; a `TMPDIR` / `TEMP` you set for pi is honoured. Each subagent session gets its own directory.
 - **How commands find it**: every model-issued command — confined or not, in all three modes — runs with `TMPDIR`, `TMP` and `TEMP` pointing at the directory. Tools that honour them (`mktemp`, Python, Node, Go, compilers, …) land there automatically and stay there for the rest of the session. The same variables are set on an escalated retry, so `$TMPDIR/x` written by a confined call is the file the unsandboxed retry reads.
 - **What is not covered**: the host temp dir (`/tmp`, `$TMPDIR`, `%TEMP%`) is read-only in confined modes. A command that hard-codes `/tmp/...` is denied and receives a hint naming the session temp dir; reading host temp files and connecting to sockets there (X11, ssh-agent) still works. On macOS, APIs that ignore `TMPDIR` (for example Java's `java.io.tmpdir`) keep using the OS temp dir and are denied.
-- **Lifecycle**: created on the first model-issued tool call of the session (`/permission` shows the path and creates nothing) and deleted on session shutdown. A `/reload` keeps it; `/new`, `/resume` and fork end it. A crashed pi leaves the directory behind with a pid marker, and the next pi process sweeps it once that pid is gone or the marker is more than 7 days old — an idle session can therefore lose its temp dir after 7 days and gets an empty one on its next call.
+- **Lifecycle**: created on the first model-issued tool call of the session (`/permission` shows the path and creates nothing) and deleted on session shutdown (best effort: files still in use on Windows are left for the sweep). A `/reload` keeps it; `/new`, `/resume` and fork end it. A crashed pi leaves the directory behind with a pid marker, and the next pi process sweeps it once that pid is gone or the marker is more than 7 days old — an idle session can therefore lose its temp dir after 7 days and gets an empty one on its next call.
 - **Grant**: the same directory is the temp root of all four runners and of the write/edit fence, granted at its real path (bwrap `--bind`, Landlock `--rw`, seatbelt `subpath`, windows-acl `--temp`). Under `read-only` it exists but is not writable.
 
 ## /permission command
@@ -176,7 +176,7 @@ Use `~/.pi/agent/sandbox-writable.json` for those custom paths and tools without
 - Confined processes can **read** everything you can read on the host (including `~/.ssh` and the like) — that is this sandbox's design semantics (same as the deepseek harness); root-only files stay protected by file permissions
 - Built-in stores/caches/managed runtimes are part of the same-user trust domain: content written by a confined process may be reused by later unconfined tools. pnpm store integrity checks do not make an untrusted writer safe. Set `toolStorage:false` to disable all built-in grants
 - **Do not** put your home directory, `~/.pi`, or any ancestor of pi's agent dir into `sandbox-writable.json`: the confined model could then rewrite the global sandbox config, `AGENTS.md`, or extensions — which run unconfined on the next start; such entries are warned about at load time, but still kept (warn-only)
-- The host temp dir is read-only in confined modes: confined commands cannot write `/tmp`, `$TMPDIR` or `%TEMP%`. Their temp files go to the [session temp dir](#session-temp-dir) (`$TMPDIR`); a command that hard-codes `/tmp/...` is denied and gets a hint naming that directory
+- The host's own temp dir is read-only in confined modes: confined commands cannot write the `/tmp` / `$TMPDIR` / `%TEMP%` the pi process itself uses — inside a command those variables already point at the [session temp dir](#session-temp-dir). A command that hard-codes `/tmp/...` is denied and gets a hint naming the session temp dir
 - Temp files do not outlive the session: the session temp dir is deleted on session shutdown, so a background process that keeps running after it loses its temp dir, and a session idle for more than 7 days may have its temp dir swept by another pi process (it gets an empty one on the next call). Crash leftovers are swept the same way
 - Confined child processes force `LC_MESSAGES=C` (so denial diagnostics stay classifiable) and do not touch your `LANG`/`LC_CTYPE`
 - Confined bash runs in its own process group (detached): timeout/abort kills the whole group, but if pi itself is hard-killed (e.g. SIGKILL), background grandchildren spawned by the command may survive (pi's internal child-tracking API is not available to extensions)

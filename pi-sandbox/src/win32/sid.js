@@ -6,16 +6,18 @@
  * confined execution of the same workspace — across sessions and restarts —
  * carries the SAME write SID and the standing workspace ACE materializes once
  * per workspace per machine. The temp write identity (`S-1-4-x-y-1`) is the
- * deterministic identity of the granted temp root — the host `%TEMP%`, never a
- * random private directory — whose fixed third sub-authority domain-separates
- * it from every two-sub-authority workspace SID, so the two can never be
- * confused. Each granted extra writable root gets its own capability SID
+ * deterministic identity of the granted temp root — the session temp dir
+ * under `%TEMP%\pi-sandbox\`, one per session — whose fixed third
+ * sub-authority domain-separates it from every two-sub-authority workspace
+ * SID, so the two can never be confused. Each granted extra writable root gets its own capability SID
  * (`S-1-4-x-y-2`) derived from its canonical path under the hash domain label
  * `"extra\0"`; the label and the fixed third sub-authority (`-2`)
  * domain-separate it from both the workspace SID (no third sub-authority) and
- * the temp SID (`-1`). No identity carries session state: the runner replays
- * every grant idempotently across sessions and restarts, and all ACEs are
- * standing (never revoked).
+ * the temp SID (`-1`). No identity carries session state: every SID derives
+ * purely from the path the runner is given and each grant is replayed
+ * idempotently. The ACEs on the workspace and extra roots are standing (never
+ * revoked); the session temp dir's grant lives only as long as that
+ * directory.
  *
  * The callers pass canonical paths (`realpathSync.native`) — these functions
  * are pure and never touch the filesystem. `canonicalSidInput` only folds

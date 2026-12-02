@@ -317,7 +317,8 @@ function formatMessageText(formatMessageW, code) {
  *
  * ACL/token signatures come from `sandbox-windows-acl/src/ffi.ts` verbatim;
  * the process/Job subset comes from `win32-process/src/ffi.ts`. Deliberately
- * not ported: SetEnvironmentVariableW (the design does not rewrite TMP/TEMP)
+ * not ported: SetEnvironmentVariableW (the runner does not rewrite TMP/TEMP;
+ * the TypeScript seam points them at the session temp dir)
  * and the piped-stdio/Pipe APIs. SetConsoleCtrlHandler stays because the
  * runner installs a Ctrl+C handler before spawning.
  * @param {object} kernel32 - loaded kernel32.dll.

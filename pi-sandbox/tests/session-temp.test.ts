@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -14,6 +15,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	createSessionTemp,
@@ -123,6 +126,20 @@ describe("ensure", () => {
 		expect(statSync(marker).mtimeMs).toBeGreaterThan(old.getTime());
 		expect(entriesOf(base)).toEqual([".sess-1.pid", "sess-1"]);
 	});
+	it.skipIf(isWin32)("refreshes an existing marker in place without rewriting its content", () => {
+		// 就地 truncate 重写会留下「空标记」窗口：并发清扫方读到空内容即判失效并删掉活跃会话目录。
+		// 把标记设为只读——任何重写都会 EACCES，而 utimes 刷新 mtime 不需要写权限。
+		const st = createSessionTemp({ _baseDir: base });
+		st.ensure("sess-1");
+		const marker = join(base, ".sess-1.pid");
+		chmodSync(marker, 0o400);
+		const old = new Date(Date.now() - 1000);
+		utimesSync(marker, old, old);
+		expect(() => st.ensure("sess-1")).not.toThrow();
+		expect(statSync(marker).mtimeMs).toBeGreaterThan(old.getTime());
+		expect(readFileSync(marker, "utf-8")).toBe(String(process.pid));
+		expect(entriesOf(base)).toEqual([".sess-1.pid", "sess-1"]); // 没有遗留的临时文件
+	});
 	it("re-creates a session dir the confined command deleted", () => {
 		const st = createSessionTemp({ _baseDir: base });
 		const root = st.ensure("sess-1");
@@ -193,6 +210,23 @@ describe("sweep on the first ensure of an instance", () => {
 		createSessionTemp({ _baseDir: base, _isAlive: () => false }).ensure("c");
 		expect(existsSync(join(base, "other"))).toBe(false);
 	});
+	it("a new process adopting a dead session's dir replaces its marker and leaves no staging file", () => {
+		mkdirSync(base);
+		// 重启后旧 pid 被另一个活进程复用：清扫不会碰它，由 ensure 原子替换标记后接管。
+		plant("adopted", { pid: process.ppid });
+		createSessionTemp({ _baseDir: base }).ensure("adopted");
+		expect(readFileSync(join(base, ".adopted.pid"), "utf-8")).toBe(String(process.pid));
+		expect(existsSync(join(base, "adopted", "f.txt"))).toBe(true);
+		expect(entriesOf(base)).toEqual([".adopted.pid", "adopted"]);
+	});
+	it("sweeps staging files left by a dead process and keeps a live one's", () => {
+		mkdirSync(base);
+		writeFileSync(join(base, ".a.pid.999999.tmp"), "999999");
+		writeFileSync(join(base, `.b.pid.${process.pid}.tmp`), String(process.pid));
+		createSessionTemp({ _baseDir: base }).ensure("live");
+		expect(existsSync(join(base, ".a.pid.999999.tmp"))).toBe(false);
+		expect(existsSync(join(base, `.b.pid.${process.pid}.tmp`))).toBe(true);
+	});
 	it("ignores entries that are neither a session dir nor a marker", () => {
 		mkdirSync(base);
 		writeFileSync(join(base, "README.txt"), "x");
@@ -209,6 +243,18 @@ describe("fail-closed", () => {
 		symlinkSync(real, base);
 		expect(() => createSessionTemp({ _baseDir: base }).ensure("s")).toThrow(SessionTempError);
 		expect(readdirSync(real)).toEqual([]);
+	});
+	it.skipIf(isWin32)("never sweeps through a symlinked base dir: existing content behind it is untouched", () => {
+		// world-writable /tmp 下的抢占：清扫必须发生在基目录校验**之后**，否则 readdir/rm 会沿 symlink
+		// 进入攻击者选定的真实目录，删掉受害者有权删除的内容——即使 ensure 最终 fail-closed 也已造成损失。
+		const real = mkdtempSync(join(dir, "real-"));
+		mkdirSync(join(real, "victim"));
+		writeFileSync(join(real, "victim", "keep.txt"), "keep");
+		writeFileSync(join(real, ".victim.pid"), "999999"); // 死 pid：按清扫规则「应当」被删
+		symlinkSync(real, base);
+		expect(() => createSessionTemp({ _baseDir: base }).ensure("s")).toThrow(SessionTempError);
+		expect(readdirSync(real).sort()).toEqual([".victim.pid", "victim"]);
+		expect(readFileSync(join(real, "victim", "keep.txt"), "utf-8")).toBe("keep");
 	});
 	it("refuses a base dir that is a regular file", () => {
 		writeFileSync(base, "x");
@@ -241,8 +287,74 @@ describe("default pid liveness probe", () => {
 		mkdirSync(base);
 		plant("me", { pid: process.pid });
 		plant("gone", { pid: 2_147_483_646 });
+		// 越界 pid：process.kill 对它抛 ERR_OUT_OF_RANGE 而不是 ESRCH，必须按「不存在」处理，否则残余永不清扫。
+		plant("too-big", { pid: 2_147_483_648 });
+		plant("absurd", { pid: Number.MAX_SAFE_INTEGER });
 		createSessionTemp({ _baseDir: base }).ensure("live");
 		expect(existsSync(join(base, "me"))).toBe(true);
 		expect(existsSync(join(base, "gone"))).toBe(false);
+		expect(existsSync(join(base, "too-big"))).toBe(false);
+		expect(existsSync(join(base, "absurd"))).toBe(false);
 	});
+});
+
+// spec §6 的并发面：另一个线程里的清扫方与一个正在被反复 ensure 的会话竞争。标记的刷新必须原子，
+// 否则清扫方会在「已清空、尚未写入」的窗口读到空标记并删掉活跃会话的目录。
+describe("concurrent sweep vs ensure", () => {
+	it("a sweeper in another thread never deletes a session that is being ensured concurrently", async () => {
+		mkdirSync(base);
+		createSessionTemp({ _baseDir: base }).ensure("a");
+		const workerFile = join(dir, "sweeper-race-worker.mjs");
+		const moduleUrl = JSON.stringify(pathToFileURL(fileURLToPath(new URL("../src/session-temp.ts", import.meta.url))).href);
+		writeFileSync(
+			workerFile,
+			[
+				'import { parentPort, workerData } from "node:worker_threads";',
+				'import { readFileSync, writeFileSync } from "node:fs";',
+				'import { join } from "node:path";',
+				`import { createSessionTemp } from ${moduleUrl};`,
+				"const sessionTemp = createSessionTemp({ _baseDir: workerData.base });",
+				'	parentPort.postMessage({ started: true });',
+				"try {",
+				"	for (let i = 0; i < 4000; i++) {",
+				'		const file = join(sessionTemp.ensure("a"), "payload.txt");',
+				'		writeFileSync(file, "x");',
+				'		readFileSync(file, "utf-8");',
+				"	}",
+				'	parentPort.postMessage({ ok: true });',
+				"} catch (error) {",
+				'	parentPort.postMessage({ ok: false, error: String(error) });',
+				"}",
+			].join("\n"),
+		);
+		let result: { ok: boolean; error?: string } | undefined;
+		let started: () => void = () => {};
+		const hasStarted = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		const worker = new Worker(pathToFileURL(workerFile), { workerData: { base } });
+		let workerError: unknown;
+		worker.on("message", (message: { started?: boolean; ok?: boolean; error?: string }) => {
+			if (message.started) {
+				started();
+				return;
+			}
+			result = message as { ok: boolean; error?: string };
+		});
+		worker.on("error", (error) => {
+			workerError = error;
+		});
+		// 清扫方必须与 worker 真正重叠：worker 启动（加载模块）需要时间，同步循环会在它开始前就跑完。
+		await hasStarted;
+		let sweeps = 0;
+		while (result === undefined) {
+			for (let i = 0; i < 100; i++) createSessionTemp({ _baseDir: base }).ensure("b"); // 每个新实例清扫一次
+			sweeps += 100;
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		}
+		if (workerError !== undefined) throw workerError;
+		expect(sweeps).toBeGreaterThan(0);
+		expect(result, result?.error).toEqual({ ok: true });
+		expect(existsSync(join(base, "a", "payload.txt"))).toBe(true);
+	}, 60_000);
 });

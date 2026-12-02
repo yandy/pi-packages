@@ -320,8 +320,8 @@ function withPlaceholderStripping<T>(base: ((args: unknown) => T) | undefined): 
  * 提示预算（β′，每请求成本受控）：
  * - `tool.description` 与参数 schema 是**按工具**进请求的 → 同一句话写进 bash/write/edit 就付 3 份；
  * - `promptGuidelines` 进 system prompt 的 rules，pi 按字符串去重（`buildRules` 的 seen 集）→ 只付 1 份。
- * 当前布局：每个常驻通道只有一条共享文案——SANDBOX_NOTE 按工具付 3 份，ENV_REDIRECT_GUIDELINE 与
- * ESCALATION_GUIDELINE 各付 1 份。常驻文案只写按局面的结论（正常请求、denial 重试、被限流后按当前
+ * 当前布局：每个常驻通道只有一条共享文案——SANDBOX_NOTE 按工具付 3 份，TEMP_GUIDELINE、
+ * ENV_REDIRECT_GUIDELINE 与 ESCALATION_GUIDELINE 各付 1 份。常驻文案只写按局面的结论（正常请求、denial 重试、被限流后按当前
  * 档继续且不改写绕行、Deny/无通道时解释）；额度数值（容量、补充周期、剩余次数）在模型可见面一概
  * 不出现，协议细节留按需面（denial hint / 校验错误 / 批准后标记 / 限流标记）。
  */

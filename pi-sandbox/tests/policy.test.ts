@@ -22,8 +22,8 @@ describe("canonicalPath", () => {
 });
 
 describe("writableRoots", () => {
-	it("is empty for read-only and danger-full-access", () => {
-		expect(writableRoots("read-only", dir, join(dir, "temp"))).toEqual([]);
+	it("is empty for read-only and danger-full-access, extra roots included", () => {
+		expect(writableRoots("read-only", dir, join(dir, "temp"), [dir])).toEqual([]);
 		expect(writableRoots("danger-full-access", dir, join(dir, "temp"), [dir])).toEqual([]);
 	});
 	// 会话 temp 根是唯一 temp 可写根（spec 2026-12-02 §2）：工作区在前、temp 根在后，canonical 且去重。
@@ -50,6 +50,18 @@ describe("writableRoots", () => {
 		const roots = writableRoots("workspace-write", "C:\\ws", "C:\\Users\\x\\AppData\\Local\\Temp\\pi-sandbox\\s");
 		expect(roots).toHaveLength(2);
 		expect(roots.map((r) => r.toLowerCase())).toContain("c:\\ws");
+	});
+});
+
+describe("canonicalRoots", () => {
+	it("canonicalizes, dedupes, preserves order, keeps missing paths as spelled", () => {
+		expect(canonicalRoots([join(dir, "a"), join(dir, "a"), join(dir, "missing")]))
+			.toEqual([canonicalPath(join(dir, "a")), join(dir, "missing")]);
+	});
+	it.skipIf(process.platform === "win32")("folds a symlink onto its target", () => {
+		mkdirSync(join(dir, "real"));
+		symlinkSync(join(dir, "real"), join(dir, "link"));
+		expect(canonicalRoots([join(dir, "link")])).toEqual([canonicalPath(join(dir, "real"))]);
 	});
 });
 
