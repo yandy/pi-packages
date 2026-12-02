@@ -200,6 +200,23 @@ describe("checkSharedDeps", () => {
 		expect(problems).toHaveLength(2);
 	});
 
+	it("returns a problem line for an invalid package.json instead of throwing", () => {
+		const fixture = makeFixture();
+		writeFileSync(join(fixture, "app", "package.json"), "{ invalid json\n");
+
+		const problems = checkSharedDeps(fixture);
+
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain("app: 无法读取或解析 package.json");
+	});
+
+	it("skips a listed workspace directory that is missing on disk", () => {
+		const fixture = makeFixture();
+		rmSync(join(fixture, "app"), { recursive: true, force: true });
+
+		expect(checkSharedDeps(fixture)).toEqual([]);
+	});
+
 	it("does not demand a bundle pair from a private workspace", () => {
 		// 私有包不发布、没有 tarball，bundleDependencies 对它没有意义；规范只约束公开包。
 		const fixture = makeFixture({

@@ -17,9 +17,10 @@
  * 缺 `bundleDependencies` 只有装出来的 tarball 才会暴露；而 `dependencies` 的违规在
  * 私有→公开边界上也可能先被 pnpm 静默接受（例如消费方同样是私有包时）。
  */
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { collectSourceFiles, extractModuleSpecifiers } from "./source-scan.mjs";
 import { readWorkspaceDirs } from "./workspaces.mjs";
 
 /** 私有共享包的包名（目录 `pi-shared`）。 */
@@ -28,43 +29,12 @@ export const SHARED_PACKAGE = "@yandy0725/pi-shared";
 /** 共享包在消费方 `devDependencies` 里的唯一合法范围。 */
 const SHARED_DEV_RANGE = "workspace:*";
 
-const SOURCE_EXTENSIONS = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-
-/** 与 `scripts/check-host-deps.mjs` 相同的三类引用写法（静态、动态 import、require）。 */
-const IMPORT_PATTERNS = [
-	/\bfrom\s*["']([^"']+)["']/g,
-	/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-	/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
-];
-
-/** 收集 workspace 中参与构建/运行的源码文件（`index.ts` + `src/` 递归）。 */
-function collectSourceFiles(workspaceDir) {
-	const files = [];
-	const indexPath = join(workspaceDir, "index.ts");
-	if (existsSync(indexPath)) files.push(indexPath);
-	const srcDir = join(workspaceDir, "src");
-	if (!existsSync(srcDir)) return files;
-	const walk = (dir) => {
-		for (const entry of readdirSync(dir, { withFileTypes: true })) {
-			if (entry.name === "node_modules") continue;
-			const full = join(dir, entry.name);
-			if (entry.isDirectory()) walk(full);
-			else if (SOURCE_EXTENSIONS.test(entry.name)) files.push(full);
-		}
-	};
-	walk(srcDir);
-	return files;
-}
-
 /** 源码中是否引用了共享包（包根或任意子路径）。`import type` 也算：它同样要能解析到打包副本。 */
 function importsSharedPackage(files) {
 	for (const file of files) {
-		const source = readFileSync(file, "utf8");
-		for (const pattern of IMPORT_PATTERNS) {
-			for (const match of source.matchAll(pattern)) {
-				const specifier = match[1];
-				if (specifier === SHARED_PACKAGE || specifier.startsWith(`${SHARED_PACKAGE}/`)) return true;
-			}
+		const specifiers = extractModuleSpecifiers(readFileSync(file, "utf8"));
+		if (specifiers.some((specifier) => specifier === SHARED_PACKAGE || specifier.startsWith(`${SHARED_PACKAGE}/`))) {
+			return true;
 		}
 	}
 	return false;
@@ -85,7 +55,7 @@ function readBundleList(pkg) {
 export function checkSharedDeps(repoRoot) {
 	const problems = [];
 
-	for (const workspace of readWorkspaceDirs(repoRoot)) {
+	for (const workspace of readWorkspaceDirs(repoRoot, { allowMissingWorkspaces: true })) {
 		const workspaceDir = join(repoRoot, workspace);
 		if (!existsSync(workspaceDir)) continue;
 		let pkg;

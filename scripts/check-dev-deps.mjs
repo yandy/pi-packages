@@ -6,7 +6,8 @@
  * - 任何在 `pnpm-workspace.yaml` 的 `catalog` 里出现的依赖，包内都必须写 `"catalog:"`
  *   （写死字面版本会绕开「版本唯一来源」，pnpm 照常安装、不会有任何提示）；
  * - Pure Skills 包（`pi.skills` 非空且无 `pi.extensions`）不得声明这四个共享 devDependencies；
- * - Internal Library 包（`private: true` 且无 `pi` 字段，见 pi-shared）与 Extension 同样声明这四个；
+ * - Internal Library 包（`private: true` 且无 `pi` 字段，见 pi-shared）与 Extension 同样声明这四个，
+ *   且不得声明 `publishConfig`；
  * - 其它 workspace 跳过（只提示，不算失败）。
  *
  * 为什么 isolated 布局替代不了这个脚本：pnpm 会把**仓库根**的 `node_modules/.bin` 也放进
@@ -103,6 +104,9 @@ for (const workspace of readWorkspaceDirs(repoRoot)) {
 	if (isInternalLibrary) {
 		internalLibraryCount++;
 		requireSharedDevDeps(label, pkg);
+		if (pkg.publishConfig !== undefined) {
+			problems.push(`${label}: Internal Library 不得声明 publishConfig（该字段只用于发布，而 Internal Library 不发布）`);
+		}
 		continue;
 	}
 

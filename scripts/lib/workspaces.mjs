@@ -42,9 +42,10 @@ function unquote(raw) {
 /**
  * 解析出 `packages`（目录名或包名列表）与 `catalog`（依赖名 → 版本范围）。
  * @param {string} repoRoot 仓库根目录（绝对路径）
+ * @param {{ allowMissingWorkspaces?: boolean }} [options] Whether listed workspace directories may be absent.
  * @returns {{ packages: string[], catalog: Record<string, string> }}
  */
-export function readWorkspaceManifest(repoRoot) {
+export function readWorkspaceManifest(repoRoot, options = {}) {
 	const manifestPath = join(repoRoot, "pnpm-workspace.yaml");
 	if (!existsSync(manifestPath)) {
 		console.error(`找不到 ${manifestPath}（workspace 清单的唯一来源）`);
@@ -102,7 +103,7 @@ export function readWorkspaceManifest(repoRoot) {
 		process.exit(1);
 	}
 	for (const dir of packages) {
-		if (!existsSync(join(repoRoot, dir, "package.json"))) {
+		if (!options.allowMissingWorkspaces && !existsSync(join(repoRoot, dir, "package.json"))) {
 			console.error(`${dir}: pnpm-workspace.yaml 里列了它，但缺少 package.json`);
 			process.exit(1);
 		}
@@ -113,10 +114,11 @@ export function readWorkspaceManifest(repoRoot) {
 
 /**
  * @param {string} repoRoot 仓库根目录（绝对路径）
+ * @param {{ allowMissingWorkspaces?: boolean }} [options] Whether listed workspace directories may be absent.
  * @returns {string[]} workspace 目录名列表（保持文件里的顺序）
  */
-export function readWorkspaceDirs(repoRoot) {
-	return readWorkspaceManifest(repoRoot).packages;
+export function readWorkspaceDirs(repoRoot, options = {}) {
+	return readWorkspaceManifest(repoRoot, options).packages;
 }
 
 /**

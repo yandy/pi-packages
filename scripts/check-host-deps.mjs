@@ -18,10 +18,11 @@
  *
  * 用法：pnpm run check:host-deps
  */
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { collectSourceFiles, extractModuleSpecifiers } from "./lib/source-scan.mjs";
 import { readWorkspaceDirs } from "./lib/workspaces.mjs";
 
 /** 宿主在运行时提供的包（对齐 pi-coding-agent 的 HOST_PROVIDED_EXTENSION_PACKAGES）。 */
@@ -73,32 +74,21 @@ function describeAllowedSubpaths(packageName) {
 function collectHostSubpathImports(files) {
 	const found = [];
 	for (const file of files) {
-		const source = readFileSync(file, "utf8");
-		for (const pattern of IMPORT_PATTERNS) {
-			for (const match of source.matchAll(pattern)) {
-				const specifier = match[1];
-				const slash = specifier.indexOf("/");
-				if (slash === -1) continue;
-				// scoped 包名含两个 `/`，切分时保留 `@scope/name`。
-				const splitAt = specifier.startsWith("@") ? specifier.indexOf("/", slash + 1) : slash;
-				if (splitAt === -1) continue;
-				const packageName = specifier.slice(0, splitAt);
-				if (!HOST_PROVIDED_PACKAGES.has(packageName)) continue;
-				const subpath = specifier.slice(splitAt + 1);
-				if (ALLOWED_HOST_SUBPATHS.get(packageName)?.has(subpath)) continue;
-				found.push({ file, specifier, packageName });
-			}
+		for (const specifier of extractModuleSpecifiers(readFileSync(file, "utf8"))) {
+			const slash = specifier.indexOf("/");
+			if (slash === -1) continue;
+			// scoped 包名含两个 `/`，切分时保留 `@scope/name`。
+			const splitAt = specifier.startsWith("@") ? specifier.indexOf("/", slash + 1) : slash;
+			if (splitAt === -1) continue;
+			const packageName = specifier.slice(0, splitAt);
+			if (!HOST_PROVIDED_PACKAGES.has(packageName)) continue;
+			const subpath = specifier.slice(splitAt + 1);
+			if (ALLOWED_HOST_SUBPATHS.get(packageName)?.has(subpath)) continue;
+			found.push({ file, specifier, packageName });
 		}
 	}
 	return found;
 }
-
-const SOURCE_EXTENSIONS = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-const IMPORT_PATTERNS = [
-	/\bfrom\s*["']([^"']+)["']/g,
-	/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-	/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
-];
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const readJson = (path) => {
@@ -110,35 +100,13 @@ const readJson = (path) => {
 	}
 };
 
-/** 收集 workspace 中参与构建/运行的源码文件（index.ts + src/ 递归）。 */
-function collectSourceFiles(workspaceDir) {
-	const files = [];
-	const indexPath = join(workspaceDir, "index.ts");
-	if (existsSync(indexPath)) files.push(indexPath);
-	const srcDir = join(workspaceDir, "src");
-	if (!existsSync(srcDir)) return files;
-	const walk = (dir) => {
-		for (const entry of readdirSync(dir, { withFileTypes: true })) {
-			if (entry.name === "node_modules") continue;
-			const full = join(dir, entry.name);
-			if (entry.isDirectory()) walk(full);
-			else if (SOURCE_EXTENSIONS.test(entry.name)) files.push(full);
-		}
-	};
-	walk(srcDir);
-	return files;
-}
-
 /** 源码中出现的宿主提供包（去重、排序）。 */
 function collectHostImports(files) {
 	const imported = new Set();
 	for (const file of files) {
-		const source = readFileSync(file, "utf8");
-		for (const pattern of IMPORT_PATTERNS) {
-			for (const match of source.matchAll(pattern)) {
-				const specifier = SUBPATH_TO_PACKAGE.get(match[1]) ?? match[1];
-				if (HOST_PROVIDED_PACKAGES.has(specifier)) imported.add(specifier);
-			}
+		for (const specifier of extractModuleSpecifiers(readFileSync(file, "utf8"))) {
+			const packageName = SUBPATH_TO_PACKAGE.get(specifier) ?? specifier;
+			if (HOST_PROVIDED_PACKAGES.has(packageName)) imported.add(packageName);
 		}
 	}
 	return [...imported].sort();
