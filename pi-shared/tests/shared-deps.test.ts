@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { checkSharedDeps } from "../../scripts/lib/shared-deps.mjs";
+import { checkSharedDeps } from "../../scripts/lib/shared-deps.ts";
 
 const SHARED_PACKAGE = "@yandy0725/pi-shared";
 const SHARED_MODEL_SPECIFIER = `${SHARED_PACKAGE}/model`;

@@ -5,14 +5,14 @@ import { join } from "node:path";
 export const SOURCE_EXTENSIONS = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 
 /** Collect `index.ts` plus supported source files under `src/`, recursively. */
-export function collectSourceFiles(workspaceDir) {
-	const files = [];
+export function collectSourceFiles(workspaceDir: string): string[] {
+	const files: string[] = [];
 	const indexPath = join(workspaceDir, "index.ts");
 	if (existsSync(indexPath)) files.push(indexPath);
 	const srcDir = join(workspaceDir, "src");
 	if (!existsSync(srcDir)) return files;
 
-	const walk = (dir) => {
+	const walk = (dir: string): void => {
 		for (const entry of readdirSync(dir, { withFileTypes: true })) {
 			if (entry.name === "node_modules") continue;
 			const full = join(dir, entry.name);
@@ -24,7 +24,7 @@ export function collectSourceFiles(workspaceDir) {
 	return files;
 }
 
-const MODULE_PATTERNS = [
+const MODULE_PATTERNS: Array<{ pattern: RegExp; specifierIndex: number }> = [
 	{ pattern: /\bfrom\s*(["'])([^"']+)\1/g, specifierIndex: 2 },
 	{ pattern: /(?<![\w$.])import\s*\(\s*(["'])([^"']+)\1\s*(?=[),])/g, specifierIndex: 2 },
 	{ pattern: /(?<![\w$.])import\s*\(\s*`([^`]*)`\s*(?=[),])/g, specifierIndex: 1 },
@@ -36,12 +36,12 @@ const MODULE_PATTERNS = [
  * Mark comments, quoted strings and template raw text as non-code. Code inside
  * template interpolations remains visible so real nested imports are still found.
  */
-function createCodeMask(source) {
+function createCodeMask(source: string): Uint8Array {
 	const mask = new Uint8Array(source.length);
 	mask.fill(1);
-	const blank = (start, end) => mask.fill(0, start, end);
+	const blank = (start: number, end: number): Uint8Array => mask.fill(0, start, end);
 
-	function scanQuoted(start, quote) {
+	function scanQuoted(start: number, quote: string): number {
 		let index = start + 1;
 		while (index < source.length) {
 			if (source[index] === "\\") index += 2;
@@ -54,7 +54,7 @@ function createCodeMask(source) {
 		return index;
 	}
 
-	function scanTemplate(start) {
+	function scanTemplate(start: number): number {
 		let rawStart = start;
 		let index = start + 1;
 		while (index < source.length) {
@@ -78,7 +78,7 @@ function createCodeMask(source) {
 		return source.length;
 	}
 
-	function scanCode(start, stopAtBrace) {
+	function scanCode(start: number, stopAtBrace: boolean): number {
 		let index = start;
 		let braceDepth = 0;
 		while (index < source.length) {
@@ -125,9 +125,9 @@ function createCodeMask(source) {
  * Comments and unrelated strings cannot produce phantom specifiers. A template
  * containing `${` is skipped because its value depends on runtime evaluation.
  */
-export function extractModuleSpecifiers(source) {
+export function extractModuleSpecifiers(source: string): string[] {
 	const codeMask = createCodeMask(source);
-	const found = [];
+	const found: Array<{ index: number; specifier: string }> = [];
 
 	for (const { pattern, specifierIndex } of MODULE_PATTERNS) {
 		for (const match of source.matchAll(pattern)) {

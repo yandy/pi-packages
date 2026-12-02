@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { collectSourceFiles, extractModuleSpecifiers, SOURCE_EXTENSIONS } from "../../scripts/lib/source-scan.mjs";
+import { collectSourceFiles, extractModuleSpecifiers, SOURCE_EXTENSIONS } from "../../scripts/lib/source-scan.ts";
 
 let workspaceDir: string;
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { validatePackedShared } from "../../scripts/lib/packed-shared.mjs";
+import { validatePackedShared } from "../../scripts/lib/packed-shared.ts";
 
 const SHARED_PACKAGE = "@yandy0725/pi-shared";
 const SHARED_MANIFEST_PATH = `node_modules/${SHARED_PACKAGE}/package.json`;

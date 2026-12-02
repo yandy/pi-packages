@@ -18,6 +18,8 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 
 /** Windows 上 `pnpm` 是 `.cmd`/`.exe` 包装，Node 20+ 不允许无 shell 直接 spawn `.cmd`。 */
 export const IS_WINDOWS = process.platform === "win32";
@@ -31,9 +33,25 @@ export const DEFAULT_KILL_GRACE_MS = 10_000;
 /** 轮询进程组存活状态的间隔。 */
 const GROUP_POLL_INTERVAL_MS = 25;
 
+export type TrackedChildProcess = ChildProcess & {
+	stdin: Writable;
+	stdout: Readable;
+	stderr: Readable;
+};
+
+export interface TrackedProcessErrorOptions {
+	stdout?: string;
+	stderr?: string;
+	timedOut?: boolean;
+}
+
 /** 被追踪命令自身失败（spawn 失败 / 超时）时抛出，消息里带完整命令与输出。 */
 export class TrackedProcessError extends Error {
-	constructor(message, { stdout = "", stderr = "", timedOut = false } = {}) {
+	stdout: string;
+	stderr: string;
+	timedOut: boolean;
+
+	constructor(message: string, { stdout = "", stderr = "", timedOut = false }: TrackedProcessErrorOptions = {}) {
 		super(message);
 		this.name = "TrackedProcessError";
 		this.stdout = stdout;
@@ -42,7 +60,23 @@ export class TrackedProcessError extends Error {
 	}
 }
 
-function delay(ms) {
+export interface ReapTreeOptions {
+	exitGraceMs?: number;
+	killGraceMs?: number;
+}
+
+export interface RunTrackedOptions extends SpawnOptions, ReapTreeOptions {
+	timeoutMs?: number;
+}
+
+export interface TrackedResult {
+	status: number | null;
+	signal: NodeJS.Signals | null;
+	stdout: string;
+	stderr: string;
+}
+
+function delay(ms: number): Promise<void> {
 	return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 }
 
@@ -52,7 +86,7 @@ function delay(ms) {
  * 内部引号翻倍，保证 cmd.exe 的引号状态保持配对；引号前与末尾的反斜杠也翻倍，
  * 避免子进程按 Windows CRT 规则把定界引号当成转义后的字面引号。
  */
-export function quoteWindowsShellArg(argument) {
+export function quoteWindowsShellArg(argument: unknown): string {
 	let quoted = '"';
 	let backslashes = 0;
 	for (const char of String(argument)) {
@@ -71,7 +105,7 @@ export function quoteWindowsShellArg(argument) {
 }
 
 /** 构造 Windows shell:true 所需的完整命令行；Node 不再自行拼接未转义的 args。 */
-export function buildWindowsCommandLine(command, args) {
+export function buildWindowsCommandLine(command: string, args: string[]): string {
 	return [command, ...args].map((argument) => quoteWindowsShellArg(argument)).join(" ");
 }
 
@@ -81,17 +115,22 @@ export function buildWindowsCommandLine(command, args) {
  * stdout/stderr 始终按字符串累积，调用方既可以用 `output()` 事后取全文，也可以自己再挂
  * `data` 监听做流式解析（RPC 步骤就是这样读 JSON 行的）。
  */
-export function spawnTracked(command, args, options = {}) {
-	const spawnOptions = {
+export function spawnTracked(
+	command: string,
+	args: string[],
+	options: SpawnOptions = {},
+): { child: TrackedChildProcess; output: () => { stdout: string; stderr: string } } {
+	const spawnOptions: SpawnOptions = {
 		stdio: ["pipe", "pipe", "pipe"],
 		detached: !IS_WINDOWS,
 		shell: IS_WINDOWS,
 		...options,
 	};
-	const child =
+	const child = (
 		IS_WINDOWS && spawnOptions.shell
 			? spawn(buildWindowsCommandLine(command, args), spawnOptions)
-			: spawn(command, args, spawnOptions);
+			: spawn(command, args, spawnOptions)
+	) as TrackedChildProcess;
 	let stdout = "";
 	let stderr = "";
 	child.stdout?.setEncoding("utf8");
@@ -111,16 +150,16 @@ export function spawnTracked(command, args, options = {}) {
  * spawn 失败（如 ENOENT）只会触发 `error` 而没有 `exit`，同样按「已结束」返回，避免调用方
  * 一直等到超时。
  */
-export function waitForExit(child, timeoutMs = null) {
+export function waitForExit(child: ChildProcess, timeoutMs: number | null = null): Promise<boolean> {
 	if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
 	return new Promise((resolveExit) => {
-		let timer;
-		const cleanup = () => {
+		let timer: NodeJS.Timeout | undefined;
+		const cleanup = (): void => {
 			if (timer !== undefined) clearTimeout(timer);
 			child.off("exit", onDone);
 			child.off("error", onDone);
 		};
-		const onDone = () => {
+		const onDone = (): void => {
 			cleanup();
 			resolveExit(true);
 		};
@@ -140,12 +179,12 @@ export function waitForExit(child, timeoutMs = null) {
  * 进程组是否还有成员（POSIX）。僵尸进程在被回收前仍然算存活，这正是删除临时目录前必须
  * 确认的条件；`EPERM` 说明组存在但无权限，保守当作存活。
  */
-export function processGroupAlive(groupId) {
+export function processGroupAlive(groupId: number): boolean {
 	try {
 		process.kill(-groupId, 0);
 		return true;
 	} catch (error) {
-		return error.code === "EPERM";
+		return (error as NodeJS.ErrnoException).code === "EPERM";
 	}
 }
 
@@ -154,7 +193,7 @@ export function processGroupAlive(groupId) {
  *
  * 返回强杀命令是否成功；这不代替后续的直接子进程 / 进程组退出确认。
  */
-export function killTree(child) {
+export function killTree(child: ChildProcess | null | undefined): boolean {
 	if (child?.pid === undefined) return false;
 	if (IS_WINDOWS) {
 		const result = spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
@@ -168,7 +207,7 @@ export function killTree(child) {
 	}
 }
 
-async function waitForGroupGone(groupId, timeoutMs) {
+async function waitForGroupGone(groupId: number, timeoutMs: number): Promise<boolean> {
 	const deadline = Date.now() + timeoutMs;
 	for (;;) {
 		if (!processGroupAlive(groupId)) return true;
@@ -183,9 +222,13 @@ async function waitForGroupGone(groupId, timeoutMs) {
  * 与简单 `child.kill()` 的区别：直接子进程退出不代表组空了（`pnpm` 退出后 `pi` 可能还在跑），
  * 所以先看组是否存活，必要时整组强杀；强杀后还要等到组消失才返回。
  */
-export async function reapTree(child, options = {}) {
+export async function reapTree(
+	child: ChildProcess | null | undefined,
+	options: ReapTreeOptions = {},
+): Promise<boolean> {
 	const { exitGraceMs = DEFAULT_EXIT_GRACE_MS, killGraceMs = DEFAULT_KILL_GRACE_MS } = options;
-	const pid = child?.pid;
+	if (child === null || child === undefined) return true;
+	const pid = child.pid;
 	if (pid === undefined) return true;
 
 	const exited = await waitForExit(child, exitGraceMs);
@@ -212,7 +255,7 @@ export async function reapTree(child, options = {}) {
  * 子进程提前退出时 write/end 可能产生 EPIPE；监听保留到流销毁，错误统一交给调用方的失败路径，
  * 不会成为绕过清理逻辑的未处理 stream error。
  */
-export function writeTrackedStdin(child, data, onError) {
+export function writeTrackedStdin(child: { stdin: Writable }, data: string, onError: (error: Error) => void): void {
 	child.stdin.on("error", onError);
 	child.stdin.write(data);
 }
@@ -223,10 +266,14 @@ export function writeTrackedStdin(child, data, onError) {
  * 超时时**先回收整棵树再抛错**，这样调用方 catch 之后立刻删临时目录是安全的。
  * 返回值 `{ status, signal, stdout, stderr }` 与 `spawnSync` 的形状一致，便于替换。
  */
-export async function runTracked(command, args, options = {}) {
+export async function runTracked(
+	command: string,
+	args: string[],
+	options: RunTrackedOptions = {},
+): Promise<TrackedResult> {
 	const { timeoutMs = 0, exitGraceMs = 0, killGraceMs = DEFAULT_KILL_GRACE_MS, ...spawnOptions } = options;
 	const { child, output } = spawnTracked(command, args, spawnOptions);
-	let spawnError;
+	let spawnError: Error | undefined;
 	child.on("error", (error) => {
 		spawnError = error;
 	});

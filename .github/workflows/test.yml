@@ -115,4 +115,4 @@ jobs:
       - run: pnpm --filter "${{ matrix.package }}" run test
         if: runner.os == 'Windows'
       # 非消费方的目录会打印 skip 并成功；消费方必须真实打包、安装并加载到目标命令。
-      - run: node scripts/check-packed-shared.mjs "${{ matrix.package }}"
+      - run: node scripts/check.ts packed-shared "${{ matrix.package }}"

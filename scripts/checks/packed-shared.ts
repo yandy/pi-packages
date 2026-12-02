@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * 发布物验收：把消费方的真实 tarball 装进隔离的 agent 目录，再用真实 `pi` 进程确认扩展命令
  * 确实被加载。检查项与理由见 docs/guides/pi-package-spec.md 的「Internal Library」与
@@ -9,8 +8,8 @@
  * 暴露；而 `pnpm pack` 成功本身也不证明扩展能加载——所以最后一步必须让 pi 自己报告命令。
  *
  * 用法：
- *   node scripts/check-packed-shared.mjs               # 依次检查全部消费方
- *   node scripts/check-packed-shared.mjs pi-subagents  # 只检查一个目录，非消费方 no-op
+ *   node scripts/check.ts packed-shared               # 依次检查全部消费方
+ *   node scripts/check.ts packed-shared pi-subagents  # 只检查一个目录，非消费方 no-op
  *
  * 全程不写包目录、不碰真实 agent 配置：tarball 与 `PI_CODING_AGENT_DIR` 都在 mkdtemp 目录里，
  * 结束（含失败）后删除；不调用模型，也从不读取凭据或会话文件。
@@ -20,7 +19,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildPackedInstallSpec, validatePackedShared } from "./lib/packed-shared.mjs";
+import { buildPackedInstallSpec, validatePackedShared } from "../lib/packed-shared.ts";
+import type { PackResult } from "../lib/packed-shared.ts";
 import {
 	DEFAULT_KILL_GRACE_MS,
 	reapTree,
@@ -28,11 +28,18 @@ import {
 	spawnTracked,
 	TrackedProcessError,
 	writeTrackedStdin,
-} from "./lib/process-tree.mjs";
-import { SHARED_PACKAGE } from "./lib/shared-deps.mjs";
-import { readWorkspaceDirs } from "./lib/workspaces.mjs";
+} from "../lib/process-tree.ts";
+import type { RunTrackedOptions, TrackedResult } from "../lib/process-tree.ts";
+import { SHARED_PACKAGE } from "../lib/shared-deps.ts";
+import { readWorkspaceDirs } from "../lib/workspaces.ts";
+import type { PackageManifest } from "../lib/workspaces.ts";
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+interface Consumer {
+	dir: string;
+	command: string;
+}
 
 /**
  * 消费方目录 → 该扩展注册的命令名。
@@ -40,7 +47,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * 命令必须由扩展自己 `pi.registerCommand()` 注册：只有它出现在 `get_commands` 里，才能证明
  * tarball 里的入口被 jiti 真正执行过（模块解析失败时进程不会注册任何命令）。
  */
-const CONSUMERS = [
+const CONSUMERS: Consumer[] = [
 	{ dir: "pi-subagents", command: "subagents:settings" },
 	{ dir: "pi-vision-tools", command: "vision" },
 ];
@@ -57,8 +64,8 @@ class StepError extends Error {}
 /**
  * 跑一条会失败的 pnpm 命令；超时（已回收整棵树）、spawn 失败、非零退出都转成 StepError。
  */
-async function runPnpm(args, options) {
-	let result;
+async function runPnpm(args: string[], options: RunTrackedOptions): Promise<TrackedResult> {
+	let result: TrackedResult;
 	try {
 		result = await runTracked("pnpm", args, options);
 	} catch (error) {
@@ -73,12 +80,12 @@ async function runPnpm(args, options) {
 }
 
 /** 消费方 `index.ts` 与 `src/` 下所有文件（tarball 内用正斜杠路径）。 */
-function collectConsumerFiles(packageDir) {
-	const files = [];
+function collectConsumerFiles(packageDir: string): string[] {
+	const files: string[] = [];
 	if (existsSync(join(packageDir, "index.ts"))) files.push("index.ts");
 	const srcDir = join(packageDir, "src");
 	if (!existsSync(srcDir)) return files;
-	const walk = (dir) => {
+	const walk = (dir: string): void => {
 		for (const entry of readdirSync(dir, { withFileTypes: true })) {
 			if (entry.name === "node_modules") continue;
 			const full = join(dir, entry.name);
@@ -90,17 +97,19 @@ function collectConsumerFiles(packageDir) {
 	return files;
 }
 
-function readJson(path) {
-	return JSON.parse(readFileSync(path, "utf8"));
+function readJson(path: string): PackageManifest {
+	return JSON.parse(readFileSync(path, "utf8")) as PackageManifest;
 }
 
 /** pack JSON 里 tarball 的路径（`pnpm pack --json` 给绝对路径）。 */
-function packFiles(packResult) {
-	return (packResult.files ?? []).flatMap((entry) => (typeof entry?.path === "string" ? [entry.path] : []));
+function packFiles(packResult: PackResult): string[] {
+	return ((packResult.files ?? []) as Array<{ path?: unknown } | null | undefined>).flatMap((entry) =>
+		typeof entry?.path === "string" ? [entry.path] : [],
+	);
 }
 
 /** Windows 大小写不敏感，且 `..` 前缀比较要避开 `root2` 命中 `root` 的情况。 */
-function isInside(parent, child) {
+function isInside(parent: string, child: string): boolean {
 	const normalizedParent = resolve(parent);
 	const normalizedChild = resolve(child);
 	if (normalizedChild === normalizedParent) return true;
@@ -111,8 +120,22 @@ function isInside(parent, child) {
 }
 
 /** 启动 `pnpm --filter <dir> exec pi …`：与安装步骤同一套解析，避免直接拼平台相关的 bin shim。 */
-function spawnPi(packageDir, extraArgs, env) {
+function spawnPi(packageDir: string, extraArgs: string[], env: NodeJS.ProcessEnv): ReturnType<typeof spawnTracked> {
 	return spawnTracked("pnpm", ["--filter", packageDir, "exec", "pi", ...extraArgs], { cwd: repoRoot, env });
+}
+
+interface AssertExtensionLoadedOptions {
+	filterDir: string;
+	packageName: string;
+	agentDir: string;
+	command: string;
+	log: (message: string) => void;
+}
+
+interface RpcResponse {
+	success?: unknown;
+	data?: unknown;
+	[key: string]: unknown;
 }
 
 /**
@@ -121,30 +144,36 @@ function spawnPi(packageDir, extraArgs, env) {
  * 成功判据是正向的：`success === true`、命令存在、`source === "extension"`、`sourceInfo.path`
  * 落在隔离 agent 的安装目录内。任何一项缺失都算失败——「进程没报错」不能证明扩展加载了。
  */
-async function assertExtensionLoaded({ filterDir, packageName, agentDir, command, log }) {
+async function assertExtensionLoaded({
+	filterDir,
+	packageName,
+	agentDir,
+	command,
+	log,
+}: AssertExtensionLoadedOptions): Promise<void> {
 	const env = { ...process.env, PI_CODING_AGENT_DIR: agentDir };
 	const { child, output } = spawnPi(filterDir, ["--mode", "rpc", "--no-session"], env);
 	const requestId = "packed-shared-get-commands";
 
 	try {
-		const response = await new Promise((resolveResponse, rejectResponse) => {
+		const response = await new Promise<RpcResponse>((resolveResponse, rejectResponse) => {
 			let buffered = "";
-			const cleanup = () => {
+			const cleanup = (): void => {
 				clearTimeout(deadline);
 				child.off("error", onError);
 				child.off("close", onClose);
 			};
-			const fail = (error) => {
+			const fail = (error: Error): void => {
 				cleanup();
 				rejectResponse(error);
 			};
 			/** 处理一行 stdout；命中目标响应时解析并返回 true。 */
-			const consumeLine = (raw) => {
+			const consumeLine = (raw: string): boolean => {
 				const line = raw.trim();
 				if (line === "") return false;
-				let message;
+				let message: RpcResponse;
 				try {
-					message = JSON.parse(line);
+					message = JSON.parse(line) as RpcResponse;
 				} catch {
 					// npm / pnpm 的前置输出会混进 stdout，忽略即可，但不算拿到响应。
 					return false;
@@ -154,8 +183,8 @@ async function assertExtensionLoaded({ filterDir, packageName, agentDir, command
 				resolveResponse(message);
 				return true;
 			};
-			const onError = (error) => fail(new StepError(`pi RPC 进程启动失败：${error.message}`));
-			const onClose = (code) => {
+			const onError = (error: Error): void => fail(new StepError(`pi RPC 进程启动失败：${error.message}`));
+			const onClose = (code: number | null): void => {
 				// 最后一行可能没有换行符，先冲刷再判定"没等到响应就退出"。
 				if (buffered !== "" && consumeLine(buffered)) return;
 				fail(
@@ -191,26 +220,28 @@ async function assertExtensionLoaded({ filterDir, packageName, agentDir, command
 		if (response.success !== true) {
 			throw new StepError(`get_commands 返回 success !== true：${JSON.stringify(response)}`);
 		}
-		const commands = response.data?.commands;
+		const commands = (response.data as { commands?: unknown } | null | undefined)?.commands;
 		if (!Array.isArray(commands)) {
 			throw new StepError(`get_commands 响应缺少 data.commands：${JSON.stringify(response.data)}`);
 		}
-		const found = commands.find((entry) => entry?.name === command);
+		const commandEntries: unknown[] = commands;
+		const found = commandEntries.find((entry) => (entry as { name?: unknown } | null | undefined)?.name === command);
 		if (found === undefined) {
-			const names = commands
-				.map((entry) => entry?.name)
+			const names = commandEntries
+				.map((entry) => (entry as { name?: unknown } | null | undefined)?.name)
 				.filter(Boolean)
 				.join(", ");
 			throw new StepError(
 				`安装后的 ${packageName} 没有注册命令 "${command}"：tarball 里的扩展没有被加载` + `（当前命令：${names || "无"}）`,
 			);
 		}
-		if (found.source !== "extension") {
-			throw new StepError(`命令 "${command}" 的 source 是 "${found.source}"，应为 "extension"`);
+		const foundCommand = found as { source?: unknown; sourceInfo?: unknown };
+		if (foundCommand.source !== "extension") {
+			throw new StepError(`命令 "${command}" 的 source 是 "${foundCommand.source}"，应为 "extension"`);
 		}
-		const sourcePath = found.sourceInfo?.path;
+		const sourcePath = (foundCommand.sourceInfo as { path?: unknown } | null | undefined)?.path;
 		if (typeof sourcePath !== "string") {
-			throw new StepError(`命令 "${command}" 缺少 sourceInfo.path：${JSON.stringify(found.sourceInfo)}`);
+			throw new StepError(`命令 "${command}" 缺少 sourceInfo.path：${JSON.stringify(foundCommand.sourceInfo)}`);
 		}
 		const installRoot = join(agentDir, "npm");
 		if (!isInside(installRoot, sourcePath)) {
@@ -228,14 +259,14 @@ async function assertExtensionLoaded({ filterDir, packageName, agentDir, command
 }
 
 /** 单个消费方的完整验收；返回问题列表（空数组表示通过）。 */
-async function checkConsumer({ dir, command }, log) {
+async function checkConsumer({ dir, command }: Consumer, log: (message: string) => void): Promise<string[]> {
 	const packageDir = join(repoRoot, dir);
-	const problems = [];
-	let sourceManifest;
+	const problems: string[] = [];
+	let sourceManifest: PackageManifest;
 	try {
 		sourceManifest = readJson(join(packageDir, "package.json"));
 	} catch (error) {
-		return [`${dir}: 无法读取或解析源 package.json：${error.message}`];
+		return [`${dir}: 无法读取或解析源 package.json：${(error as Error).message}`];
 	}
 	const packageName = sourceManifest.name;
 	if (typeof packageName !== "string" || packageName === "") {
@@ -250,11 +281,11 @@ async function checkConsumer({ dir, command }, log) {
 			cwd: repoRoot,
 			timeoutMs: PACK_TIMEOUT_MS,
 		});
-		let packResult;
+		let packResult: PackResult;
 		try {
-			packResult = JSON.parse(pack.stdout.trim());
+			packResult = JSON.parse(pack.stdout.trim()) as PackResult;
 		} catch (error) {
-			throw new StepError(`pnpm pack --json 输出无法解析：${error.message}\n${pack.stdout.trim()}`);
+			throw new StepError(`pnpm pack --json 输出无法解析：${(error as Error).message}\n${pack.stdout.trim()}`);
 		}
 		const packedTarballPath = packResult.filename;
 		if (typeof packedTarballPath !== "string" || !existsSync(packedTarballPath)) {
@@ -302,13 +333,13 @@ async function checkConsumer({ dir, command }, log) {
 }
 
 /** 声明了 bundled 共享包却不在 `CONSUMERS` 里，等于没人验收它的发布物。 */
-function unregisteredConsumers() {
-	const problems = [];
+function unregisteredConsumers(): string[] {
+	const problems: string[] = [];
 	for (const dir of readWorkspaceDirs(repoRoot)) {
 		if (CONSUMERS.some((consumer) => consumer.dir === dir)) continue;
 		const manifestPath = join(repoRoot, dir, "package.json");
 		if (!existsSync(manifestPath)) continue;
-		let manifest;
+		let manifest: PackageManifest;
 		try {
 			manifest = readJson(manifestPath);
 		} catch {
@@ -327,7 +358,7 @@ function unregisteredConsumers() {
 }
 
 /** 命令行参数只接受一个消费方目录；非消费方打印 skip 并成功。 */
-function selectConsumers(argv) {
+function selectConsumers(argv: string[]): Consumer[] {
 	if (argv.length === 0) return CONSUMERS;
 	const target = resolve(repoRoot, argv[0]);
 	const consumer = CONSUMERS.find((entry) => resolve(repoRoot, entry.dir) === target);
@@ -338,10 +369,10 @@ function selectConsumers(argv) {
 	return [];
 }
 
-async function main() {
+export async function runPackedShared(args: string[]): Promise<number> {
 	const problems = unregisteredConsumers();
-	const consumers = selectConsumers(process.argv.slice(2));
-	const log = (message) => console.log(message);
+	const consumers = selectConsumers(args);
+	const log = (message: string): void => console.log(message);
 
 	for (const consumer of consumers) {
 		problems.push(...(await checkConsumer(consumer, log)));
@@ -350,8 +381,7 @@ async function main() {
 	if (problems.length > 0) {
 		console.error("打包发布物检查失败（规范：docs/guides/pi-package-spec.md 的「Internal Library」）：");
 		for (const problem of problems) console.error(`  - ${problem}`);
-		process.exitCode = 1;
-		return;
+		return 1;
 	}
 	if (consumers.length > 0) {
 		console.log(
@@ -359,6 +389,5 @@ async function main() {
 				"的 tarball 都带上了共享包，并由真实 pi 进程从安装目录加载到目标命令。",
 		);
 	}
+	return 0;
 }
-
-await main();

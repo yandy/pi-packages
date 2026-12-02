@@ -14,7 +14,7 @@ import {
 	runTracked,
 	TrackedProcessError,
 	writeTrackedStdin,
-} from "../../scripts/lib/process-tree.mjs";
+} from "../../scripts/lib/process-tree.ts";
 
 /** 临时目录，测试结束后删除。 */
 const tempRoots: string[] = [];

@@ -11,7 +11,14 @@
  * 或宿主 `peerDependencies`，而单测跑在 workspace 里，看不到发布 manifest 的变化。
  */
 
-import { SHARED_PACKAGE } from "./shared-deps.mjs";
+import { SHARED_PACKAGE } from "./shared-deps.ts";
+
+export interface PackResult {
+	filename?: unknown;
+	files?: unknown;
+	manifest?: unknown;
+	[key: string]: unknown;
+}
 
 /** 共享包随 tarball 必须带上的两个文件：可解析的 manifest 与 `./model` 导出的实现。 */
 const REQUIRED_SHARED_FILES = [
@@ -33,7 +40,7 @@ const RUNTIME_DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies", "peer
  * 使用原生绝对路径而非 file URL：路径中的 `~`、空格与非 ASCII 字符都原样交给 npm，避免 URL
  * percent-encoding 被 npm 当成文件名字面量。反斜杠与盘符也不改写，由 Windows 原生解析。
  */
-export function buildPackedInstallSpec(packageName, tarballPath) {
+export function buildPackedInstallSpec(packageName: string, tarballPath: string): string {
 	return `npm:${packageName}@file:${tarballPath}`;
 }
 
@@ -53,7 +60,7 @@ const HOST_PACKAGE_DIRS = ["@earendil-works/", "@mariozechner/", "@sinclair/type
  * `node_modules/some-dep/node_modules/@earendil-works/pi-ai/package.json` 这类嵌套副本，
  * 而嵌套副本同样是重复模块实例（pnpm 的 `.pnpm/…/node_modules/…` 布局也落在这条规则里）。
  */
-function hostPackageCopy(path) {
+function hostPackageCopy(path: string): string | undefined {
 	const segments = path.split("/");
 	for (let index = 0; index < segments.length; index += 1) {
 		if (segments[index] !== "node_modules") continue;
@@ -65,45 +72,40 @@ function hostPackageCopy(path) {
 }
 
 /** pack JSON 的 `files` 只取路径字符串（npm 可能给出带 size 的对象）。 */
-function packedFilePaths(packResult) {
-	const files = packResult?.files;
+function packedFilePaths(packResult: unknown): string[] {
+	const files = (packResult as PackResult | null | undefined)?.files;
 	if (!Array.isArray(files)) return [];
-	return files.flatMap((entry) => {
-		const path = typeof entry === "string" ? entry : entry?.path;
+	return files.flatMap((entry: unknown) => {
+		const path = typeof entry === "string" ? entry : (entry as { path?: unknown } | null | undefined)?.path;
 		return typeof path === "string" ? [path] : [];
 	});
 }
 
 /** 读取一个依赖字段，缺省与非对象一律当成空表。 */
-function dependencyMap(manifest, field) {
-	const value = manifest?.[field];
+function dependencyMap(manifest: unknown, field: string): Record<string, unknown> {
+	const value = (manifest as Record<string, unknown> | null | undefined)?.[field];
 	if (value === undefined || value === null || typeof value !== "object" || Array.isArray(value)) return {};
-	return value;
+	return value as Record<string, unknown>;
 }
 
 /** `bundleDependencies`（npm 也接受 `bundledDependencies` 别名）当前的条目列表。 */
-function bundleList(manifest) {
-	const list = manifest?.bundleDependencies ?? manifest?.bundledDependencies;
+function bundleList(manifest: unknown): unknown[] {
+	const value = manifest as Record<string, unknown> | null | undefined;
+	const list = value?.bundleDependencies ?? value?.bundledDependencies;
 	return Array.isArray(list) ? list : [];
 }
 
 /** 稳定的依赖表文本，便于把差异写进一行错误信息。 */
-function formatDependencies(map) {
+function formatDependencies(map: Record<string, unknown>): string {
 	const entries = Object.entries(map).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 	if (entries.length === 0) return "{}";
 	return `{ ${entries.map(([name, range]) => `"${name}":"${range}"`).join(", ")} }`;
 }
 
-/**
- * 返回 pack 结果的全部问题（空数组表示合规）。保持只读：不打印、不退出，便于测试与 CI 复用。
- *
- * @param {unknown} packResult `pnpm pack --json` 解析出的对象
- * @param {unknown} sourceManifest 消费方源 `package.json` 的对象
- * @returns {string[]} 每条问题一行
- */
-export function validatePackedShared(packResult, sourceManifest) {
-	const problems = [];
-	const manifest = packResult?.manifest ?? {};
+/** 返回 pack 结果的全部问题（空数组表示合规）。保持只读：不打印、不退出，便于测试与 CI 复用。 */
+export function validatePackedShared(packResult: unknown, sourceManifest: unknown): string[] {
+	const problems: string[] = [];
+	const manifest = (packResult as PackResult | null | undefined)?.manifest ?? {};
 	const files = packedFilePaths(packResult);
 
 	for (const required of REQUIRED_SHARED_FILES) {
@@ -114,7 +116,7 @@ export function validatePackedShared(packResult, sourceManifest) {
 
 	// 三个运行期依赖字段都只允许出现在 bundleDependencies 里。
 	// 共享包混进其中任一字段时，后面的源/发布对照跳过该字段（同一根因不重复报）。
-	const sharedInRuntimeField = new Set();
+	const sharedInRuntimeField = new Set<string>();
 	for (const field of RUNTIME_DEPENDENCY_FIELDS) {
 		const map = dependencyMap(manifest, field);
 		if (!Object.hasOwn(map, SHARED_PACKAGE)) continue;

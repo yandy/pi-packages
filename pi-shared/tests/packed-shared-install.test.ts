@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildPackedInstallSpec } from "../../scripts/lib/packed-shared.mjs";
+import { buildPackedInstallSpec } from "../../scripts/lib/packed-shared.ts";
 
 const PACKAGE_NAME = "@yandy0725/pi-subagents";
 

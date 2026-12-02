@@ -11,9 +11,37 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+export interface PackageManifest {
+	name?: string;
+	version?: string;
+	private?: boolean;
+	license?: unknown;
+	dependencies?: Record<string, string>;
+	devDependencies?: Record<string, string>;
+	optionalDependencies?: Record<string, string>;
+	peerDependencies?: Record<string, string>;
+	bundleDependencies?: unknown;
+	bundledDependencies?: unknown;
+	publishConfig?: unknown;
+	pi?: {
+		extensions?: unknown;
+		skills?: unknown;
+	};
+	[key: string]: unknown;
+}
+
+export interface WorkspaceManifest {
+	packages: string[];
+	catalog: Record<string, string>;
+}
+
+export interface ReadWorkspaceManifestOptions {
+	allowMissingWorkspaces?: boolean;
+}
+
 /** 剥掉行尾注释（引号内的 `#` 不算注释）。 */
-function stripComment(raw) {
-	let quote = null;
+function stripComment(raw: string): string {
+	let quote: string | null = null;
 	for (let index = 0; index < raw.length; index++) {
 		const char = raw[index];
 		if (quote !== null) {
@@ -30,7 +58,7 @@ function stripComment(raw) {
 }
 
 /** 去掉包裹的单双引号。 */
-function unquote(raw) {
+function unquote(raw: string): string {
 	const value = raw.trim();
 	const doubleQuoted = /^"(.*)"$/.exec(value);
 	if (doubleQuoted !== null) return doubleQuoted[1];
@@ -39,23 +67,18 @@ function unquote(raw) {
 	return value;
 }
 
-/**
- * 解析出 `packages`（目录名或包名列表）与 `catalog`（依赖名 → 版本范围）。
- * @param {string} repoRoot 仓库根目录（绝对路径）
- * @param {{ allowMissingWorkspaces?: boolean }} [options] Whether listed workspace directories may be absent.
- * @returns {{ packages: string[], catalog: Record<string, string> }}
- */
-export function readWorkspaceManifest(repoRoot, options = {}) {
+/** 解析出 `packages`（目录名或包名列表）与 `catalog`（依赖名 → 版本范围）。 */
+export function readWorkspaceManifest(repoRoot: string, options: ReadWorkspaceManifestOptions = {}): WorkspaceManifest {
 	const manifestPath = join(repoRoot, "pnpm-workspace.yaml");
 	if (!existsSync(manifestPath)) {
 		console.error(`找不到 ${manifestPath}（workspace 清单的唯一来源）`);
 		process.exit(1);
 	}
 
-	const packages = [];
-	const catalog = {};
+	const packages: string[] = [];
+	const catalog: Record<string, string> = {};
 	const lines = readFileSync(manifestPath, "utf8").split(/\r?\n/);
-	let section = null;
+	let section: "packages" | "catalog" | null = null;
 
 	for (const [index, line] of lines.entries()) {
 		const where = `${manifestPath}:${index + 1}`;
@@ -67,7 +90,7 @@ export function readWorkspaceManifest(repoRoot, options = {}) {
 				section = null;
 				continue;
 			}
-			section = topLevel[1];
+			section = topLevel[1] as "packages" | "catalog";
 			continue;
 		}
 		if (/^\S/.test(line)) {
@@ -112,19 +135,12 @@ export function readWorkspaceManifest(repoRoot, options = {}) {
 	return { packages, catalog };
 }
 
-/**
- * @param {string} repoRoot 仓库根目录（绝对路径）
- * @param {{ allowMissingWorkspaces?: boolean }} [options] Whether listed workspace directories may be absent.
- * @returns {string[]} workspace 目录名列表（保持文件里的顺序）
- */
-export function readWorkspaceDirs(repoRoot, options = {}) {
+/** workspace 目录名列表（保持文件里的顺序）。 */
+export function readWorkspaceDirs(repoRoot: string, options: ReadWorkspaceManifestOptions = {}): string[] {
 	return readWorkspaceManifest(repoRoot, options).packages;
 }
 
-/**
- * @param {string} repoRoot 仓库根目录（绝对路径）
- * @returns {string[]} catalog 里声明的依赖名（排序后）
- */
-export function readCatalogNames(repoRoot) {
+/** catalog 里声明的依赖名（排序后）。 */
+export function readCatalogNames(repoRoot: string): string[] {
 	return Object.keys(readWorkspaceManifest(repoRoot).catalog).sort();
 }

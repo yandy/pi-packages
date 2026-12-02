@@ -1,5 +1,5 @@
 /**
- * 校验各 workspace 对私有共享包 `@yandy0725/pi-shared` 的声明是否符合
+ * 校验各 workspace 对私有共享包 `@yandy0725/pi-shared` 的依赖声明是否符合
  * docs/guides/pi-package-spec.md 的「Internal Library 依赖对」：
  *
  * - 源码引用 `@yandy0725/pi-shared`（含任意子路径，静态 / 动态 import 与 require）的**公开包**
@@ -20,8 +20,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { collectSourceFiles, extractModuleSpecifiers } from "./source-scan.mjs";
-import { readWorkspaceDirs } from "./workspaces.mjs";
+import { collectSourceFiles, extractModuleSpecifiers } from "./source-scan.ts";
+import { readWorkspaceDirs } from "./workspaces.ts";
+import type { PackageManifest } from "./workspaces.ts";
 
 /** 私有共享包的包名（目录 `pi-shared`）。 */
 export const SHARED_PACKAGE = "@yandy0725/pi-shared";
@@ -30,7 +31,7 @@ export const SHARED_PACKAGE = "@yandy0725/pi-shared";
 const SHARED_DEV_RANGE = "workspace:*";
 
 /** 源码中是否引用了共享包（包根或任意子路径）。`import type` 也算：它同样要能解析到打包副本。 */
-function importsSharedPackage(files) {
+function importsSharedPackage(files: string[]): boolean {
 	for (const file of files) {
 		const specifiers = extractModuleSpecifiers(readFileSync(file, "utf8"));
 		if (specifiers.some((specifier) => specifier === SHARED_PACKAGE || specifier.startsWith(`${SHARED_PACKAGE}/`))) {
@@ -41,28 +42,23 @@ function importsSharedPackage(files) {
 }
 
 /** `bundleDependencies`（npm 也接受 `bundledDependencies` 别名）当前的条目列表。 */
-function readBundleList(pkg) {
+function readBundleList(pkg: PackageManifest): unknown[] {
 	const list = pkg.bundleDependencies ?? pkg.bundledDependencies;
 	return Array.isArray(list) ? list : [];
 }
 
-/**
- * 扫描 `repoRoot` 下所有 workspace，返回共享包声明问题（空数组表示全部合规）。
- *
- * @param {string} repoRoot 仓库根目录（绝对路径）
- * @returns {string[]} 每条问题一行，供 CLI 逐行打印
- */
-export function checkSharedDeps(repoRoot) {
-	const problems = [];
+/** 扫描 `repoRoot` 下所有 workspace，返回共享包声明问题（空数组表示全部合规）。 */
+export function checkSharedDeps(repoRoot: string): string[] {
+	const problems: string[] = [];
 
 	for (const workspace of readWorkspaceDirs(repoRoot, { allowMissingWorkspaces: true })) {
 		const workspaceDir = join(repoRoot, workspace);
 		if (!existsSync(workspaceDir)) continue;
-		let pkg;
+		let pkg: PackageManifest;
 		try {
-			pkg = JSON.parse(readFileSync(join(workspaceDir, "package.json"), "utf8"));
+			pkg = JSON.parse(readFileSync(join(workspaceDir, "package.json"), "utf8")) as PackageManifest;
 		} catch (error) {
-			problems.push(`${workspace}: 无法读取或解析 package.json：${error.message}`);
+			problems.push(`${workspace}: 无法读取或解析 package.json：${(error as Error).message}`);
 			continue;
 		}
 
