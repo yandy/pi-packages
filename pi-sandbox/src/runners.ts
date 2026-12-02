@@ -127,14 +127,31 @@ function defaultWindowsRunnerPath(): string {
 	return fileURLToPath(new URL("./win32/runner.js", import.meta.url));
 }
 
+/**
+ * bun / 打包运行时的 node 回退依赖项：环境与候选验收谓词。
+ * 生产调用不传参（`process.env` + `existsSync`），注入仅供单测。
+ */
+export interface NodeExecutableDeps {
+	env?: NodeJS.ProcessEnv;
+	exists?: (path: string) => boolean;
+}
+
+/**
+ * 按 win32 语义枚举共享 PATH 候选（固定 `node.exe`，不再叠加 PATHEXT），逐项 `existsSync`
+ * 验收，首个有效候选即返回。纯探测，不 spawn 任何进程。
+ */
+export function nodeExecutableOnPath(deps: NodeExecutableDeps = {}): string | undefined {
+	const exists = deps.exists ?? existsSync;
+	for (const candidate of enumeratePathCandidates("node.exe", { platform: "win32", env: deps.env })) {
+		if (exists(candidate)) return candidate;
+	}
+	return undefined;
+}
+
 /** win32 的 node 可执行文件：Node 运行时用 execPath；bun 或打包运行时回退 PATH 上的 node.exe。 */
 function defaultNodeExecutable(): string | undefined {
 	if (process.versions.node !== undefined && process.versions.bun === undefined) return process.execPath;
-	// node.exe 已带扩展名，共享枚举器不会再叠 PATHEXT；验收仍只有 existsSync。
-	for (const candidate of enumeratePathCandidates("node.exe", { platform: "win32" })) {
-		if (existsSync(candidate)) return candidate;
-	}
-	return undefined;
+	return nodeExecutableOnPath();
 }
 
 function defaultKoffiResolvable(): boolean {

@@ -1,11 +1,12 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { canonicalPath } from "../src/policy";
 import {
 	bwrapProfileArgs,
 	landlockProfileArgs,
+	nodeExecutableOnPath,
 	resetRunnerCache,
 	runnerInvocation,
 	seatbeltProfileArgs,
@@ -180,6 +181,56 @@ describe("windows-acl rung", () => {
 		expect(windowsAclAvailability({ nodeExecutable: undefined, windowsRunnerPath: runner, koffiResolvable: () => true })).toBeUndefined();
 		expect(windowsAclAvailability({ nodeExecutable: "C:\\node.exe", windowsRunnerPath: join(dir, "missing.js"), koffiResolvable: () => true })).toBeUndefined();
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it.skipIf(process.versions.bun !== undefined)("keeps the Node runtime execPath ahead of the PATH fallback", () => {
+		const dir = mkdtempSync(join(tmpdir(), "sbx-execpath-"));
+		const runner = join(dir, "runner.js");
+		writeFileSync(runner, "// runner\n");
+		// 真实 Node 运行时（非 bun）不需要 PATH 上的 node.exe。
+		expect(windowsAclAvailability({ windowsRunnerPath: runner, koffiResolvable: () => true })).toEqual({
+			node: process.execPath,
+			runner,
+		});
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	/**
+	 * bun / 打包运行时的回退：候选来自共享 PATH 枚举器（win32 语义），逐项走 exists 验收，
+	 * 跳过不存在的候选，首个有效候选列即停。注入 env/exists 只为不依赖宿主 PATH 与真实
+	 * Windows 文件系统；生产调用不传参。
+	 */
+	describe("nodeExecutableOnPath", () => {
+		it("checks every shared candidate with exists and stops at the first hit", () => {
+			const probed: string[] = [];
+
+			const found = nodeExecutableOnPath({
+				env: { PATH: ["C:\\missing", "C:\\tools", "C:\\later"].join(";") },
+				exists: (path) => {
+					probed.push(path);
+					return path === win32.join("C:\\tools", "node.exe");
+				},
+			});
+
+			expect(found).toBe(win32.join("C:\\tools", "node.exe"));
+			// node.exe 已带扩展名：每个目录一个候选，命中即停，不会再探后面的目录。
+			expect(probed).toEqual([win32.join("C:\\missing", "node.exe"), win32.join("C:\\tools", "node.exe")]);
+		});
+
+		it("returns undefined after probing every candidate when none exists", () => {
+			const probed: string[] = [];
+
+			const found = nodeExecutableOnPath({
+				env: { PATH: ["C:\\a", "C:\\b"].join(";") },
+				exists: (path) => {
+					probed.push(path);
+					return false;
+				},
+			});
+
+			expect(found).toBeUndefined();
+			expect(probed).toEqual([win32.join("C:\\a", "node.exe"), win32.join("C:\\b", "node.exe")]);
+		});
 	});
 
 	it("prefixes node/runner and pins workspace, canonical temp root and mode", () => {
