@@ -111,7 +111,7 @@ describe("assertWriteAllowed", () => {
 		expect(() => assertWriteAllowed(join(ws, "f"), { mode: "read-only", workspaceRoot: ws, tempRoot: temp })).toThrow(FenceDenialError);
 	});
 	it("danger-full-access allows anywhere", () => {
-		expect(() => assertWriteAllowed("/etc/hosts", { mode: "danger-full-access", workspaceRoot: ws })).not.toThrow();
+		expect(() => assertWriteAllowed("/etc/hosts", { mode: "danger-full-access", workspaceRoot: ws, tempRoot: temp })).not.toThrow();
 	});
 });
 

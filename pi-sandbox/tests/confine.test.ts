@@ -66,6 +66,7 @@ describe("confine", () => {
 			.mockReturnValueOnce(["/dev/nvidia0"])
 			.mockReturnValueOnce(["/dev/dri"]);
 		const opts = {
+			tempRoot: TEMP,
 			selected: { runner: "bwrap" as const, enforcement: "full" as const },
 			hooks: { discoverGpuDevices },
 		};

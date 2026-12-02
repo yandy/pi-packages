@@ -72,7 +72,7 @@ async function importIndexWithDangerFullAccessOverride() {
 	return (await import("../index")).default;
 }
 
-type CommandHandler = (args: string, ctx: { ui: { notify: ReturnType<typeof vi.fn> }; cwd?: string }) => Promise<void>;
+type CommandHandler = (args: string, ctx: { ui: { notify: ReturnType<typeof vi.fn> }; cwd?: string; sessionManager?: { getSessionId(): string } }) => Promise<void>;
 type HookHandler = (event: unknown, ctx: unknown) => void;
 
 /**
@@ -704,13 +704,14 @@ describe("父通道 approval deadline 按父会话 ctx.mode 判定（issue #253�
 		} as never;
 	}
 
-	/** resolveCall 只需配置/权限/平台：本用例只关心审批通道，不执行任何工具。 */
+	/** resolveCall 只需配置/权限/平台：本用例只关心审批通道，不执行任何工具（SessionTemp 因此是空桩）。 */
 	function deps() {
 		return {
 			cwd: dir,
 			platform: "linux" as const,
 			getConfig: () => DEFAULT_SANDBOX_CONFIG,
 			permission: createPermissionState(),
+			sessionTemp: { path: () => "/unused", ensure: () => "/unused", dispose: () => {} },
 		};
 	}
 

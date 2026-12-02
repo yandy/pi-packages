@@ -84,6 +84,9 @@ function makeFakeSessionTemp(overrides: Partial<SessionTemp> = {}): SessionTemp 
 	};
 }
 
+/** 只装配不执行的用例用：不触碰文件系统的 SessionTemp。 */
+const unusedSessionTemp: SessionTemp = { path: () => "/unused", ensure: () => "/unused", dispose: () => {} };
+
 /** 测试会话 id：denial-first 门禁按会话记账/消费，默认 ctx 共用它。 */
 const TEST_SESSION = "test-session";
 
@@ -1181,7 +1184,7 @@ describe("windows tool wiring", () => {
 	}
 
 	it("builds the tool set on win32 and exposes a powershell tool", () => {
-		const tools = createSandboxTools({ cwd: process.cwd(), permission: processPermissionState, platform: "win32", _toolStorageRoots: [] });
+		const tools = createSandboxTools({ cwd: process.cwd(), permission: processPermissionState, platform: "win32", _toolStorageRoots: [], sessionTemp: unusedSessionTemp });
 		for (const name of ["bash", "write", "edit"] as const) expect(tools[name]).toBeDefined();
 		expect(tools.powershell?.label).toBe("powershell (sandboxed)");
 	});
@@ -1191,10 +1194,10 @@ describe("windows tool wiring", () => {
 		// 覆盖内建定义；`defaultActive: false` 仍允许命名激活，挡不住默认列表。因此改用 `exposure: "hidden"`：
 		// _applyToolLoadout 丢弃 hidden、命名激活也不生效（registered but unreachable）。
 		// 但绝不能跳过注册（那会露出 pi 内置的未受限 bash，显式启用即 fail-open），所以是“注册 + hidden”。
-		const win32 = createSandboxTools({ cwd: process.cwd(), permission: processPermissionState, platform: "win32", _toolStorageRoots: [] });
+		const win32 = createSandboxTools({ cwd: process.cwd(), permission: processPermissionState, platform: "win32", _toolStorageRoots: [], sessionTemp: unusedSessionTemp });
 		expect((win32.bash as { exposure?: string }).exposure).toBe("hidden");
 		// 非 win32 不设该键（既有行为不变：bash 必须默认激活）——按自有属性判定，避免真值判断漏掉 undefined。
-		const linux = createSandboxTools({ cwd: process.cwd(), permission: processPermissionState, platform: "linux", _toolStorageRoots: [] });
+		const linux = createSandboxTools({ cwd: process.cwd(), permission: processPermissionState, platform: "linux", _toolStorageRoots: [], sessionTemp: unusedSessionTemp });
 		expect(Object.prototype.hasOwnProperty.call(linux.bash, "exposure")).toBe(false);
 		expect((linux.bash as { exposure?: string }).exposure).toBeUndefined();
 	});
@@ -1207,6 +1210,7 @@ describe("windows tool wiring", () => {
 			platform: "linux",
 			_hostCreatePowerShellToolDefinition: build,
 			_toolStorageRoots: [],
+			sessionTemp: unusedSessionTemp,
 		});
 		expect(tools.powershell).toBeUndefined();
 		// 平台门控先于 builder 构造：非 win32 上连注入的 spy 都不该被调用。
@@ -1456,7 +1460,7 @@ describe("toolStorage 接线", () => {
 		vi.stubEnv("USERPROFILE", home);
 		vi.stubEnv("PI_CODING_AGENT_DIR", join(dir, "agent"));
 		vi.stubEnv("PATH", bin);
-		const { deps } = makeDeps({ _toolStorageRoots: [] });
+		const { deps } = makeDeps({ _toolStorageRoots: [], sessionTemp: unusedSessionTemp });
 		const { write } = createSandboxTools(deps);
 		await write.execute("w-no-detection", { path: join(ws, "ok.txt"), content: "ok" }, undefined, undefined, toolCtx() as never);
 		expect(existsSync(join(home, ".cache", "uv"))).toBe(false);

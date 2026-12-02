@@ -21,12 +21,14 @@
  *    every platform. It intentionally duplicates the focused assertions in
  *    `tests/confine.test.ts`: this file is the one place that maps spec §10.2
  *    to test cases, and a reader must not have to hunt for it.
- *  - Fixtures live under `os.homedir()`, never under `os.tmpdir()`: two cases
- *    grant the REAL `%TEMP%` as `--temp`, and that grant is inheritable and
- *    standing (design §4.7), so a fixture planted under `%TEMP%` would inherit
- *    the capability ACE on the next run and flip the denial cases green for the
- *    wrong reason. `assertFixtureRootOutsideTmpdir` turns that into a loud
- *    failure instead of a silent green.
+ *  - Fixtures live under `os.homedir()`, never under `os.tmpdir()`: releases
+ *    before the session temp dir (spec 2026-12-02) granted the REAL `%TEMP%`
+ *    as `--temp`, and that grant is inheritable and standing, so on a machine
+ *    that ran such a release a fixture planted under `%TEMP%` would inherit
+ *    the capability ACE and flip the denial cases green for the wrong reason.
+ *    `assertFixtureRootOutsideTmpdir` turns that into a loud failure instead of
+ *    a silent green. The session temp dir itself does live under `%TEMP%` —
+ *    that is the production layout, and only its own cases plant fixtures there.
  *  - Denial evidence is split: the non-zero exit and the host file's state
  *    (survival / non-creation) are the locale-independent proof of the
  *    boundary; the English-only denial dialects are asserted separately
@@ -55,6 +57,7 @@ import { windowsAclRunnerArgv } from "../../src/runners";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
 import { createPermissionState } from "../../src/permission";
 import { createSandboxTools } from "../../src/tools";
+import { createSessionTemp } from "../../src/session-temp";
 import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
 import { resetToolStorageWarnings } from "../../src/tool-storage/materialize";
 
@@ -62,10 +65,10 @@ const RUNNER = fileURLToPath(new URL("../../src/win32/runner.js", import.meta.ur
 const RUNNER_SIGNATURE = "windows-acl-run: ";
 
 /**
- * The first grant against the real `%TEMP%` eagerly propagates the inheritable
- * ACEs/label over the whole tree (design §4.7), which can take seconds on a
- * large temp directory; later invocations hit the exact-match skip. Every case
- * gets a generous budget so that first propagation is not misread as a hang.
+ * A grant eagerly propagates the inheritable ACEs/label over the granted tree
+ * (design §4.7), which can take seconds on a large tree; later invocations hit
+ * the exact-match skip. Every case gets a generous budget so that the first
+ * propagation is not misread as a hang.
  */
 const E2E_TIMEOUT = 180_000;
 const SPAWN_TIMEOUT = E2E_TIMEOUT - 15_000;
@@ -79,7 +82,7 @@ interface ConfinedResult {
 interface RunOverrides {
 	/** Defaults to `canonicalPath(fixture workspace)` — the seam always passes canonical roots. */
 	workspace?: string;
-	/** Defaults to `canonicalPath(fixture granted temp)`; the `%TEMP%` case passes the real tmpdir. */
+	/** Defaults to `canonicalPath(fixture granted temp)`; the session temp cases pass a directory created directly under the real `%TEMP%`. */
 	temp?: string;
 	/**
 	 * Extra standing grants emitted as `--writable <dir>` after the `--temp`
@@ -202,11 +205,11 @@ function expectHostFileNotCreated(path: string): void {
  * Base directory for every filesystem fixture: a per-run directory under the
  * user home — deliberately NOT under `os.tmpdir()`.
  *
- * Two cases grant the REAL `%TEMP%` as `--temp`; the runner's grant is
- * inheritable and standing (design §4.7; never revoked). A fixture planted
- * under `%TEMP%` on a second run would inherit that capability ACE through the
- * temp root and become writable by the confined child: the "outside" denial
- * cases would then fail on a machine whose confinement works, and the
+ * Grants are inheritable and standing (design §4.7; never revoked), and the
+ * releases before the session temp dir granted the whole real `%TEMP%`. A
+ * fixture planted under `%TEMP%` on a machine that ran such a release sits
+ * inside a tree with a standing capability ACE: the "outside" denial cases
+ * would then fail on a machine whose confinement works, and the
  * workspace-allow cases could pass for the wrong reason.
  * `assertFixtureRootOutsideTmpdir` makes that invariant a hard failure.
  */
@@ -226,17 +229,18 @@ function isPathInside(candidate: string, ancestor: string): boolean {
 function assertFixtureRootOutsideTmpdir(path: string): void {
 	if (isPathInside(path, tmpdir())) {
 		throw new Error(
-			`fixture root ${path} is inside os.tmpdir() (${tmpdir()}): the suite grants the real %TEMP%, ` +
-				"whose inheritable ACE would leak into the fixture on a re-run",
+			`fixture root ${path} is inside os.tmpdir() (${tmpdir()}): an earlier release granted the real %TEMP%, ` +
+				"whose standing ACE would leak into the fixture",
 		);
 	}
 }
 
 /**
- * The only fixtures that must sit inside the real granted temp root: the
- * `%TEMP%` grant case and the fence-agreement case. Each is created directly
- * under `os.tmpdir()` and removed by `afterEach` (the owning user keeps DELETE
- * on its own objects even after the standing grant).
+ * The only fixtures that sit inside the real `%TEMP%`: the session temp dir
+ * cases, whose granted root must live where production puts it
+ * (`%TEMP%\pi-sandbox\<session id>`). Each is created directly under
+ * `os.tmpdir()` and removed by `afterEach` (the owning user keeps DELETE on its
+ * own objects even after the standing grant).
  */
 const realTempFixtures: string[] = [];
 
@@ -344,7 +348,12 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		const extra = mkdtempSync(join(homedir(), "sbx-e2e-extra-"));
 		try {
 			const seam = windowsAclRunnerArgv(
-				{ mode: "workspace-write", workspaceRoot: canonicalPath(workspace), extraRoots: [canonicalPath(extra)] },
+				{
+					mode: "workspace-write",
+					workspaceRoot: canonicalPath(workspace),
+					tempRoot: canonicalPath(grantedTemp),
+					extraRoots: [canonicalPath(extra)],
+				},
 				{ node: process.execPath, runner: RUNNER },
 			);
 			expect(seam.slice(seam.indexOf("--writable"))).toEqual(["--writable", canonicalPath(extra), "--mode", "workspace-write"]);
@@ -401,6 +410,9 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 			platform: "win32",
 			selected: { runner: "windows-acl", enforcement: "partial" },
 			hooks: { windowsAclRung: () => ({ node: process.execPath, runner: RUNNER }) },
+			// The real module with an injected base dir: the suite must not touch the
+			// user's real %TEMP%\pi-sandbox base (spec 2026-12-02 §3).
+			sessionTemp: createSessionTemp({ _baseDir: join(root, "session-temp") }),
 			getConfig: () => ({ ...DEFAULT_SANDBOX_CONFIG, toolStorage: enabled }),
 		});
 		if (tools.powershell === undefined) throw new Error("PowerShell tool was not assembled on win32");
@@ -610,18 +622,31 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		expectHostFileNotCreated(target);
 	});
 
-	it("allows a write under the granted %TEMP% root", { timeout: E2E_TIMEOUT }, () => {
-		// The production seam grants canonicalPath(os.tmpdir()); this is the one
-		// fixture that must live inside it, so it is created directly under the
-		// real temp root (and cleaned up by afterEach) instead of under `root`.
-		const target = join(makeRealTempFixture(), "temp-written.txt");
-		const result = runConfined(
+	// spec 2026-12-02 §2/§8: the granted temp root is a per-session directory
+	// under %TEMP%, and the rest of %TEMP% stays read-only for the confined child.
+	it("allows a write under the session temp dir and denies the rest of %TEMP%", { timeout: E2E_TIMEOUT }, () => {
+		const hostTemp = makeRealTempFixture();
+		const sessionTemp = join(hostTemp, "pi-sandbox", "e2e-session");
+		mkdirSync(sessionTemp, { recursive: true });
+		const inside = join(sessionTemp, "temp-written.txt");
+		const allowed = runConfined(
 			"workspace-write",
-			nodeScript("require('node:fs').writeFileSync(process.argv[1], 'ok')", [target]),
-			{ temp: canonicalPath(tmpdir()) },
+			nodeScript("require('node:fs').writeFileSync(process.argv[1], 'ok')", [inside]),
+			{ temp: canonicalPath(sessionTemp) },
 		);
-		expect(result.status, result.stderr).toBe(0);
-		expect(readFileSync(target, "utf8")).toBe("ok");
+		expect(allowed.status, allowed.stderr).toBe(0);
+		expect(readFileSync(inside, "utf8")).toBe("ok");
+		// A sibling of the session temp dir, inside the same host temp tree: denied,
+		// and nothing is created — the shared %TEMP% is no longer a granted root.
+		const outside = join(hostTemp, "outside-session.txt");
+		const denied = runConfined(
+			"workspace-write",
+			nodeScript("require('node:fs').writeFileSync(process.argv[1], 'x')", [outside]),
+			{ temp: canonicalPath(sessionTemp) },
+		);
+		expectDenied(denied);
+		expectDenialDialect(denied);
+		expectHostFileNotCreated(outside);
 	});
 
 	it("mirrors the child's exit code (node process.exit(42))", { timeout: E2E_TIMEOUT }, () => {
@@ -678,13 +703,16 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		expect(() => expectDenied(result)).toThrowError(/runner failure is never a denial/u);
 	});
 
-	it("grants exactly the fence's writableRoots('workspace-write', workspace)", { timeout: E2E_TIMEOUT }, () => {
-		const expected = writableRoots("workspace-write", workspace);
+	it("grants exactly the fence's writableRoots('workspace-write', workspace, sessionTemp)", { timeout: E2E_TIMEOUT }, () => {
+		// The session temp dir lives where production puts it: under the real %TEMP%.
+		const sessionTemp = join(makeRealTempFixture(), "pi-sandbox", "e2e-agreement");
+		mkdirSync(sessionTemp, { recursive: true });
+		const expected = writableRoots("workspace-write", workspace, canonicalPath(sessionTemp));
 		// The production seam (runners.ts windowsAclRunnerArgv) is the construction
-		// under test: --workspace is the canonical workspace and --temp is
-		// canonicalPath(os.tmpdir()).
+		// under test: --workspace is the canonical workspace and --temp is the
+		// canonical session temp root.
 		const seamArgv = windowsAclRunnerArgv(
-			{ mode: "workspace-write", workspaceRoot: canonicalPath(workspace) },
+			{ mode: "workspace-write", workspaceRoot: canonicalPath(workspace), tempRoot: canonicalPath(sessionTemp) },
 			{ node: process.execPath, runner: RUNNER },
 		);
 		const seamWorkspace = seamArgv[seamArgv.indexOf("--workspace") + 1];

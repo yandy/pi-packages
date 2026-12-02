@@ -8,6 +8,7 @@ import type { ConfinedSandboxMode } from "../src/policy";
 import { DEFAULT_SANDBOX_CONFIG } from "../src/config";
 import { createPermissionState } from "../src/permission";
 import { createSandboxTools } from "../src/tools";
+import { createSessionTemp, type SessionTemp } from "../src/session-temp";
 import { getToolStoragePlan, resetToolStoragePlanCache } from "../src/tool-storage/detect";
 import { resetToolStorageWarnings } from "../src/tool-storage/materialize";
 
@@ -23,18 +24,26 @@ const hooks = { discoverGpuDevices: () => [] };
 const skipConfinedBashCases = selected.runner === "unavailable" || process.platform === "win32";
 describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`, () => {
 	let ws: string;
+	/** 会话 temp 根的基目录（仓库树内，工作区与 /tmp 之外）与默认会话的根。 */
+	let tempBase: string;
+	let sessionTemp: SessionTemp;
+	let tempRoot: string;
 
 	beforeAll(() => {
 		ws = realpathSync.native(mkdtempSync(join(tmpdir(), "sbx-int-")));
+		tempBase = realpathSync.native(mkdtempSync(join(process.cwd(), ".sbx-int-temp-")));
+		sessionTemp = createSessionTemp({ _baseDir: tempBase });
+		tempRoot = sessionTemp.ensure("integration");
 	});
 	afterAll(() => {
 		rmSync(ws, { recursive: true, force: true });
+		rmSync(tempBase, { recursive: true, force: true });
 		rmSync(`/etc/sbx-escape-${process.pid}`, { force: true }); // 仅在沙箱失效且 root 运行时才会存在，尽力清理
 		rmSync(`/etc/sbx-int-extra-escape-${process.pid}`, { force: true }); // 同上，额外可写根用例的逃逸目标
 	});
 
 	async function run(mode: ConfinedSandboxMode, command: string) {
-		const ops = createSandboxBashOps({ mode, workspaceRoot: ws, hooks });
+		const ops = createSandboxBashOps({ tempRoot, mode, workspaceRoot: ws, hooks });
 		const chunks: Buffer[] = [];
 		const result = await ops.exec(command, ws, { onData: (b) => chunks.push(b) });
 		return { ...result, text: chunks.map((c) => c.toString()).join("") };
@@ -66,10 +75,10 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 	});
 
 	/**
-	 * 额外可写根的夹具必须落在“默认授予根之外”才对 granting 有分辨力：workspace-write 下
-	 * `/tmp` 与 `os.tmpdir()` 本来就是可写根（policy.defaultTmpRoots + bwrap 无条件 `--bind /tmp /tmp`），
-	 * 放那里即使 extraRoots 没接线命令也会成功。改放包/仓库目录树内（vitest cwd = 包目录）：宿主可写，
-	 * 而沙箱内仅由 `--ro-bind / /` 只读挂载——只有显式 extraRoots 才能把它翻转为可写。
+	 * 额外可写根的夹具必须落在“默认授予根之外”才对 granting 有分辨力：workspace-write 的默认授予根
+	 * 只有工作区（在 /tmp 下）与会话 temp 根（tempBase，仓库树内另一个 mkdtemp 目录）。夹具放包/仓库
+	 * 目录树内（vitest cwd = 包目录）：宿主可写，而沙箱内仅由 `--ro-bind / /` 只读挂载——只有显式
+	 * extraRoots 才能把它翻转为可写。
 	 */
 	function repoTreeExtraDir(): string {
 		return realpathSync.native(mkdtempSync(join(process.cwd(), ".sbx-int-extra-")));
@@ -80,7 +89,7 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 		const outside = `/etc/sbx-int-extra-escape-${process.pid}`;
 		try {
 			// 分辨力锚点：同一目录、同一命令，不传 extraRoots 必须先被拒……
-			const bare = createSandboxBashOps({ mode: "workspace-write", workspaceRoot: ws, hooks });
+			const bare = createSandboxBashOps({ tempRoot, mode: "workspace-write", workspaceRoot: ws, hooks });
 			const bareChunks: Buffer[] = [];
 			const bareDenied = await bare.exec(`touch ${extra}/ok.txt`, ws, { onData: (b) => bareChunks.push(b) });
 			expect(bareDenied.exitCode).not.toBe(0);
@@ -89,7 +98,7 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 			);
 
 			// ……经 extraRoots 授予后同一条命令成功：翻转结果的正是这次 grant。
-			const ops = createSandboxBashOps({ mode: "workspace-write", workspaceRoot: ws, extraRoots: [extra], hooks });
+			const ops = createSandboxBashOps({ tempRoot, mode: "workspace-write", workspaceRoot: ws, extraRoots: [extra], hooks });
 			const chunks: Buffer[] = [];
 			const ok = await ops.exec(`touch ${extra}/ok.txt && echo ok`, ws, { onData: (b) => chunks.push(b) });
 			expect(ok.exitCode).toBe(0);
@@ -116,7 +125,7 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 	}
 
 	function toolStorageFixture(mode: "workspace-write" | "read-only" = "workspace-write") {
-		// HOME must be outside both the workspace and the default tmp roots; otherwise this
+		// HOME must be outside both the workspace and the session temp root; otherwise this
 		// integration test would pass without the new grant.
 		const root = realpathSync.native(mkdtempSync(join(process.cwd(), ".sbx-int-tool-storage-")));
 		const workspace = join(root, "workspace");
@@ -149,6 +158,7 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 			platform: process.platform,
 			selected,
 			hooks,
+			sessionTemp: createSessionTemp({ _baseDir: join(root, "session-temp") }),
 			getConfig: () => ({ ...DEFAULT_SANDBOX_CONFIG, mode, toolStorage: true }),
 		});
 		const ctx = {
@@ -214,10 +224,67 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 		}
 	}, 60_000);
 
+	// spec 2026-12-02 §2/§5：会话 temp 根是唯一 temp 可写根；宿主 temp 只读；会话之间互不可写。
+	describe("session temp", () => {
+		async function collect(ops: ReturnType<typeof createSandboxBashOps>, command: string) {
+			const chunks: Buffer[] = [];
+			const result = await ops.exec(command, ws, { onData: (b) => chunks.push(b) });
+			return { ...result, text: chunks.map((c) => c.toString()).join("") };
+		}
+
+		it("$TMPDIR points at the session temp dir, is writable and persists across calls", async () => {
+			const first = await run("workspace-write", 'name="$(mktemp)" && echo "created=$name" && echo payload > "$name"');
+			expect(first.exitCode).toBe(0);
+			const created = /created=(\S+)/.exec(first.text)?.[1];
+			expect(created, first.text).toBeDefined();
+			expect(created?.startsWith(realpathSync.native(tempRoot))).toBe(true);
+			const second = await run("workspace-write", `test -s ${shellQuote(created ?? "")} && echo persisted`);
+			expect(second.exitCode).toBe(0);
+			expect(second.text).toContain("persisted");
+			// 显式按真实路径写入同样落在宿主上的同一目录。
+			const direct = await run("workspace-write", `echo x > ${shellQuote(join(tempRoot, "sibling.txt"))} && echo ok`);
+			expect(direct.exitCode).toBe(0);
+			expect(readFileSync(join(tempRoot, "sibling.txt"), "utf-8")).toBe("x\n");
+		}, 60_000);
+
+		it("the host temp dir is read-only: a write into an existing host temp dir is denied, readable files stay readable", async () => {
+			// 父目录必须存在：否则测的是 ENOENT，不是沙箱拒绝（拒绝分类只认后端方言）。
+			const hostTempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "sbx-int-host-")));
+			try {
+				const target = join(hostTempDir, "denied.txt");
+				const denied = await run("workspace-write", `echo x > ${shellQuote(target)}`);
+				expect(denied.exitCode).not.toBe(0);
+				expect(denied.text).toContain("[sandbox: file access denied under workspace-write mode]");
+				expect(denied.text).toContain(`the session temp dir ${realpathSync.native(tempRoot)}`);
+				expect(existsSync(target)).toBe(false);
+				// 宿主 temp 不被遮蔽：既有文件在沙箱内可读（路径没有被映射或盖住）。
+				writeFileSync(join(hostTempDir, "readable.txt"), "host");
+				const read = await run("workspace-write", `cat ${shellQuote(join(hostTempDir, "readable.txt"))}`);
+				expect(read.exitCode).toBe(0);
+				expect(read.text).toContain("host");
+			} finally {
+				rmSync(hostTempDir, { recursive: true, force: true });
+			}
+		}, 60_000);
+
+		it("one session cannot write into another session's temp dir", async () => {
+			const a = sessionTemp.ensure("session-a");
+			const b = sessionTemp.ensure("session-b");
+			writeFileSync(join(a, "only-a.txt"), "from-a");
+			const opsB = createSandboxBashOps({ mode: "workspace-write", workspaceRoot: ws, tempRoot: b, hooks });
+			const denied = await collect(opsB, `echo b > ${shellQuote(join(a, "only-a.txt"))}`);
+			expect(denied.exitCode).not.toBe(0);
+			expect(denied.text).toContain("[sandbox: file access denied under workspace-write mode]");
+			const deleted = await collect(opsB, `rm -f ${shellQuote(join(a, "only-a.txt"))}`);
+			expect(deleted.exitCode).not.toBe(0);
+			expect(readFileSync(join(a, "only-a.txt"), "utf-8")).toBe("from-a");
+		}, 60_000);
+	});
+
 	it("read-only: 额外可写根也不可写", async () => {
 		const extra = repoTreeExtraDir();
 		try {
-			const ops = createSandboxBashOps({ mode: "read-only", workspaceRoot: ws, extraRoots: [extra], hooks });
+			const ops = createSandboxBashOps({ tempRoot, mode: "read-only", workspaceRoot: ws, extraRoots: [extra], hooks });
 			const chunks: Buffer[] = [];
 			const denied = await ops.exec(`touch ${extra}/ro.txt`, ws, { onData: (b) => chunks.push(b) });
 			expect(denied.exitCode).not.toBe(0);
