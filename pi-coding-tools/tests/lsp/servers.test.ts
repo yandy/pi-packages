@@ -135,6 +135,18 @@ describe("servers", () => {
  * `${dir}/${cmd}${ext}`（那套拼接曾把 Windows `Path`、PATHEXT 和相对条目处理成另一套规则）。
  */
 describe("isCommandOnPath", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+	});
+
+	it.skipIf(process.platform === "win32")("does not search cwd when POSIX PATH is missing", () => {
+		vi.spyOn(process, "cwd").mockReturnValue("/work");
+		vi.stubEnv("PATH", undefined);
+
+		expect(isCommandOnPath("clangd", { exists: () => true })).toBe(false);
+	});
+
 	it("probes the candidates produced by the shared enumerator in order", () => {
 		const candidates = [win32.join("C:\\tools", "clangd"), win32.join("C:\\tools", "clangd.EXE")];
 		const probed: string[] = [];

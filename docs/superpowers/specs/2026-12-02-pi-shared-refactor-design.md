@@ -261,9 +261,9 @@ export function enumeratePathCandidates(command: string, options?: PathCandidate
 
 共同契约：
 
-- POSIX 读取 `PATH` 并按 `:` 分段；Windows 对环境变量名做大小写无关查找，读取 `PATH` / `PATHEXT` 并按 `;` 分段。
+- POSIX 读取 `PATH` 并按 `:` 分段，缺少 `PATH` 时不返回候选；Windows 对环境变量名做大小写无关查找，读取 `PATH` / `PATHEXT` 并按 `;` 分段，缺少 `PATH` 时仍按一个空条目处理。
 - Windows 缺省 PATHEXT 为 `.COM;.EXE;.BAT;.CMD`；候选先包含命令本身，再包含尚未重复的 PATHEXT 组合。命令已带扩展名时只生成命令本身。
-- 空 PATH 条目与相对条目都相对显式 `cwd` 解析；生产调用默认 `process.cwd()`，sandbox tool-storage 传 canonical workspace。
+- 空 PATH 条目（包括显式空 `PATH` 的唯一条目）与相对条目都相对显式 `cwd` 解析；生产调用默认 `process.cwd()`，sandbox tool-storage 传 canonical workspace。POSIX 缺少 `PATH` 不隐含空条目，Windows 缺少 `PATH` 保留 cwd 搜索行为。
 - 使用 `node:path` 的 `win32` / `posix` API 生成路径，Windows 候选按大小写无关归一去重，POSIX 按原样去重。
 - 不检查文件是否存在，不读取文件元数据，不判断 X_OK，不缓存结果。
 
@@ -274,7 +274,7 @@ export function enumeratePathCandidates(command: string, options?: PathCandidate
 - `pi-sandbox/src/tool-storage/detect.ts`：继续用调用方注入的 executable 谓词和 workspace 相对路径基准。
 - `pi-sandbox/src/runners.ts`：继续查找固定 `node.exe` 并只用 `existsSync` 验收。
 
-明确的行为变化限于候选集合：Windows 的混合大小写环境变量、完整 PATHEXT 和相对/空 PATH 条目按同一规则处理。文件是否可接受仍由各包决定。共享纯函数和各消费方分别覆盖 Windows 语义；不为保留旧缺陷增加兼容开关。
+明确的行为变化限于候选集合：Windows 的混合大小写环境变量、完整 PATHEXT 和相对/空 PATH 条目按同一规则处理；POSIX 缺少 `PATH` 时不再搜索 cwd，显式空 `PATH` 与空条目的行为不变。文件是否可接受仍由各包决定。共享纯函数覆盖 POSIX/Windows 的缺失与显式空值，各消费方覆盖 POSIX 无 `PATH` 回归和新的 Windows 候选语义；不为保留旧缺陷增加兼容开关。
 
 ### 7. 复用宿主 `contentText` 与现有 `formatModelRef`
 
@@ -311,7 +311,7 @@ import { contentText } from "@earendil-works/pi-ai";
 - bundled `package.json`；
 - 每个导出目标在 tarball 内的对应文件。
 
-缺失、非字符串或不受支持的 exports 形态必须明确失败。校验函数保持 IO 外置，便于纯数据单测；真实 checker 负责读取 `pi-shared/package.json`。
+exports 的 key 与 target 都必须是非根、`./` 前缀的显式子路径，target 必须是字符串；通配符、反斜杠、空/`.`/`..` 段、缺失、非字符串或其它不受支持的形态必须明确失败。校验函数保持 IO 外置，便于纯数据单测；真实 checker 负责读取 `pi-shared/package.json`。
 
 #### 命令包与工具包
 
@@ -326,7 +326,7 @@ type Consumer = { dir: string } & (
 
 - 命令包继续使用 `get_commands`，要求命令来自隔离安装树。
 - 工具包通过临时 probe extension 验收：probe 与目标扩展在同一真实 Pi RPC 进程中加载，在 `session_start` 使用 `pi.getAllTools()`，只把工具名与 `sourceInfo.path` 写入临时输出文件。
-- checker 等条件成立而非猜固定 sleep，确认每个目标工具存在且来源路径位于隔离安装包内，然后按既有 process-tree 协议回收进程。
+- checker 等条件成立而非猜固定 sleep，确认每个目标工具存在且来源路径位于隔离安装包内，然后按既有 process-tree 协议回收进程。来源 containment 按目标平台先 `resolve` 再 `relative` 判断，Windows 大小写无关，POSIX 不把反斜杠当分隔符。
 - probe 由 `pi --extension <temp-path>` 显式加载，不修改产品包，不调用模型，不读取真实 agent 配置。
 - 未登记消费方、缺工具、错误来源、扩展加载错误和 probe 超时均失败。
 
@@ -359,7 +359,7 @@ type Consumer = { dir: string } & (
 
 - 共享包从一个模型 helper 扩展为多个小型、显式子路径模块；每个扩展只加载自己 import 的模块。
 - 新增六个共享消费方，manifest 和发布验收覆盖扩大，但分发形态不变。
-- 常规有效输入的用户可见行为保持不变。明确的行为变化是：`pi-ask-user` 配置目录与宿主对齐、畸形子代理事件/记录的防御式处理更一致，以及 Windows PATH 候选发现规则统一。
+- 常规有效输入的用户可见行为保持不变。明确的行为变化是：`pi-ask-user` 配置目录与宿主对齐、畸形子代理事件/记录的防御式处理更一致、Windows PATH 候选发现规则统一，以及 POSIX 缺少 PATH 时不再搜索 cwd。
 - 不同版本扩展混装时，事件与记录协议仍须按公开兼容协议演进；共享源码不提供运行时版本协商。
 - dialog 核心减少一份高危竞态实现，但其迁移风险高于普通函数抽取，必须独立批次和独立验证。
 
@@ -371,9 +371,9 @@ type Consumer = { dir: string } & (
 2. **通知契约**：现有 parser 用例全部迁到 `pi-shared`；两个生产者的发射次数、payload 和时机不变。
 3. **子代理契约**：四个通道字面值、有效/无效 guard、记录默认值、可选字段、有限 lifetime usage、恢复与报告有效数据不变。
 4. **dialog**：永不 settle、deadline、预先/中途 abort、首原因优先、同步抛错、abort listener 内同步 reject、迟到 resolve/reject、正常 undefined、每步 timeout/signal、listener/timer 清理、unref 两态。
-5. **PATH**：混合大小写 Path/PATHEXT、自定义与缺省扩展名、命令已有扩展名、空/相对条目、去重、POSIX 分支；四个消费方保留各自验收谓词，并覆盖新的 Windows 候选行为。
+5. **PATH**：混合大小写 Path/PATHEXT、自定义与缺省扩展名、命令已有扩展名、空/相对条目、去重、POSIX 分支；共享测试分别覆盖 POSIX/Windows 的 `env: {}` 与显式空 `PATH`，消费方回归覆盖 POSIX 无 `PATH` 不搜索 cwd；四个消费方保留各自验收谓词，并覆盖新的 Windows 候选行为。
 6. **现有 helper 复用**：现有 subagents/vision 文本行为测试不改期望，覆盖 string、多个 text block、非 text block 和分隔符；formatModelRef 的调用测试覆盖完整引用，spawn/attribution/usage/overview 测试固定缺字段回落和展示输出不变。
-7. **发布物**：exports 派生、缺任一导出、工具 probe 数据解析与来源判断；随后对全部八个消费方运行真实 pack/install/Pi 加载。
+7. **发布物**：exports 派生、缺任一导出、key/target 的显式子路径校验（含通配 key + 常量 target、通配/反斜杠 target 与非法路径段）、工具 probe 数据解析与来源判断（含 `..` sibling、Windows 大小写和 POSIX 反斜杠字面量）；随后对全部八个消费方运行真实 pack/install/Pi 加载。
 8. **全仓**：`pnpm test`、`pnpm typecheck`、`pnpm lint`、`pnpm run check:shared-deps`、`pnpm run check:host-deps`、`pnpm run check:license`、`pnpm run check:packed-shared`；Windows 与 Linux 均须通过 CI。
 
 ## Implementation batches

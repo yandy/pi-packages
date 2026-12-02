@@ -129,13 +129,14 @@ parser 对「不是对象、或缺少非空白字符串 `title`」的载荷返�
 - `enumeratePathCandidates(command, options?)` → 按探测顺序排列的候选路径
 - `PathCandidateOptions`：`env`、`platform`、`cwd`（默认都取当前进程）
 
-各平台一致规则：
+规则：
 
 - `PATH` 在 POSIX 按 `:` 分段，在 Windows 按 `;` 分段；Windows 环境变量名大小写无关（`Path` 即
   `PATH`），POSIX 按原样；
 - Windows 用 `PATHEXT`（缺省 `.COM;.EXE;.BAT;.CMD`）扩展每个候选，每个目录先放命令本身；命令本身
   已带扩展名（`playwright.cmd`）时不再叠加 `PATHEXT`；
-- 空条目表示 `cwd` 本身，相对条目相对 `cwd` 解析；`PATH` 为空或缺失等价于一个空条目；
+- 空条目或显式为空的 `PATH` 表示 `cwd` 本身，相对条目相对 `cwd` 解析；POSIX 缺少 `PATH` 时返回
+  空候选列表，Windows 缺少 `PATH` 时仍按一个空条目处理，因此探测 `cwd`；
 - 候选在 Windows 上按大小写无关去重，POSIX 上按原样去重；
 - `command` 为空时返回 `[]`。
 

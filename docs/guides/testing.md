@@ -109,8 +109,8 @@ expect(notify).toHaveBeenCalledWith("consolidated", "info");
 
 - **共享核心单测**：把所有外部性做成注入参数（`env` / `platform` / `cwd` / `signal` / `timeout` / `sanitize` / `onInvalid`），不读真实环境。Windows 语义（`Path` 大小写、`PATHEXT`、空条目与相对条目）用 `platform: "win32"` + 构造 `env` 在本地就能跑，不必等 CI。
 - **消费方集成测试**：用真实机制入口（`mkdtemp` 目录、fake timer、真实 `AbortController`），断言原有可观测行为不变；明确的行为修正（例如配置目录改为随宿主 `CONFIG_DIR_NAME`）必须有独立用例，不能被旧断言默默吸收。
-- **真实探针**：新增或变更消费方必须在 `scripts/checks/packed-shared.ts` 的 `CONSUMERS` 登记命令或工具，未登记会被 `unregisteredConsumers` 直接判失败。纯工具包无法用 `get_commands`，由临时 probe 扩展在同一 `pi` 进程读 `pi.getAllTools()`；两类探针都要求工具/命令来源位于隔离安装树。
-- **新增共享导出**：目标必须是 `pi-shared/package.json` 的显式字符串子路径——发布物校验从 `exports` 派生必需文件，非字符串或通配形态会被拒绝。
+- **真实探针**：新增或变更消费方必须在 `scripts/checks/packed-shared.ts` 的 `CONSUMERS` 登记命令或工具，未登记会被 `unregisteredConsumers` 直接判失败。纯工具包无法用 `get_commands`，由临时 probe 扩展在同一 `pi` 进程读 `pi.getAllTools()`；两类探针都要求工具/命令来源位于隔离安装树。工具来源 containment 按目标平台 `resolve` / `relative` 判断，Windows 大小写无关，POSIX 反斜杠不作分隔符。
+- **新增共享导出**：key 与 target 必须是 `pi-shared/package.json` 中非根、`./` 前缀的显式子路径，target 必须是字符串——发布物校验从 `exports` 派生必需文件，通配符、反斜杠、空/`.`/`..` 段或非字符串形态都会被拒绝。
 
 ---
 

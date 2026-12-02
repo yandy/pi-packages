@@ -492,7 +492,7 @@ pi-<name>/
 - `version` 固定为 `0.0.0`：共享代码随消费方版本发布，不参与版本编排；
 - 不加入 `publish.yml` 的 case 分支；registry 上不存在、也不需要存在这个包；
 - 保留 TS 源码发布形态：导出目标就是 `.ts` 源码，由宿主 jiti 加载；不引入 build / bundler / `dist` 入口；
-- `exports` 只用显式子路径（如 `./model`），避免根入口把以后所有模块一起 eager import；
+- `exports` 只用非根、`./` 前缀的显式子路径（如 `./model`），避免根入口把以后所有模块一起 eager import；key 与 target 均不得含 `*`、反斜杠或空/`.`/`..` 段；
 - 四个标准 scripts、`tsconfig.json`（继承 `../tsconfig.base.json`）与 `vitest.config.ts` 均与 Extension 相同；
 - 源码只放纯逻辑：不得 import 宿主提供包（见 [宿主提供包](#宿主提供包host-provided-packages)），不得保存跨调用 / 跨包状态（消费方安装后各有自己的模块根）；
 - README 必须写明「private、仅供本 monorepo 内部、不能单独安装」。
@@ -516,7 +516,7 @@ pi-<name>/
 
 发布物验收：消费方 tarball 必须包含 `node_modules/@yandy0725/pi-shared/package.json` 与它导出的源码，且不带宿主提供包副本（含依赖的 `node_modules` 里的嵌套副本）；由 `pnpm run check:packed-shared` 在本地与 publish 前用真实 tarball 安装 + 真实 `pi` 加载验证。workspace 链接下的单元测试不能替代该检查。
 
-该检查从 `pi-shared/package.json` 的 `exports` 派生 tarball 内的必需文件，因此新增导出必须是显式字符串子路径（非字符串、通配或不受支持的形态直接失败）。每个消费方至少要有一条真实加载探针：有 slash command 的包查 `get_commands`，纯工具包用临时 probe 扩展在同一真实 `pi` 进程里读 `pi.getAllTools()`，两者都要求来源路径位于隔离安装树内。声明了 `bundleDependencies` 却未在 `scripts/checks/packed-shared.ts` 的 `CONSUMERS` 登记的包会被 `unregisteredConsumers` 直接判失败。
+该检查从 `pi-shared/package.json` 的 `exports` 派生 tarball 内的必需文件，因此新增导出的 key 与 target 必须是非根、`./` 前缀的显式子路径，target 必须是字符串；通配符、反斜杠、空/`.`/`..` 段、非字符串或其它不受支持的形态直接失败。每个消费方至少要有一条真实加载探针：有 slash command 的包查 `get_commands`，纯工具包用临时 probe 扩展在同一真实 `pi` 进程里读 `pi.getAllTools()`，两者都要求来源路径位于隔离安装树内。声明了 `bundleDependencies` 却未在 `scripts/checks/packed-shared.ts` 的 `CONSUMERS` 登记的包会被 `unregisteredConsumers` 直接判失败。
 
 ### 共享模块调用规范
 
@@ -535,7 +535,7 @@ pi-<name>/
 
 - **配置**：不得再在包内写一套 `<dir>/<name>.json` 的 `readFileSync` + `JSON.parse` 骨架。全局目录必须传宿主 `getAgentDir()`（从而尊重 `PI_CODING_AGENT_DIR`），项目目录名必须传宿主 `CONFIG_DIR_NAME`——这是配置路径与宿主对齐的唯一来源。缓存、section 级合并、告警去重与写回仍在调用方组合（参考 `pi-coding-tools` 的 `(cachedConfig, cachedCwd)` 与 `pi-web-tools` 的 section 浅合并）；只读单层或带校验 / 原子写回的策略不接入该双层 API。
 - **事件与记录**：第一方扩展不得手写通道字符串、payload 结构，也不得把读到的东西直接当结构体断言。解析失败必须按 `undefined` 或文档化默认值处理，不得构造半有效对象再让下游去猜。对外仍是公开事件协议：第三方可以直接 emit，未知字段被忽略，协议演进遵守向后兼容；共享源码不提供跨版本 runtime 协商。
-- **PATH**：只共享候选枚举，不共享验收策略，也不得新增按平台复制 `PATH` / `PATHEXT` 规则的分支。默认基准是 `process.cwd()`，需要相对别的根解析时显式传 `cwd`。
+- **PATH**：只共享候选枚举，不共享验收策略，也不得新增按平台复制 `PATH` / `PATHEXT` 规则的分支。默认基准是 `process.cwd()`，需要相对别的根解析时显式传 `cwd`。POSIX 未设置 `PATH` 时无候选，显式空 `PATH` 与空条目仍解析到 cwd；Windows 未设置或显式空 `PATH` 都保留 cwd 候选。
 - **dialog**：需要本地 deadline / abort 结算的对话框统一走 `createDialogSettlement`；它只做本地结算，仍必须遵守 [UI 能力与跨模式降级](#ui-能力与跨模式降级) 的「弹对话框必须给 `timeout`」。不得复活已退役的 `notify:non-blocking-prompt`，也不得用 prompt-start 推断通知。
 - **模型引用**：完整 `provider/id` 的展示与可用性键用 `formatModelRef`；来源字段叫 `model` / `modelId` 时在调用点做显式适配，不要再内联一份 `` `${provider}/${id}` ``。缺字段回落与条件 guard 留在调用方。
 - **宿主 helper 优先**：与宿主包根公开 helper 语义一致时直接 import 宿主，不在本包建副本（例如 `contentText`，见 [宿主提供包](#宿主提供包host-provided-packages)）。

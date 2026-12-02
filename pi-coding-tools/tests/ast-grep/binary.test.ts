@@ -25,6 +25,8 @@ describe("ast-grep 平台包解析", () => {
 	});
 
 	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
 		rmSync(dir, { recursive: true, force: true });
 	});
 
@@ -55,6 +57,15 @@ describe("ast-grep 平台包解析", () => {
 		const path = findAstGrepPathSync();
 		expect(path).not.toBeNull();
 		expect(statSync(path as string).size).toBeGreaterThan(MIN_BINARY_SIZE_BYTES);
+	});
+
+	it.skipIf(process.platform === "win32")("POSIX PATH 缺失时不把 cwd 中的 ast-grep 当作 PATH 命中", () => {
+		const fromCwd = join(dir, "ast-grep");
+		writeFileSync(fromCwd, Buffer.alloc(MIN_BINARY_SIZE_BYTES + 1));
+		vi.spyOn(process, "cwd").mockReturnValue(dir);
+		vi.stubEnv("PATH", undefined);
+
+		expect(findAstGrepPathSync()).not.toBe(fromCwd);
 	});
 
 	// PATH 候选枚举已迁到共享 `./path-exec`；验收策略（exists + 最小体积）仍留在本包，

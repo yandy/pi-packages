@@ -11,6 +11,8 @@
  * 或宿主 `peerDependencies`，而单测跑在 workspace 里，看不到发布 manifest 的变化。
  */
 
+import { posix, win32 } from "node:path";
+
 import { SHARED_PACKAGE } from "./shared-deps.ts";
 
 export interface PackResult {
@@ -30,19 +32,24 @@ interface SharedExport {
 	file: string;
 }
 
-/** 把一个导出目标标准化为包内相对路径；越出包根的写法返回 `undefined`。 */
+/** 仅接受非根、`./` 前缀的显式子路径；通配、反斜杠和无效路径段都不受支持。 */
+function isExplicitSubpath(value: string): boolean {
+	if (!value.startsWith("./") || value.includes("*") || value.includes("\\")) return false;
+	const segments = value.slice(2).split("/");
+	return segments.every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+/** 把一个导出目标标准化为包内相对路径；非显式子路径返回 `undefined`。 */
 function exportFilePath(target: string): string | undefined {
-	if (!target.startsWith("./")) return undefined;
-	const file = target.slice(2);
-	if (file === "" || file.startsWith("/") || file.split("/").includes("..")) return undefined;
-	return file;
+	return isExplicitSubpath(target) ? target.slice(2) : undefined;
 }
 
 /**
  * 从共享 manifest 的 `exports` 派生 tarball 里必须存在的文件。
  *
  * 硬编码导出清单会在新增子路径时失效：漏打包的文件只有装出来的包才会暴露，所以必需文件必须由
- * `exports` 派生。非字符串目标（条件对象/数组）无法派生出具体文件，一律作为问题报出，不静默跳过。
+ * `exports` 派生。key 与 target 都仅支持非根、`./` 前缀的显式子路径；通配符、反斜杠和空/`.`/`..`
+ * 段直接拒绝。非字符串目标（条件对象/数组）无法派生出具体文件，也作为问题报出，不静默跳过。
  */
 function sharedExports(sharedManifest: unknown): { exports: SharedExport[]; problems: string[] } {
 	const problems: string[] = [];
@@ -59,6 +66,13 @@ function sharedExports(sharedManifest: unknown): { exports: SharedExport[]; prob
 	}
 
 	for (const [key, target] of Object.entries(exportsMap as Record<string, unknown>)) {
+		const validKey = isExplicitSubpath(key);
+		if (!validKey) {
+			problems.push(
+				`共享 manifest 的 exports key ${JSON.stringify(key)} 不是显式子路径` +
+					`（仅支持非根 "./" 子路径，不得含 "*"、反斜杠或空/"."/".." 段）`,
+			);
+		}
 		if (typeof target !== "string") {
 			problems.push(
 				`共享 manifest 的 exports["${key}"] 不是字符串目标（${JSON.stringify(target)}）：` +
@@ -68,10 +82,13 @@ function sharedExports(sharedManifest: unknown): { exports: SharedExport[]; prob
 		}
 		const file = exportFilePath(target);
 		if (file === undefined) {
-			problems.push(`共享 manifest 的 exports["${key}"] = "${target}" 不是包内相对路径（须以 "./" 开头且不越出包根）`);
+			problems.push(
+				`共享 manifest 的 exports["${key}"] = "${target}" 不是包内相对路径` +
+					`（仅支持非根 "./" 显式子路径，不得含 "*"、反斜杠或空/"."/".." 段）`,
+			);
 			continue;
 		}
-		exportsList.push({ key, file });
+		if (validKey) exportsList.push({ key, file });
 	}
 
 	if (exportsList.length === 0 && problems.length === 0) {
@@ -233,22 +250,22 @@ export function validatePackedShared(packResult: unknown, sourceManifest: unknow
 	return problems;
 }
 
-/** 把路径统一成可比较形式：Windows 同时归一化反斜杠与大小写。 */
-function comparablePath(path: string, platform: NodeJS.Platform): string {
-	const slashed = path.replace(/\\/g, "/");
-	return platform === "win32" ? slashed.toLowerCase() : slashed;
-}
-
 /**
  * `child` 是否位于 `parent` 目录内（含 `parent` 自身）。
  *
- * 不能直接用 `startsWith(parent)`：`…/pi-vision-tools-evil` 也会命中 `…/pi-vision-tools`，
- * 而工具来源正是靠这个前缀判断来证明它来自隔离安装。
+ * 按目标平台先 `resolve` 再 `relative`，因此 `..` 逃逸和不同 Windows 盘符不会被字符串前缀误接受。
+ * Windows 比较大小写无关；POSIX 使用 posix API，反斜杠始终是文件名字面量而不是分隔符。
  */
 function isInsideDir(parent: string, child: string, platform: NodeJS.Platform): boolean {
-	const normalizedParent = comparablePath(parent, platform).replace(/\/+$/, "");
-	const normalizedChild = comparablePath(child, platform);
-	return normalizedChild === normalizedParent || normalizedChild.startsWith(`${normalizedParent}/`);
+	const path = platform === "win32" ? win32 : posix;
+	let resolvedParent = path.resolve(parent);
+	let resolvedChild = path.resolve(child);
+	if (platform === "win32") {
+		resolvedParent = resolvedParent.toLowerCase();
+		resolvedChild = resolvedChild.toLowerCase();
+	}
+	const relative = path.relative(resolvedParent, resolvedChild);
+	return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 /** 一条工具探针记录：工具名 + 注册该工具的扩展文件路径（`sourceInfo` 缺失时没有路径）。 */

@@ -114,11 +114,66 @@ describe("validatePackedShared", () => {
 		expect(problems[0]).toContain("不是字符串");
 	});
 
+	it("rejects a wildcard export key even when its target is constant", () => {
+		const manifest = sharedManifest();
+		manifest.exports = { "./*": "./src/model.ts" };
+
+		const problems = validatePackedShared(packResult(), sourceManifest(), manifest);
+
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain('exports key "./*"');
+		expect(problems[0]).toContain("显式子路径");
+	});
+
+	it("rejects a wildcard export target before checking literal files", () => {
+		const manifest = sharedManifest();
+		manifest.exports = { "./model": "./src/*.ts" };
+
+		const problems = validatePackedShared(packResult(), sourceManifest(), manifest);
+
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain('exports["./model"]');
+		expect(problems[0]).toContain("不是包内相对路径");
+	});
+
+	it("rejects a backslash export target", () => {
+		const manifest = sharedManifest();
+		manifest.exports = { "./model": String.raw`./src\model.ts` };
+
+		const problems = validatePackedShared(packResult(), sourceManifest(), manifest);
+
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain('exports["./model"]');
+		expect(problems[0]).toContain("不是包内相对路径");
+	});
+
+	it.each([
+		["the root export", "."],
+		["the ./ root export", "./"],
+		["a key without the ./ prefix", "model"],
+		["a key containing a backslash", String.raw`./mod\el`],
+		["a key with an empty segment", "./src//model"],
+		["a key with a current-directory segment", "./src/./model"],
+		["a key with a parent-directory segment", "./src/../model"],
+	])("rejects %s", (_description, key) => {
+		const manifest = sharedManifest();
+		manifest.exports = { [key]: "./src/model.ts" };
+
+		const problems = validatePackedShared(packResult(), sourceManifest(), manifest);
+
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain("exports key");
+		expect(problems[0]).toContain("显式子路径");
+	});
+
 	it.each([
 		["a shared manifest without exports", undefined, "缺少 exports"],
 		["exports that is not a subpath map", ["./src/model.ts"], "不是子路径映射对象"],
 		["an export target without the ./ prefix", { "./model": "src/model.ts" }, "不是包内相对路径"],
 		["an export target escaping the package root", { "./model": "./../src/model.ts" }, "不是包内相对路径"],
+		["an export target with an empty segment", { "./model": "./src//model.ts" }, "不是包内相对路径"],
+		["an export target with a current-directory segment", { "./model": "./src/./model.ts" }, "不是包内相对路径"],
+		["an export target with a parent-directory segment", { "./model": "./src/../model.ts" }, "不是包内相对路径"],
 		["an exports map without any entry", {}, "没有任何字符串目标"],
 	])("rejects %s", (_description, exportsMap, fragment) => {
 		const manifest = sharedManifest();

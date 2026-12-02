@@ -51,6 +51,14 @@ describe("tool storage detection", () => {
 		expect(plan).not.toHaveProperty("env");
 	});
 
+	it.skipIf(process.platform === "win32")("does not search the workspace when POSIX PATH is missing", () => {
+		const path = join(workspace, "uv");
+		writeFileSync(path, "");
+		chmodSync(path, 0o755);
+
+		expect(detect({}).profiles).toEqual([]);
+	});
+
 	it("detects uv without executing the candidate", () => {
 		const marker = join(dir, "executed");
 		executable("uv", marker);

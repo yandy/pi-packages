@@ -141,15 +141,16 @@ imports, and no accept policy.
 - `enumeratePathCandidates(command, options?)` → candidate paths in probe order
 - `PathCandidateOptions`: `env`, `platform`, `cwd` (each defaults to the current process)
 
-Rules, identical on every platform:
+Rules:
 
 - `PATH` is split on `:` on POSIX and on `;` on Windows; Windows environment variable names are
   matched case-insensitively (`Path` is `PATH`), POSIX names are not;
 - Windows expands each candidate with `PATHEXT` (default `.COM;.EXE;.BAT;.CMD`), putting the bare
   command first per directory; a command that already carries an extension (`playwright.cmd`) is
   never stacked with `PATHEXT`;
-- an empty entry means `cwd` itself and a relative entry resolves against `cwd`; an empty or absent
-  `PATH` is one empty entry;
+- an empty entry or an explicitly empty `PATH` means `cwd` itself, and a relative entry resolves
+  against `cwd`; on POSIX a missing `PATH` returns no candidates, while on Windows it remains one
+  empty entry and therefore probes `cwd`;
 - candidates are deduplicated Windows-case-insensitively and POSIX-verbatim;
 - an empty `command` returns `[]`.
 

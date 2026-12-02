@@ -127,6 +127,28 @@ describe("validateToolProbe", () => {
 
 		expect(validateToolProbe(payload, ["describe_image"], INSTALL_DIR, "linux")).toHaveLength(1);
 	});
+
+	it("rejects a .. sibling after normalizing POSIX paths", () => {
+		const payload = probePayload([{ name: "describe_image", path: `${INSTALL_DIR}/../outside/index.ts` }]);
+
+		expect(validateToolProbe(payload, ["describe_image"], INSTALL_DIR, "linux")).toHaveLength(1);
+	});
+
+	it("does not treat backslashes as path separators on POSIX", () => {
+		// 反斜杠属于路径段字面量；改写成 `/` 会把一个树外 sibling 错认成树内路径。
+		const payload = probePayload([{ name: "describe_image", path: String.raw`${INSTALL_DIR}\..\outside\index.ts` }]);
+
+		expect(validateToolProbe(payload, ["describe_image"], INSTALL_DIR, "linux")).toHaveLength(1);
+	});
+
+	it("rejects a .. sibling after normalizing Windows paths", () => {
+		const installDir = String.raw`C:\Temp\agent\npm\node_modules\@yandy0725\pi-vision-tools`;
+		const payload = probePayload([
+			{ name: "describe_image", path: String.raw`C:\Temp\agent\npm\node_modules\@yandy0725\pi-vision-tools\..\pi-vision-tools-evil\index.ts` },
+		]);
+
+		expect(validateToolProbe(payload, ["describe_image"], installDir, "win32")).toHaveLength(1);
+	});
 });
 
 /** 假子进程：`waitForProbeOutput` 只用到 `exit`/`error` 事件、`off` 与 `exitCode`。 */

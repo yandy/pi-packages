@@ -63,16 +63,17 @@ describe("enumeratePathCandidates on POSIX", () => {
 			env: { Path: "/opt/a" },
 		});
 
-		expect(candidates).toEqual([posix.join("/work", "uv")]);
+		expect(candidates).toEqual([]);
 	});
 
-	it("treats an empty or missing PATH value as a single empty entry", () => {
+	it("treats an explicitly empty PATH value as a single empty entry", () => {
 		expect(enumeratePathCandidates("uv", { platform: "linux", cwd: "/work", env: { PATH: "" } })).toEqual([
 			posix.join("/work", "uv"),
 		]);
-		expect(enumeratePathCandidates("uv", { platform: "linux", cwd: "/work", env: {} })).toEqual([
-			posix.join("/work", "uv"),
-		]);
+	});
+
+	it("returns no candidates when PATH is missing", () => {
+		expect(enumeratePathCandidates("uv", { platform: "linux", cwd: "/work", env: {} })).toEqual([]);
 	});
 });
 
@@ -150,11 +151,14 @@ describe("enumeratePathCandidates on Windows", () => {
 		expect(candidates).toEqual(winList("C:\\Tools", "pnpm", "pnpm.CMD"));
 	});
 
-	it("treats an empty PATH value as a single empty entry", () => {
+	it.each([
+		["an explicitly empty PATH value", { PATH: "" }],
+		["a missing PATH value", {}],
+	])("treats %s as a single empty entry", (_description, env) => {
 		const candidates = enumeratePathCandidates("pnpm.exe", {
 			platform: "win32",
 			cwd: WIN_CWD,
-			env: { PATH: "" },
+			env,
 		});
 
 		expect(candidates).toEqual(winList(WIN_CWD, "pnpm.exe"));

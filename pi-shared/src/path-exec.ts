@@ -7,10 +7,10 @@
  * owns only the candidate list — it never touches the filesystem, never caches a result and
  * never validates a candidate, so a caller's accept policy stays visible at the call site.
  *
- * The rules are the same on every platform, which is the point: before this module existed
- * each caller re-implemented them and Windows lost on some copies (a `Path`-cased variable
- * was ignored, `PATHEXT` was replaced by a hardcoded `.exe` list, relative `PATH` entries
- * were joined onto a different base than the caller's workspace).
+ * The lookup rules are centralized here: before this module existed each caller re-implemented
+ * them and Windows lost on some copies (a `Path`-cased variable was ignored, `PATHEXT` was
+ * replaced by a hardcoded `.exe` list, relative `PATH` entries were joined onto a different base
+ * than the caller's workspace).
  *
  * - `PATH` is split on `:` on POSIX and on `;` on Windows. Windows environment variable
  *   names are matched case-insensitively (`pAtH` is `PATH`), POSIX names are not.
@@ -20,8 +20,9 @@
  *   `playwright.cmd.CMD`, a name that never exists.
  * - An empty entry means the `cwd` itself and a relative entry resolves against `cwd`.
  *   `cwd` defaults to `process.cwd()`; callers that resolve against a different root (the
- *   sandbox tool-storage passes the canonical workspace) pass it explicitly. An empty or
- *   absent `PATH` value is one empty entry, applied uniformly on both platforms.
+ *   sandbox tool-storage passes the canonical workspace) pass it explicitly. An explicitly empty
+ *   `PATH` is one empty entry. A missing `PATH` produces no candidates on POSIX, while Windows
+ *   retains its command-search behavior and treats it as one empty entry.
  * - Candidates are deduplicated Windows-case-insensitively and POSIX-verbatim, so a
  *   `PATH` that lists the same directory twice or in two spellings is probed once.
  */
@@ -81,7 +82,7 @@ function windowsNames(command: string, pathext: string | undefined): string[] {
  * Enumerate the paths a `PATH` lookup would probe for `command`, in probe order.
  *
  * Pure: no `fs` calls, no caching, no host imports, and no opinion about which candidate
- * is acceptable. Returns an empty array only when `command` is empty.
+ * is acceptable. Returns an empty array when `command` is empty or POSIX `PATH` is missing.
  */
 export function enumeratePathCandidates(command: string, options: PathCandidateOptions = {}): string[] {
 	if (command.length === 0) return [];
@@ -91,9 +92,13 @@ export function enumeratePathCandidates(command: string, options: PathCandidateO
 	const isWindows = platform === "win32";
 	const path = isWindows ? win32 : posix;
 
+	const pathValue = envValue(env, "PATH", isWindows);
+	// POSIX has no PATH search list when PATH is unset. Only an explicitly empty value is an
+	// empty entry (the cwd); Windows deliberately retains cwd probing for both unset and empty.
+	if (pathValue === undefined && !isWindows) return [];
+
 	const names = isWindows ? windowsNames(command, envValue(env, "PATHEXT", true)) : [command];
-	// An empty PATH value is a single zero-length entry, which POSIX defines as the cwd.
-	const entries = (envValue(env, "PATH", isWindows) ?? "").split(isWindows ? ";" : ":");
+	const entries = (pathValue ?? "").split(isWindows ? ";" : ":");
 	const seen = new Set<string>();
 	const candidates: string[] = [];
 	for (const entry of entries) {
