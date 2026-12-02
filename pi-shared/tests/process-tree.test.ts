@@ -7,7 +7,9 @@ import { Writable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+	buildWindowsCommandLine,
 	processGroupAlive,
+	quoteWindowsShellArg,
 	reapTree,
 	runTracked,
 	TrackedProcessError,
@@ -68,6 +70,34 @@ afterEach(() => {
 // 进程组断言只在 POSIX 运行；Windows 用下面的真实 Node 后代断言 taskkill /T 的树回收。
 const posixIt = process.platform === "win32" ? it.skip : it;
 const windowsIt = process.platform === "win32" ? it : it.skip;
+
+describe("Windows shell argument quoting", () => {
+	it.each([
+		{ name: "empty argument", argument: "", expected: '""' },
+		{ name: "plain argument", argument: "plain", expected: '"plain"' },
+		{
+			name: "spaces",
+			argument: "C:\\Users\\John Doe\\Temp",
+			expected: '"C:\\Users\\John Doe\\Temp"',
+		},
+		{ name: "internal quotes", argument: 'say "hello"', expected: '"say ""hello"""' },
+		{
+			name: "backslashes before an internal quote",
+			argument: String.raw`a\"b`,
+			expected: String.raw`"a\\""b"`,
+		},
+		{ name: "trailing backslash", argument: "C:\\Temp\\", expected: '"C:\\Temp\\\\"' },
+		{ name: "cmd metacharacters", argument: "a & b ^ c | d", expected: '"a & b ^ c | d"' },
+	])("quotes $name", ({ argument, expected }) => {
+		expect(quoteWindowsShellArg(argument)).toBe(expected);
+	});
+
+	it("quotes the command and every argument in one command line", () => {
+		expect(buildWindowsCommandLine("C:\\Program Files\\nodejs\\node.exe", ["-e", "process.exit(3)"])).toBe(
+			'"C:\\Program Files\\nodejs\\node.exe" "-e" "process.exit(3)"',
+		);
+	});
+});
 
 describe("runTracked", () => {
 	it("collects stdout and the exit status of a finished command", async () => {

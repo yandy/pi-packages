@@ -47,18 +47,50 @@ function delay(ms) {
 }
 
 /**
+ * 把一个参数编码为 cmd.exe 命令行中的单个参数。
+ *
+ * 内部引号翻倍，保证 cmd.exe 的引号状态保持配对；引号前与末尾的反斜杠也翻倍，
+ * 避免子进程按 Windows CRT 规则把定界引号当成转义后的字面引号。
+ */
+export function quoteWindowsShellArg(argument) {
+	let quoted = '"';
+	let backslashes = 0;
+	for (const char of String(argument)) {
+		if (char === "\\") {
+			backslashes += 1;
+			continue;
+		}
+		if (char === '"') {
+			quoted += `${"\\".repeat(backslashes * 2)}""`;
+		} else {
+			quoted += "\\".repeat(backslashes) + char;
+		}
+		backslashes = 0;
+	}
+	return `${quoted}${"\\".repeat(backslashes * 2)}"`;
+}
+
+/** 构造 Windows shell:true 所需的完整命令行；Node 不再自行拼接未转义的 args。 */
+export function buildWindowsCommandLine(command, args) {
+	return [command, ...args].map((argument) => quoteWindowsShellArg(argument)).join(" ");
+}
+
+/**
  * 启动一个可追踪的进程：POSIX 独立进程组，Windows 走 shell（`pnpm` 是 `.cmd`）。
  *
  * stdout/stderr 始终按字符串累积，调用方既可以用 `output()` 事后取全文，也可以自己再挂
  * `data` 监听做流式解析（RPC 步骤就是这样读 JSON 行的）。
  */
 export function spawnTracked(command, args, options = {}) {
-	const child = spawn(command, args, {
+	const spawnOptions = {
 		stdio: ["pipe", "pipe", "pipe"],
 		detached: !IS_WINDOWS,
 		shell: IS_WINDOWS,
 		...options,
-	});
+	};
+	const child = IS_WINDOWS && spawnOptions.shell
+		? spawn(buildWindowsCommandLine(command, args), spawnOptions)
+		: spawn(command, args, spawnOptions);
 	let stdout = "";
 	let stderr = "";
 	child.stdout?.setEncoding("utf8");
