@@ -4,7 +4,6 @@ import { join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertWriteAllowed, canonicalizeTarget, FenceDenialError, isWithinRoots } from "../src/fence";
 import { escalationHintMarker } from "../src/escalation";
-import { defaultTmpRoots } from "../src/policy";
 
 /**
  * Windows 上创建符号链接需要特权（开发者模式或管理员），且 junction / 8.3 短名 / 大小写不敏感
@@ -18,16 +17,20 @@ let ws: string;
 let outside: string;
 // 注意：wsWrite 必须在 beforeEach 里构造——模块层构造会固化当时的 ws（undefined），
 // 旧实现用 statSync 的 try/catch 静默吞掉 undefined 根，掩盖了这几条测试从未跑过工作区根。
-let wsWrite: { mode: "workspace-write"; workspaceRoot: string };
+let wsWrite: { mode: "workspace-write"; workspaceRoot: string; tempRoot: string };
+/** 注入的会话 temp 根（spec 2026-12-02 §2）：dir/temp。dir/outside 是它的兄弟目录，真·围栏外。 */
+let temp: string;
 
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "fence-"));
 	// NOTE: 目录先建再 realpath——realpathSync.native 对不存在的路径抛 ENOENT。
 	mkdirSync(join(dir, "ws"), { recursive: true });
 	mkdirSync(join(dir, "outside"), { recursive: true });
+	mkdirSync(join(dir, "temp"));
+	temp = realpathSync.native(join(dir, "temp"));
 	ws = realpathSync.native(join(dir, "ws"));
 	outside = realpathSync.native(join(dir, "outside"));
-	wsWrite = { mode: "workspace-write", workspaceRoot: ws };
+	wsWrite = { mode: "workspace-write", workspaceRoot: ws, tempRoot: temp };
 });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
@@ -71,26 +74,21 @@ describe("assertWriteAllowed", () => {
 	it("allows inside the workspace, including missing tails", () => {
 		expect(() => assertWriteAllowed(join(ws, "new/dir/file.txt"), wsWrite)).not.toThrow();
 	});
-	it("allows every platform tmp root (defaultTmpRoots) and os.tmpdir()", () => {
-		// 平台无关：不写字面 "/tmp"——win32 的 tmp 可写根只有 os.tmpdir()（%TEMP%），字面 "/tmp" 在那里
-		// 应当被拒绝（这正是本用例在 Windows 上曾失败的原因）。缺省 tmp 根由 defaultTmpRoots(platform) 推导。
-		for (const root of defaultTmpRoots(process.platform)) {
-			expect(() => assertWriteAllowed(join(canonicalizeTarget(root), "sbx-test-x"), wsWrite)).not.toThrow();
-		}
-		expect(() => assertWriteAllowed(join(canonicalizeTarget(tmpdir()), "sbx-test-x"), wsWrite)).not.toThrow();
+	// 会话 temp 根是唯一 temp 可写根：宿主 os.tmpdir() 本身不再可写，只有显式注入的 tempRoot 是。
+	it("grants the session temp root and denies the host temp dir outside it", () => {
+		expect(() => assertWriteAllowed(join(temp, "sbx-test-x"), wsWrite)).not.toThrow();
+		expect(() => assertWriteAllowed(join(canonicalizeTarget(tmpdir()), `sbx-test-x-${process.pid}`), wsWrite)).toThrow(FenceDenialError);
 	});
 	// win32 跳过：建 symlink 需特权（开发者模式/管理员）；Windows 侧围栏逃逸由 tests/win32/e2e.test.ts 覆盖。
 	it.skipIf(isWin32)("denies outside with marker + hint (Review Focus #1: symlink escape)", () => {
-		// 逃逸目标必须是真·围栏外的既有目录：dir/outside 落在 os.tmpdir() 下，而 tmpdir()
-		// 是 workspace-write 的可写根（spec §4），指过去会被合法放行；计划 Review Focus #1
-		// 指定 /etc。尾部故意不存在（计划原文"目标不存在"），否则整条路径可被 realpath 解出。
+		// 逃逸目标用 /etc：它在工作区与会话 temp 根之外。尾部故意不存在（计划原文"目标不存在"），否则整条路径可被 realpath 解出。
 		symlinkSync(realpathSync.native("/etc"), join(ws, "link"));
 		let err: unknown;
 		try { assertWriteAllowed(join(ws, "link", "sbx-nonexistent-probe"), wsWrite); } catch (e) { err = e; }
 		expect(err).toBeInstanceOf(FenceDenialError);
 		const msg = (err as Error).message;
 		expect(msg).toContain("[sandbox: file access denied under workspace-write mode]");
-		expect(msg).toContain(escalationHintMarker("operation"));
+		expect(msg).toContain(escalationHintMarker("operation", temp));
 	});
 	// win32 跳过：建 symlink 需特权（开发者模式/管理员）；Windows 侧围栏逃逸由 tests/win32/e2e.test.ts 覆盖。
 	it.skipIf(isWin32)("denies a dangling final-component symlink pointing outside (Ruling 7: P1 escape)", () => {
@@ -110,7 +108,7 @@ describe("assertWriteAllowed", () => {
 		expect(() => assertWriteAllowed(join(ws, "dangling-in"), wsWrite)).not.toThrow();
 	});
 	it("read-only denies everything, even inside the workspace", () => {
-		expect(() => assertWriteAllowed(join(ws, "f"), { mode: "read-only", workspaceRoot: ws })).toThrow(FenceDenialError);
+		expect(() => assertWriteAllowed(join(ws, "f"), { mode: "read-only", workspaceRoot: ws, tempRoot: temp })).toThrow(FenceDenialError);
 	});
 	it("danger-full-access allows anywhere", () => {
 		expect(() => assertWriteAllowed("/etc/hosts", { mode: "danger-full-access", workspaceRoot: ws })).not.toThrow();
@@ -174,9 +172,8 @@ describe("win32 containment", () => {
 	});
 
 	it("honours the injected case sensitivity in the fence policy", () => {
-		// 偏差：计划原稿用字面 "C:\..." 路径，但 Linux 上 canonicalizeTarget 会把它们按
-		// POSIX 相对路径拼到 cwd 下（必然拒绝）；且 dir/outside 落在 tmpdir() 这个可写根下，
-		// deny 用例需 _tmpRoots: [] 才是真·围栏外。改用真实目录 + 仅大小写不同的根拼写，
+		// 字面 "C:\..." 路径在 Linux 上会被 canonicalizeTarget 按 POSIX 相对路径拼到 cwd 下
+		// （必然拒绝），所以用真实目录 + 仅大小写不同的根拼写；dir/outside 在注入的 tempRoot 之外。
 		// 覆盖同一条注入链路（canonicalizeTarget → writableRoots → isWithinRoots）。
 		const caseFlippedWs = ws.toUpperCase();
 		expect(caseFlippedWs).not.toBe(ws); // mkdtemp 前缀 "fence-" 保证大小写翻转后拼写必变
@@ -184,7 +181,7 @@ describe("win32 containment", () => {
 			mode: "workspace-write" as const,
 			workspaceRoot: caseFlippedWs,
 			caseSensitive: false,
-			_tmpRoots: [] as readonly string[],
+			tempRoot: temp,
 		};
 		expect(() => assertWriteAllowed(join(ws, "file.txt"), policy)).not.toThrow();
 		expect(() => assertWriteAllowed(join(outside, "file.txt"), policy)).toThrowError(/file access denied/);
@@ -265,15 +262,13 @@ describe("identity fallback robustness", () => {
 });
 
 describe("extraRoots", () => {
-	// 偏差（计划原稿用例未传 _tmpRoots）：extra/outside 都建在 os.tmpdir() 下，而 tmpdir()
-	// 是 workspace-write 的默认可写根——不注入空 _tmpRoots 时“根外仍拒”与 symlink 逃逸断言
-	// 必失败（tmp 根会替 extraRoots 放行）。注入空 tmp 根使判定只依赖 ws + extraRoots，
-	// 与本文件既有围栏用例（honours the injected case sensitivity）同款（testing.md「参数注入」）。
+	// extra/outside 都建在 os.tmpdir() 下；注入的会话 temp 根（dir/temp）不是它们的祖先，
+	// 判定只依赖 ws + tempRoot + extraRoots（testing.md「参数注入」）。
 	it("workspace-write: 额外根内可写，根外仍拒", () => {
 		const extra = mkdtempSync(join(tmpdir(), "fence-extra-"));
 		const outside = mkdtempSync(join(tmpdir(), "fence-outside-"));
 		try {
-			const policy = { mode: "workspace-write" as const, workspaceRoot: ws, _tmpRoots: [] as readonly string[], extraRoots: [extra] };
+			const policy = { mode: "workspace-write" as const, workspaceRoot: ws, tempRoot: temp, extraRoots: [extra] };
 			expect(() => assertWriteAllowed(join(extra, "ok.txt"), policy)).not.toThrow();
 			expect(() => assertWriteAllowed(join(outside, "no.txt"), policy)).toThrow(FenceDenialError);
 		} finally {
@@ -282,7 +277,7 @@ describe("extraRoots", () => {
 		}
 	});
 	it("read-only 忽略额外根", () => {
-		expect(() => assertWriteAllowed(join(ws, "f"), { mode: "read-only", workspaceRoot: ws, extraRoots: [ws] }))
+		expect(() => assertWriteAllowed(join(ws, "f"), { mode: "read-only", workspaceRoot: ws, tempRoot: temp, extraRoots: [ws] }))
 			.toThrow(FenceDenialError);
 	});
 	it.skipIf(process.platform === "win32")("额外根内的 symlink 指向根外时被拒", () => {
@@ -290,7 +285,7 @@ describe("extraRoots", () => {
 		const outside = mkdtempSync(join(tmpdir(), "fence-outside-"));
 		try {
 			symlinkSync(outside, join(extra, "escape"));
-			expect(() => assertWriteAllowed(join(extra, "escape", "x.txt"), { mode: "workspace-write", workspaceRoot: ws, _tmpRoots: [], extraRoots: [extra] }))
+			expect(() => assertWriteAllowed(join(extra, "escape", "x.txt"), { mode: "workspace-write", workspaceRoot: ws, tempRoot: temp, extraRoots: [extra] }))
 				.toThrow(FenceDenialError);
 		} finally {
 			rmSync(extra, { recursive: true, force: true });

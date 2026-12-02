@@ -5,8 +5,8 @@ import { writableRoots, type SandboxMode } from "./policy";
 
 /** fs 写围栏拒绝：message 携带模型可见的双行标记（spec §7）。 */
 export class FenceDenialError extends Error {
-	constructor(path: string, mode: SandboxMode) {
-		super(`${sandboxDenialMarker(mode)}\n${escalationHintMarker("operation")}\npath: ${path}`);
+	constructor(path: string, mode: SandboxMode, tempRoot: string) {
+		super(`${sandboxDenialMarker(mode)}\n${escalationHintMarker("operation", tempRoot)}\npath: ${path}`);
 		this.name = "FenceDenialError";
 	}
 }
@@ -172,21 +172,23 @@ export interface FencePolicy {
 	workspaceRoot: string;
 	/** 测试注入（testing.md「参数注入」）：围栏比较是否大小写敏感；生产不传，缺省按 process.platform 推导。 */
 	caseSensitive?: boolean;
-	/** 测试注入（testing.md「参数注入」）：替换缺省 tmp 根（`defaultTmpRoots()`：win32 仅 `os.tmpdir()`，其余 `"/tmp"` + `os.tmpdir()`）；生产不传。 */
-	_tmpRoots?: readonly string[];
+	/** 会话 temp 根（spec 2026-12-02 §2）：workspace-write 下唯一的 temp 可写根。 */
+	tempRoot: string;
 	/** workspace-write 下追加的可写根（生产来自 extraWritableDirs 配置）。 */
 	extraRoots?: readonly string[];
 }
 
 /**
  * 校验一个写路径。danger-full-access 放行；read-only 全拒；workspace-write
- * 要求 canonicalizeTarget 后落在 writableRoots 内。违规抛 FenceDenialError。
+ * 要求 canonicalizeTarget 后落在 writableRoots（workspace + 会话 temp 根 + extraRoots）内。
+ * 违规抛 FenceDenialError。
  * 调用方（tools.ts）传入的是已对 cwd 解析的路径；此处 resolvePath 兜底相对路径。
  */
 export function assertWriteAllowed(absPath: string, policy: FencePolicy): void {
 	if (policy.mode === "danger-full-access") return;
-	const roots = writableRoots(policy.mode, policy.workspaceRoot, policy._tmpRoots, policy.extraRoots);
+	const roots = writableRoots(policy.mode, policy.workspaceRoot, policy.tempRoot, policy.extraRoots);
 	const target = canonicalizeTarget(absPath);
 	const caseSensitive = policy.caseSensitive ?? process.platform !== "win32";
-	if (!isWithinRoots(target, roots, caseSensitive)) throw new FenceDenialError(resolvePath(absPath), policy.mode);
+	if (!isWithinRoots(target, roots, caseSensitive))
+		throw new FenceDenialError(resolvePath(absPath), policy.mode, policy.tempRoot);
 }

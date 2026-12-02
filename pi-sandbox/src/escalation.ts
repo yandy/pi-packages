@@ -132,9 +132,11 @@ export function sandboxDenialMarker(mode: SandboxMode): string {
 /**
  * 随拒绝下发的同轮提示（按需付费）：先给"不用提权的出路"（可写根），再给提权配方——
  * nudge 放在决策点，不依赖模型回忆工具描述（常态提示预算见 tools.ts 的提示预算说明）。
+ * 可写根点名会话 temp 根的真实路径（spec 2026-12-02 §7）：模型据此直接改写落点，
+ * 不必先探测 `$TMPDIR`。
  */
-export function escalationHintMarker(subject: "command" | "operation"): string {
-	return `[sandbox: escalation available — writable here: the workspace + /tmp; retry this exact ${subject} once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]`;
+export function escalationHintMarker(subject: "command" | "operation", tempRoot: string): string {
+	return `[sandbox: escalation available — writable here: the workspace + the session temp dir ${tempRoot}; retry this exact ${subject} once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]`;
 }
 
 /**
