@@ -149,27 +149,55 @@ describe("createDialogSettlement local cancellation", () => {
 		expect(external.listenerCount).toBe(0);
 	});
 
-	it("records the reason and aborts the derived controller before exposing cancellation", async () => {
-		vi.useFakeTimers();
-		const settlement = createDialogSettlement({ timeout: 100 });
-		const observations: Array<{ reason: string | undefined; cancellationVisible: boolean }> = [];
-		let cancellationVisible = false;
-		const pending = settlement
-			.run((opts) => {
-				opts.signal.addEventListener("abort", () => {
-					observations.push({ reason: settlement.reason, cancellationVisible });
+	it("records the reason and aborts the derived controller before resolving local cancellation", async () => {
+		const external = new AbortController();
+		const settlement = createDialogSettlement({ signal: external.signal });
+		const host = deferred<string>();
+		const observations: string[] = [];
+		const NativePromise = globalThis.Promise;
+		const observingPromise = new Proxy(NativePromise, {
+			construct(target, args, newTarget) {
+				const executor = args[0] as (
+					resolve: (value: unknown) => void,
+					reject: (reason?: unknown) => void,
+				) => void;
+				return Reflect.construct(
+					target,
+					[
+						(resolve: (value: unknown) => void, reject: (reason?: unknown) => void) => {
+							executor(
+								(value) => {
+									observations.push("local resolve");
+									resolve(value);
+								},
+								reject,
+							);
+						},
+					],
+					newTarget,
+				);
+			},
+		});
+
+		// Observe only the synchronous stack that constructs and settles the local outcome Promise.
+		const pending = (() => {
+			vi.stubGlobal("Promise", observingPromise);
+			try {
+				const result = settlement.run((opts) => {
+					opts.signal.addEventListener("abort", () => {
+						observations.push(`derived abort: ${settlement.reason}`);
+					});
+					return host.promise;
 				});
-				return new Promise<string>(() => {});
-			})
-			.then((outcome) => {
-				cancellationVisible = true;
-				return outcome;
-			});
+				external.abort();
+				return result;
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		})();
 
-		await vi.advanceTimersByTimeAsync(100);
-
-		await expect(pending).resolves.toEqual({ status: "cancelled", reason: "timeout" });
-		expect(observations).toEqual([{ reason: "timeout", cancellationVisible: false }]);
+		expect(observations).toEqual(["derived abort: abort", "local resolve"]);
+		await expect(pending).resolves.toEqual({ status: "cancelled", reason: "abort" });
 	});
 
 	it("keeps local cancellation when the host rejects synchronously inside its abort listener", async () => {
@@ -234,26 +262,37 @@ describe("createDialogSettlement local cancellation", () => {
 		}
 	});
 
-	it.each(["timeout", "abort"] as const)("keeps the first local reason when the first reason is %s", async (first) => {
-		vi.useFakeTimers();
-		const external = fakeSignal();
-		const settlement = createDialogSettlement({ signal: external.signal, timeout: 100 });
-		const call = vi.fn(() => new Promise<string>(() => {}));
-		const pending = settlement.run(call);
+	it.each(["timeout", "abort"] as const)(
+		"keeps the first local reason when the first reason is %s and the second reenters",
+		async (first) => {
+			vi.useFakeTimers();
+			const external = fakeSignal();
+			const settlement = createDialogSettlement({ signal: external.signal, timeout: 100 });
+			const call = vi.fn((opts: { signal: AbortSignal }) => {
+				opts.signal.addEventListener(
+					"abort",
+					() => {
+						// Reenter cancel before the first run settles and cleans up its timer/listener.
+						if (first === "timeout") external.abort();
+						else vi.advanceTimersByTime(100);
+					},
+					{ once: true },
+				);
+				return new Promise<string>(() => {});
+			});
+			const pending = settlement.run(call);
 
-		if (first === "timeout") await vi.advanceTimersByTimeAsync(100);
-		else external.abort();
-		await expect(pending).resolves.toEqual({ status: "cancelled", reason: first });
+			if (first === "timeout") await vi.advanceTimersByTimeAsync(100);
+			else external.abort();
 
-		if (first === "timeout") external.abort();
-		else await vi.advanceTimersByTimeAsync(100);
-		await expect(settlement.run(call)).resolves.toEqual({ status: "cancelled", reason: first });
-
-		expect(call).toHaveBeenCalledTimes(1);
-		expect(settlement.reason).toBe(first);
-		expect(external.listenerCount).toBe(0);
-		expect(vi.getTimerCount()).toBe(0);
-	});
+			await expect(pending).resolves.toEqual({ status: "cancelled", reason: first });
+			await expect(settlement.run(call)).resolves.toEqual({ status: "cancelled", reason: first });
+			expect(call).toHaveBeenCalledTimes(1);
+			expect(settlement.reason).toBe(first);
+			expect(external.listenerCount).toBe(0);
+			expect(vi.getTimerCount()).toBe(0);
+		},
+	);
 });
 
 describe("createDialogSettlement sequential runs and cleanup", () => {
