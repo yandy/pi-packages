@@ -3201,6 +3201,30 @@ describe("ask_user", () => {
 			expect(result.details.response).toBeNull();
 		});
 
+		it("reuses one derived signal across sequential select rounds", async () => {
+			const tool = await setupTool();
+			const host = scriptedSelect(["Red", "Done"]);
+
+			await tool.execute(
+				"tool-call-id",
+				{
+					question: "Pick colors",
+					options: ["Red", "Blue"],
+					allowMultiple: true,
+					allowFreeform: false,
+					allowComment: false,
+					timeout: 5000,
+				},
+				undefined,
+				undefined,
+				{ hasUI: true, cwd: "/tmp/project", ui: makeUI({ custom: async () => undefined, select: host.select }) },
+			);
+
+			expect(host.calls).toHaveLength(2);
+			expect(host.calls[1]?.opts.signal).toBe(host.calls[0]?.opts.signal);
+			expect(host.calls[0]?.opts.signal.aborted).toBe(false);
+		});
+
 		it("passes the timeout and an abort signal to every select round", async () => {
 			const tool = await setupTool();
 			const host = scriptedSelect(["Red", "Done"]);

@@ -380,6 +380,31 @@ describe("runApprovalDialog：两步式（select → Deny 后可选 input）", (
 		expect(input).not.toHaveBeenCalled();
 	});
 
+	it("理由步重新武装完整 deadline，而不是沿用 select 的剩余时间", async () => {
+		vi.useFakeTimers();
+		let answerSelect: ((value: string | undefined) => void) | undefined;
+		const { port, input } = fakePort({
+			mode: "rpc",
+			select: () =>
+				new Promise<string | undefined>((resolve) => {
+					answerSelect = resolve;
+				}),
+			input: () => never(),
+		});
+		const state = track(runApprovalDialog(port, REQUEST));
+
+		await vi.advanceTimersByTimeAsync(100_000);
+		if (answerSelect === undefined) throw new Error("select must be pending before its answer");
+		answerSelect(APPROVAL_DENY);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(input).toHaveBeenCalledTimes(1);
+
+		await vi.advanceTimersByTimeAsync(NON_TUI_APPROVAL_DEADLINE_MS - 1);
+		expect(state.done).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(state.value).toEqual({ choice: undefined });
+	});
+
 	it("理由步本地 deadline 到期 → 整次审批 cancelled（不退化成「Deny、无理由」）", async () => {
 		vi.useFakeTimers();
 		const { port } = fakePort({ mode: "rpc", select: async () => APPROVAL_DENY, input: () => never() });

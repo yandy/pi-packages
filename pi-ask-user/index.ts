@@ -30,6 +30,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { loadLayeredConfig } from "@yandy0725/pi-shared/config";
+import { createDialogSettlement, type DialogCallOptions, type DialogCancelReason } from "@yandy0725/pi-shared/dialog";
 import { NOTIFY_REQUEST, type NotifyRequest } from "@yandy0725/pi-shared/notify-contract";
 import { Type } from "typebox";
 import {
@@ -1578,99 +1579,25 @@ class AskComponent extends Container {
 	}
 }
 
-/** 传给宿主 dialog 的结算选项（pi `ExtensionUIDialogOptions` 的子集）。 */
-interface DialogCallOptions {
-	signal: AbortSignal;
-	timeout?: number;
-}
-
+/** ask_user 的领域适配：本地 cancelled 映射为原来的 undefined，其余语义由共享核心结算。 */
 interface DialogGuard {
 	/** 本次提问的自动结算上限；undefined 表示不设上限。 */
 	readonly timeout: number | undefined;
 	/** 工具自行结算的原因；undefined = 宿主正常应答（含用户主动取消）。 */
-	readonly reason: "timeout" | "abort" | undefined;
+	readonly reason: DialogCancelReason | undefined;
 	run<T>(call: (opts: DialogCallOptions) => Promise<T>): Promise<T | undefined>;
 }
 
-/**
- * 给一次 dialog 提问接上本地结算通道（issue #246）。
- *
- * 宿主 RPC 的 `createDialogPromise` 只在 `opts.timeout` / `opts.signal` 存在时才注册定时器与
- * abort 监听；两者都缺时，promise 只有收到 `extension_ui_response` 才结算。因此三条通道同时接上：
- * 1. timeout 透传给宿主（宿主可显示倒计时并自行收尾）；
- * 2. 工具 signal 透传给宿主（abort 时关闭弹窗），并在本地 race 同一 signal；
- * 3. 本地 deadline 定时器与宿主 promise race——宿主完全忽略 opts 时工具仍能结算。
- * 超时会 abort 传给宿主的 signal，让守规矩的宿主撤掉自己的弹窗；工具 signal 不受影响。
- *
- * 本地结算拥有最终裁决权（issue #255）：宿主可能在 abort listener 里同步 reject，
- * 也可能在本地取消之后才 resolve/reject。因此宿主 promise 的每次结算都先看已记录的原因，
- * 一旦本地取消成立，结果就固定为本地取消，迟到的值/异常一律被忽略（异常也被这条链消费，
- * 不会变成 unhandled rejection）。没有本地原因时，宿主异常照旧抛出，不会被吞成用户取消。
- */
-const DIALOG_LOCAL_CANCEL = Symbol("ask_user.localCancel");
-
-type DialogLocalCancel = typeof DIALOG_LOCAL_CANCEL;
-
 function createDialogGuard(signal: AbortSignal | undefined, timeout: number | undefined): DialogGuard {
-	let reason: "timeout" | "abort" | undefined;
+	const settlement = createDialogSettlement({ signal, timeout });
 	return {
-		timeout,
+		timeout: settlement.timeout,
 		get reason() {
-			return reason;
+			return settlement.reason;
 		},
 		async run<T>(call: (opts: DialogCallOptions) => Promise<T>): Promise<T | undefined> {
-			if (signal?.aborted) {
-				// 首个原因即最终原因：后到的 abort 不得把 timeout 改写成 abort。
-				reason ??= "abort";
-				return undefined;
-			}
-			// 本次提问已在更早的轮次本地结算：不再开新的对话框。
-			if (reason !== undefined) return undefined;
-			const controller = new AbortController();
-			let settleLocal: ((value: DialogLocalCancel) => void) | undefined;
-			// 直接参与 race，不套 `.then`：本地取消不需要额外的 microtask 才能被 race 看见。
-			const localCancel = new Promise<DialogLocalCancel>((resolve) => {
-				settleLocal = resolve;
-			});
-			// 本轮自己的结算开关：整次提问的 reason 不该兼任本轮是否已取消。
-			let settledLocally = false;
-			const cancelLocally = (next: "timeout" | "abort") => {
-				if (settledLocally) return;
-				settledLocally = true;
-				// 先记录原因：abort listener 里同步 reject 的宿主走的也是同一条判定。
-				reason ??= next;
-				controller.abort();
-				settleLocal?.(DIALOG_LOCAL_CANCEL);
-			};
-			const onAbort = () => cancelLocally("abort");
-			signal?.addEventListener("abort", onAbort, { once: true });
-			const hasDeadline = timeout !== undefined && timeout > 0;
-			const timer = hasDeadline ? setTimeout(() => cancelLocally("timeout"), timeout) : undefined;
-			try {
-				const opts: DialogCallOptions = hasDeadline
-					? { signal: controller.signal, timeout }
-					: { signal: controller.signal };
-				// 立即订阅宿主 promise：本地取消后迟到的 resolve / reject 都落在这条链上。
-				let host: Promise<T | DialogLocalCancel>;
-				try {
-					host = call(opts).then(
-						(value): T | DialogLocalCancel => (reason === undefined ? value : DIALOG_LOCAL_CANCEL),
-						(error): T | DialogLocalCancel => {
-							if (reason !== undefined) return DIALOG_LOCAL_CANCEL;
-							throw error;
-						},
-					);
-				} catch (error) {
-					// 同步抛错同样让位于已记录的本地取消；没有本地原因时它是真实宿主故障。
-					if (reason !== undefined) return undefined;
-					throw error;
-				}
-				const outcome = await Promise.race([host, localCancel]);
-				return outcome === DIALOG_LOCAL_CANCEL ? undefined : outcome;
-			} finally {
-				if (timer !== undefined) clearTimeout(timer);
-				signal?.removeEventListener("abort", onAbort);
-			}
+			const outcome = await settlement.run(call);
+			return outcome.status === "answered" ? outcome.value : undefined;
 		},
 	};
 }
