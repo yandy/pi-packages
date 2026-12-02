@@ -41,6 +41,19 @@ export function resetPermissionStateForTests(): void {
 	delete (globalThis as Record<symbol, unknown>)[PERMISSION_STATE_KEY];
 }
 
+/**
+ * 防御性读取会话 id：缺失、非字符串或抛错都归为 null（fail-closed）。tools.ts（denial 记账、会话 temp 根）
+ * 与 /permission 的状态行共用同一份读取，不各写一套。
+ */
+export function readSessionId(ctx: { sessionManager?: { getSessionId(): string } } | undefined): string | null {
+	try {
+		const sessionId = ctx?.sessionManager?.getSessionId();
+		return typeof sessionId === "string" && sessionId.trim().length > 0 ? sessionId.trim() : null;
+	} catch {
+		return null;
+	}
+}
+
 export interface PermissionCommandDeps {
 	state: PermissionState;
 	/** 生成状态块：effective mode 及来源、选中 runner 与 enforcement、workspace root。

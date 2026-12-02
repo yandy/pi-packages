@@ -91,8 +91,16 @@ describe("端到端（包内）：子会话提权 → 父会话弹窗 → 一次
 				throw new Error("本判例不应 spawn 任何进程");
 			}) as never,
 			selected: { runner: "bwrap" as const, enforcement: "full" as const },
-			// testing.md 参数注入：把 tmp 可写根钉在测试目录内，于是 dir/outside 成为真·围栏外
-			_tmpRoots: [fakeTmpDir],
+			// testing.md 参数注入：会话 temp 根钉在 fakeTmpDir/<会话 id> 下，于是 dir/outside 成为真·围栏外
+			sessionTemp: {
+				path: (sessionId: string | null) => join(fakeTmpDir, sessionId ?? "process"),
+				ensure: (sessionId: string | null) => {
+					const root = join(fakeTmpDir, sessionId ?? "process");
+					mkdirSync(root, { recursive: true });
+					return root;
+				},
+				dispose: () => {},
+			},
 			_toolStorageRoots: [],
 		};
 		const { write } = createSandboxTools(deps);

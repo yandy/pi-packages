@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { homedir, tmpdir } from "node:os";
@@ -6,7 +6,9 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NOTIFY_REQUEST } from "@yandy0725/pi-shared/notify-contract";
 import { createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition } from "@earendil-works/pi-coding-agent";
-import { createSandboxTools, ESCALATION_PROPS, resolveCall, resolveCallMode } from "../src/tools";
+import { createSandboxTools, ESCALATION_PROPS, resolveCall, resolveCallMode, TEMP_GUIDELINE } from "../src/tools";
+import { FenceDenialError } from "../src/fence";
+import { SessionTempError, type SessionTemp } from "../src/session-temp";
 import { canonicalizeTarget, isWithinRoots } from "../src/fence";
 import { writableRoots } from "../src/policy";
 import { createPermissionState, processPermissionState } from "../src/permission";
@@ -56,14 +58,29 @@ function makeDeps(overrides: Partial<Parameters<typeof createSandboxTools>[0]> =
 			permission: createPermissionState(),
 			spawnFn,
 			selected: { runner: "bwrap" as const, enforcement: "full" as const },
-			// 测试注入（testing.md 参数注入）：把 tmp 可写根钉在测试目录内，
-			// 于是 dir/outside 成为真·围栏外——判例无需触碰真实 HOME 或 /etc。
-			_tmpRoots: [fakeTmpDir],
+			// 测试注入（testing.md 参数注入）：会话 temp 根钉在 fakeTmpDir/<sessionId> 下，
+			// 于是 dir/outside 成为真·围栏外——判例无需触碰真实 HOME、/etc 或真实的会话 temp 基目录。
+			sessionTemp: makeFakeSessionTemp(),
 			_toolStorageRoots: [],
 			...overrides,
 		},
 		child,
 		spawnFn,
+	};
+}
+
+/** 测试用 SessionTemp：根在 fakeTmpDir/<sessionId> 下，ensure 时创建；dispose 可断言。 */
+function makeFakeSessionTemp(overrides: Partial<SessionTemp> = {}): SessionTemp {
+	const rootOf = (sessionId: string | null) => join(fakeTmpDir, sessionId ?? "process");
+	return {
+		path: rootOf,
+		ensure: vi.fn((sessionId: string | null) => {
+			const root = rootOf(sessionId);
+			mkdirSync(root, { recursive: true });
+			return root;
+		}),
+		dispose: vi.fn(),
+		...overrides,
 	};
 }
 
@@ -170,8 +187,9 @@ describe("createSandboxTools schemas", () => {
 		for (const tool of [bash, write, edit]) {
 			expect(tool.description).toContain("omit escalation (or JSON null) by default");
 			expect(tool.description).toContain("proactive requests are rate-limited");
-			// tmp 根：win32 只有 os.tmpdir()，没有 /tmp（fence.ts 的 defaultTmpRoots）；措辞不点名具体路径。
-			expect(tool.description).toContain("OS temp dir");
+			// temp 根是会话私有目录（spec 2026-12-02 §7）：措辞用 $TMPDIR 指代，不点名宿主 temp 路径。
+			expect(tool.description).toContain("the session temp dir ($TMPDIR)");
+			expect(tool.description).not.toContain("OS temp dir");
 			expect(tool.description).not.toContain("/tmp");
 			// 旧版把这套协议写进每个 description（×3 重复）：不许回潮。
 			expect(tool.description).not.toContain("Writes outside the permitted roots are denied");
@@ -179,11 +197,11 @@ describe("createSandboxTools schemas", () => {
 		}
 		// /tmp 已 bind 宿主（2026-10-01 决策）→ 常驻面不再需要任何 /tmp 专属措辞。
 		for (const tool of [bash, write, edit]) expect(tool.description).not.toContain("tmpfs");
-		// 预算回归闸（β′）：三个工具的常驻增量合计 ≤ 560 chars（当前 540，改前 1281 / 首稿 546）。
+		// 预算回归闸（β′）：三个工具的常驻增量合计 ≤ 620 chars（当前 597；改前 1281 / 首稿 546）。
 		const added = [bash, write, edit].flatMap((t) =>
 			t.description.split("\n").filter((l) => l.startsWith("Sandbox:")),
 		);
-		expect(added.join("").length).toBeLessThanOrEqual(560);
+		expect(added.join("").length).toBeLessThanOrEqual(620);
 	});
 	it("keeps base promptSnippet/promptGuidelines and schema options (Ruling 15)", () => {
 		const { deps } = makeDeps();
@@ -389,7 +407,7 @@ describe("write tool fence + escalation wiring", () => {
 	it("write outside workspace: throws carrying marker + hint", async () => {
 		const { deps } = makeDeps();
 		const { write } = createSandboxTools(deps);
-		// 注入 _tmpRoots 后 dir/outside 是真·围栏外；assertWriteAllowed 在任何落盘前即抛，
+		// 注入会话 temp 根后 dir/outside 是真·围栏外；assertWriteAllowed 在任何落盘前即抛，
 		// 所以这里不会真的产生文件（尾部文件名故意不存在）。
 		const outside = join(outsideDir, `denied-${process.pid}.txt`);
 		await expect(write.execute("call-2", { path: outside, content: "x" }, undefined, undefined, toolCtx()))
@@ -431,7 +449,7 @@ describe("write tool fence + escalation wiring", () => {
 	it("fence sees pi-resolved paths: ~-form path escaping the workspace is denied (Ruling 14)", async () => {
 		const { deps } = makeDeps();
 		const { write } = createSandboxTools(deps);
-		// ~ 必须展开到真实 HOME（判例要的就是 ~ 形态）：注入 _tmpRoots 后 tmpdir() 不再自动可写，
+		// ~ 必须展开到真实 HOME（判例要的就是 ~ 形态）：tmp 根只有注入的会话 temp 目录，宿主 tmpdir() 不可写，
 		// 故无论 HOME 落在哪都在围栏外。该写被拒，不会落盘。
 		const name = `sbx-tilde-${process.pid}-${Date.now()}.txt`;
 		await expect(write.execute("call-6", { path: `~/${name}`, content: "x" }, undefined, undefined, toolCtx()))
@@ -1036,7 +1054,7 @@ describe("双轨准入（denial 快速通道 + 主动提权令牌桶）", () => 
 		// 短名（RUNNER~1）而 realpath 是长名，若判定链路把两种形态混入就会漂移——失败时消息
 		// 携带全部判定输入（canonical 目标、生效 roots、tmpdir、平台），把放行归因钉死到一层。
 		const canonical = canonicalizeTarget(outside);
-		const roots = writableRoots("workspace-write", deps.cwd, deps._tmpRoots);
+		const roots = writableRoots("workspace-write", deps.cwd, join(fakeTmpDir, TEST_SESSION));
 		const verdict = isWithinRoots(canonical, roots, process.platform !== "win32");
 		// 失败时的身份证据：roots 与 target 祖先链的 dev:ino —— 若出现相同身份即身份回退命中，
 		// 若身份各异则判定来自词法分支。工具调用前先暴露，避免事后无法重现。
@@ -1842,5 +1860,87 @@ describe("审批桌面通知请求", () => {
 		);
 		expect(parentAnnounce).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("parent notification"));
 		expect(childEmit).not.toHaveBeenCalled();
+	});
+});
+
+// spec 2026-12-02 §4/§5：每次模型发起的工具调用先 ensure 会话 temp 根，再把它交给 runner / 围栏与子进程 env。
+describe("session temp wiring", () => {
+	it("bash ensures the session temp dir with the ctx session id before spawning, then grants it to the runner and the env", async () => {
+		const { deps, child, spawnFn } = makeDeps();
+		const { bash } = createSandboxTools(deps);
+		const p = bash.execute("t-session-1", { command: "true" }, undefined, undefined, toolCtx());
+		await vi.waitFor(() => {
+			expect(spawnFn).toHaveBeenCalled();
+		});
+		child.emit("close", 0, undefined);
+		await p;
+		const ensure = deps.sessionTemp.ensure as ReturnType<typeof vi.fn>;
+		expect(ensure).toHaveBeenCalledTimes(1);
+		expect(ensure).toHaveBeenCalledWith(TEST_SESSION);
+		// ensure 必须先于 spawn：根不存在时 runner（bwrap --bind / landlock --rw）装配即失败。
+		expect(ensure.mock.invocationCallOrder[0]).toBeLessThan(spawnFn.mock.invocationCallOrder[0]);
+		const root = join(fakeTmpDir, TEST_SESSION);
+		expect(lstatSync(root).isDirectory()).toBe(true);
+		const [, argv, options] = spawnFn.mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
+		expect(argv[argv.indexOf("--bind") + 1]).toBe(root);
+		expect(argv).not.toContain("/tmp");
+		expect(options.env).toMatchObject({ TMPDIR: root, TMP: root, TEMP: root });
+	});
+
+	it("danger-full-access keeps the raw argv but still points the env at the session temp dir", async () => {
+		const { deps, child, spawnFn } = makeDeps({ getConfig: () => ({ ...DEFAULT_SANDBOX_CONFIG, mode: "danger-full-access" }) });
+		const { bash } = createSandboxTools(deps);
+		const p = bash.execute("t-session-2", { command: "true" }, undefined, undefined, toolCtx());
+		await vi.waitFor(() => {
+			expect(spawnFn).toHaveBeenCalled();
+		});
+		child.emit("close", 0, undefined);
+		await p;
+		const [program, argv, options] = spawnFn.mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
+		expect(program).toBe("bash");
+		expect(argv).toEqual(["-c", "true"]);
+		expect(options.env).toMatchObject({ TMPDIR: join(fakeTmpDir, TEST_SESSION) });
+	});
+
+	it("write and edit treat the session temp dir as writable, and the denial hint names it", async () => {
+		const { deps } = makeDeps();
+		const { write, edit } = createSandboxTools(deps);
+		const root = join(fakeTmpDir, TEST_SESSION);
+		const target = join(root, "notes.txt");
+		await write.execute("w-session-1", { path: target, content: "hello" }, undefined, undefined, toolCtx());
+		expect(readFileSync(target, "utf-8")).toBe("hello");
+		await edit.execute("e-session-1", { path: target, edits: [{ oldText: "hello", newText: "goodbye" }] }, undefined, undefined, toolCtx());
+		expect(readFileSync(target, "utf-8")).toBe("goodbye");
+		const outside = join(outsideDir, `session-denied-${process.pid}.txt`);
+		let message = "";
+		try {
+			await write.execute("w-session-2", { path: outside, content: "x" }, undefined, undefined, toolCtx());
+		} catch (error) {
+			expect(error).toBeInstanceOf(FenceDenialError);
+			message = (error as Error).message;
+		}
+		expect(message).toContain("the session temp dir " + root);
+		expect(existsSync(outside)).toBe(false);
+	});
+
+	it("a failing ensure means the command was NOT executed", async () => {
+		const { deps, spawnFn } = makeDeps({
+			sessionTemp: makeFakeSessionTemp({ ensure: vi.fn(() => { throw new SessionTempError("/gone", "EACCES"); }) }),
+		});
+		const { bash, write } = createSandboxTools(deps);
+		await expect(bash.execute("t-session-3", { command: "true" }, undefined, undefined, toolCtx())).rejects.toThrow(SessionTempError);
+		await expect(write.execute("w-session-3", { path: join(fakeTmpDir, TEST_SESSION, "x.txt"), content: "x" }, undefined, undefined, toolCtx())).rejects.toThrow(/the command was NOT executed/);
+		expect(spawnFn).not.toHaveBeenCalled();
+		expect(existsSync(join(fakeTmpDir, TEST_SESSION))).toBe(false);
+	});
+
+	it("TEMP_GUIDELINE is one shared guideline on bash, write and edit", () => {
+		const { deps } = makeDeps();
+		const { bash, write, edit } = createSandboxTools(deps);
+		for (const tool of [bash, write, edit]) {
+			expect(tool.promptGuidelines?.filter((g) => g === TEMP_GUIDELINE)).toHaveLength(1);
+		}
+		expect(TEMP_GUIDELINE).toContain("$TMPDIR");
+		expect(TEMP_GUIDELINE).toContain("not escalation");
 	});
 });
