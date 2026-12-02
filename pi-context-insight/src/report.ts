@@ -8,6 +8,7 @@ interface HostActions {
 }
 
 import { SessionManager as SessionManagerClass } from "@earendil-works/pi-coding-agent";
+import { parseSubagentRecordData, SUBAGENT_RECORD_CUSTOM_TYPE } from "@yandy0725/pi-shared/subagent-contract";
 import { type CommandReport, collectCommands } from "./activity/commands";
 import { aggregateFiles, collectFileOps, type FileRow, type FileSort } from "./activity/files";
 import { aggregateTools, collectToolExecutions, type ToolRow } from "./activity/tools";
@@ -359,12 +360,6 @@ function childSessionOf(
 	};
 }
 
-function isLifetime(value: unknown): value is { input: number; output: number; cacheWrite: number } {
-	if (typeof value !== "object" || value === null) return false;
-	const usage = value as Record<string, unknown>;
-	return ["input", "output", "cacheWrite"].every((key) => typeof usage[key] === "number" && Number.isFinite(usage[key]));
-}
-
 function trimSessionId(value: string | undefined): string | undefined {
 	if (value === undefined) return undefined;
 	return value.endsWith(".jsonl") ? basename(value, ".jsonl") : value;
@@ -373,25 +368,12 @@ function trimSessionId(value: string | undefined): string | undefined {
 function parseSubagentRecords(entries: readonly SessionEntry[]): SubagentRecord[] {
 	const records: SubagentRecord[] = [];
 	for (const entry of entries) {
-		if (entry.type !== "custom" || entry.customType !== "subagents:record") continue;
-		const data = (entry.data ?? {}) as Record<string, unknown>;
-		if (typeof data.id !== "string" || typeof data.status !== "string") continue;
-		records.push({
-			id: data.id,
-			type: typeof data.type === "string" ? data.type : "unknown",
-			description: typeof data.description === "string" ? data.description : data.id,
-			status: data.status,
-			...(typeof data.result === "string" ? { result: data.result } : {}),
-			...(typeof data.error === "string" ? { error: data.error } : {}),
-			startedAt: typeof data.startedAt === "number" ? data.startedAt : Date.parse(entry.timestamp),
-			...(typeof data.completedAt === "number" ? { completedAt: data.completedAt } : {}),
-			...(typeof data.toolUses === "number" ? { toolUses: data.toolUses } : {}),
-			...(typeof data.modelName === "string" ? { modelName: data.modelName } : {}),
-			...(typeof data.thinking === "string" ? { thinking: data.thinking } : {}),
-			...(typeof data.outputFile === "string" ? { outputFile: data.outputFile } : {}),
-			...(isLifetime(data.lifetimeUsage) ? { lifetimeUsage: data.lifetimeUsage } : {}),
-			...(typeof data.lifetimeCost === "number" ? { lifetimeCost: data.lifetimeCost } : {}),
-		});
+		if (entry.type !== "custom" || entry.customType !== SUBAGENT_RECORD_CUSTOM_TYPE) continue;
+		// 共享 parser 负责脏载荷：缺 id/status 的记录被跳过，可选字段要么入表、要么用文档化默认值；
+		// `startedAt` 回落用条目自身的时间戳（报告里不允许出现 NaN）。
+		const parsed = parseSubagentRecordData(entry.data, Date.parse(entry.timestamp));
+		if (parsed === undefined) continue;
+		records.push(parsed);
 	}
 	return records;
 }

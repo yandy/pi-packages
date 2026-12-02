@@ -1,12 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-	type ChildLifecyclePublisher,
-	createChildLifecyclePublisher,
 	SUBAGENT_CHILD_COMPLETED,
 	SUBAGENT_CHILD_DISPOSED,
 	SUBAGENT_CHILD_SESSION_CREATED,
 	SUBAGENT_CHILD_SPAWNING,
-} from "../../src/lifecycle/child-lifecycle";
+} from "@yandy0725/pi-shared/subagent-contract";
+import { type ChildLifecyclePublisher, createChildLifecyclePublisher } from "../../src/lifecycle/child-lifecycle";
 
 function setup(): {
 	emit: ReturnType<typeof vi.fn>;
@@ -73,12 +72,5 @@ describe("createChildLifecyclePublisher", () => {
 		expect(emit).toHaveBeenCalledWith(SUBAGENT_CHILD_DISPOSED, {
 			sessionId: "child-session-abc",
 		});
-	});
-
-	it("exposes the canonical channel-name strings", () => {
-		expect(SUBAGENT_CHILD_SPAWNING).toBe("subagents:child:spawning");
-		expect(SUBAGENT_CHILD_SESSION_CREATED).toBe("subagents:child:session-created");
-		expect(SUBAGENT_CHILD_COMPLETED).toBe("subagents:child:completed");
-		expect(SUBAGENT_CHILD_DISPOSED).toBe("subagents:child:disposed");
 	});
 });

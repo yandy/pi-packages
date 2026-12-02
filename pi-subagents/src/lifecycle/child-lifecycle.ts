@@ -1,70 +1,26 @@
 /**
- * child-lifecycle.ts — Child-execution lifecycle event contract and publisher.
+ * child-lifecycle.ts — Child-execution lifecycle publisher.
  *
  * The core publishes its child-execution lifecycle as ordered events on the Pi
  * event bus; reactive consumers (permissions, telemetry, UI) subscribe rather
- * than the core reaching out to them (ADR 0002). This module owns the channel
- * names, payload shapes, and the publisher that emits them.
+ * than the core reaching out to them (ADR 0002). The channel names and payload
+ * shapes live in `@yandy0725/pi-shared/subagent-contract` so that consumers in
+ * other packages cannot drift from the producer.
  *
  * The publisher takes an injected `emit` callback so this module stays free of
  * Pi SDK imports — `index.ts` wires it to `pi.events.emit`.
  */
 
-/** Emitted at the start of a child run, before the session is created. */
-export const SUBAGENT_CHILD_SPAWNING = "subagents:child:spawning";
-
-/**
- * Emitted after the child session is created, immediately before
- * `bindExtensions()`. Carries the child session id consumers need to register
- * the session in `SubagentSessionRegistry`. Subscribers must register
- * synchronously so the entry lands before binding proceeds (see ADR 0002 /
- * the event-bus synchronous-dispatch guarantee).
- */
-export const SUBAGENT_CHILD_SESSION_CREATED = "subagents:child:session-created";
-
-/** Emitted after the child's prompt resolves (normal, steered, or aborted). */
-export const SUBAGENT_CHILD_COMPLETED = "subagents:child:completed";
-
-/**
- * Emitted when the child's **session record** is torn down — the eviction sweep
- * (`SubagentManager.cleanup()`), `clearCompleted()` on session start/switch, or
- * the manager's `dispose()` on session shutdown — and immediately when binding a
- * freshly created session fails. It does **not** fire when a run finishes: a
- * completed agent keeps its session (and this registration) until one of the
- * above happens, so subscribers must treat it as teardown, not per-run cleanup.
- * For per-run completion use `SUBAGENT_CHILD_COMPLETED`.
- */
-export const SUBAGENT_CHILD_DISPOSED = "subagents:child:disposed";
-
-/** Payload for `subagents:child:spawning`. */
-export interface ChildSpawningEvent {
-	agentName: string;
-	parentSessionId?: string;
-}
-
-/** Payload for `subagents:child:session-created`. */
-export interface ChildSessionCreatedEvent {
-	/** Child session id — the registry key. Unique per child; concurrent
-	 * siblings of the same parent occupy distinct keys. */
-	sessionId: string;
-	parentSessionId?: string;
-}
-
-/** Payload for `subagents:child:completed`. */
-export interface ChildCompletedEvent {
-	sessionDir: string;
-	agentName: string;
-	/** True if the run was hard-aborted (max turns + grace exceeded). */
-	aborted: boolean;
-	/** True if the run was steered to wrap up (soft turn limit) but finished. */
-	steered: boolean;
-}
-
-/** Payload for `subagents:child:disposed`. */
-export interface ChildDisposedEvent {
-	/** Child session id — the registry key. Must match `session-created`. */
-	sessionId: string;
-}
+import {
+	type ChildCompletedEvent,
+	type ChildDisposedEvent,
+	type ChildSessionCreatedEvent,
+	type ChildSpawningEvent,
+	SUBAGENT_CHILD_COMPLETED,
+	SUBAGENT_CHILD_DISPOSED,
+	SUBAGENT_CHILD_SESSION_CREATED,
+	SUBAGENT_CHILD_SPAWNING,
+} from "@yandy0725/pi-shared/subagent-contract";
 
 /** Narrow emit seam — injected, never imports the Pi SDK. */
 export type LifecycleEmit = (channel: string, data: unknown) => void;

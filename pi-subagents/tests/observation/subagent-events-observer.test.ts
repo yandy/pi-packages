@@ -1,3 +1,4 @@
+import { parseSubagentRecordData, SUBAGENT_RECORD_CUSTOM_TYPE } from "@yandy0725/pi-shared/subagent-contract";
 import { describe, expect, it, vi } from "vitest";
 import type { NotificationSystem } from "../../src/observation/notification";
 import { SubagentEventsObserver } from "../../src/observation/subagent-events-observer";
@@ -102,13 +103,48 @@ describe("SubagentEventsObserver", () => {
 
 			observer.onSubagentCompleted(record);
 
-			expect(appendEntry).toHaveBeenCalledExactlyOnceWith("subagents:record", {
+			expect(appendEntry).toHaveBeenCalledExactlyOnceWith(SUBAGENT_RECORD_CUSTOM_TYPE, {
 				id: "agent-2",
 				type: "Explore",
 				description: "explore code",
 				status: "completed",
 				result: "found it",
 				error: undefined,
+				startedAt: 1000,
+				completedAt: 2000,
+				toolUses: 3,
+				modelName: "haiku",
+				thinking: "high",
+				outputFile: record.outputFile,
+				lifetimeUsage: { input: 500, output: 500, cacheWrite: 0 },
+				lifetimeCost: 0.1234,
+			});
+		});
+
+		it("persists a payload the shared record parser reads back without loss", () => {
+			const { observer, appendEntry } = makeObserver();
+			const record = createTestSubagent({
+				id: "agent-3",
+				type: "Explore",
+				description: "explore code",
+				status: "completed",
+				result: "found it",
+				startedAt: 1000,
+				completedAt: 2000,
+				invocation: { runInBackground: true, modelName: "haiku", thinking: "high" },
+				lifetimeUsage: { input: 500, output: 500, cacheWrite: 0, cost: { total: 0.1234 } },
+			});
+
+			observer.onSubagentCompleted(record);
+
+			const [customType, data] = appendEntry.mock.calls[0] ?? [];
+			expect(customType).toBe("subagents:record");
+			expect(parseSubagentRecordData(data, 999)).toEqual({
+				id: "agent-3",
+				type: "Explore",
+				description: "explore code",
+				status: "completed",
+				result: "found it",
 				startedAt: 1000,
 				completedAt: 2000,
 				toolUses: 3,

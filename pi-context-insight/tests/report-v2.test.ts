@@ -1,3 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { buildReport } from "../src/report";
 import { fakeContext } from "./helpers/ctx";
@@ -20,6 +25,9 @@ function session() {
 		assistantEntry({ content: [{ type: "text", text: "answer" }], usage: usage(100, 10, 0, 0, 0.1), timestamp: 3 }),
 	];
 }
+
+/** 固定条目时间戳：记录级 `startedAt` 回落值就是它。 */
+const ENTRY_TIMESTAMP = "2026-01-01T00:00:05.000Z";
 
 describe("buildReport", () => {
 	it("assembles a schema-2 report with steps and items", () => {
@@ -66,5 +74,87 @@ describe("buildReport", () => {
 		const report = buildReport(fakeContext({ entries }), { mode: "full", lang: "en" });
 		expect(report.warnings.map((warning) => warning.key)).toContain("warning.noSystem");
 		expect(report.kpis.modelCalls).toBe(1);
+	});
+
+	it("skips malformed subagent records instead of reporting on half-valid data", () => {
+		resetEntryIds();
+		let seq = 0;
+		const customEntry = (data: unknown): SessionEntry =>
+			({
+				type: "custom",
+				id: `r${++seq}`,
+				parentId: null,
+				timestamp: ENTRY_TIMESTAMP,
+				customType: "subagents:record",
+				data,
+			}) as SessionEntry;
+		const entries = [
+			...session(),
+			// 缺 id / 空白 id：无法作为家族键
+			customEntry({ status: "completed", startedAt: 1, outputFile: "/tasks/no-id.jsonl" }),
+			customEntry({ id: "  ", status: "completed", startedAt: 1, outputFile: "/tasks/blank-id.jsonl" }),
+			// 缺 status / 空白 status / 非对象载荷
+			customEntry({ id: "no-status", startedAt: 1, outputFile: "/tasks/no-status.jsonl" }),
+			customEntry({ id: "blank-status", status: "\n", outputFile: "/tasks/blank-status.jsonl" }),
+			customEntry(null),
+			customEntry([{ id: "array-payload", status: "completed" }]),
+			// 正对照：合法记录仍要被收下（告警证明它进入家族收集，只是子会话文件不存在）
+			customEntry({ id: "ok", status: "completed", startedAt: 1, outputFile: "/tasks/ok.jsonl" }),
+		];
+
+		const report = buildReport(fakeContext({ entries }), { mode: "full", lang: "en" });
+
+		const broken = report.warnings.filter((warning) => warning.key === "warning.brokenChild");
+		expect(broken.map((warning) => warning.params)).toEqual([{ id: "ok" }]);
+		expect(report.family.members).toEqual([]);
+	});
+
+	it("applies the documented record defaults when optional fields are malformed", () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-insight-record-defaults-"));
+		try {
+			const child = SessionManager.create(root, join(root, "sessions"), { parentSession: "s1" });
+			child.appendMessage({ role: "user", content: "child task", timestamp: 1 });
+			const childFile = child.getSessionFile();
+			expect(childFile).toBeTruthy();
+
+			resetEntryIds();
+			const entries: SessionEntry[] = [
+				...session(),
+				{
+					type: "custom",
+					id: "r1",
+					parentId: null,
+					timestamp: ENTRY_TIMESTAMP,
+					customType: "subagents:record",
+					data: {
+						id: "a1",
+						status: "completed",
+						// 下列字段全部为畸形值：读方必须用文档化的默认值，而不是把 NaN / 空串带进报告
+						type: "",
+						description: " ",
+						startedAt: Number.NaN,
+						toolUses: Number.NaN,
+						modelName: 42,
+						lifetimeUsage: { input: 1, output: 2, cacheWrite: Number.NaN },
+						outputFile: childFile,
+					},
+				} as SessionEntry,
+			];
+
+			const report = buildReport(fakeContext({ entries }), { mode: "full", lang: "en" });
+
+			expect(report.family.members.map((member) => member.record)).toEqual([
+				{
+					id: "a1",
+					type: "unknown",
+					description: "a1",
+					status: "completed",
+					startedAt: Date.parse(ENTRY_TIMESTAMP),
+					outputFile: childFile,
+				},
+			]);
+		} finally {
+			rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+		}
 	});
 });
