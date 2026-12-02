@@ -129,10 +129,10 @@ describe("buildReport", () => {
 					data: {
 						id: "a1",
 						status: "completed",
-						// 非字符串／非数字的畸形值：读方用文档化默认值或直接丢弃，而不是把空串带进报告；
-						// `startedAt: NaN` 属于「是 number」，按既有 typeof === "number" 规则保留（见共享测试）
-						type: "",
-						description: " ",
+						// 非字符串／非数字的畸形值：读方用文档化默认值或直接丢弃，而不是把坏值带进报告；
+						// 「是 number」的 `NaN` 按既有 typeof === "number" 规则保留（见共享测试）
+						type: 42,
+						description: null,
 						startedAt: "1000",
 						toolUses: "7",
 						modelName: 42,
@@ -183,6 +183,45 @@ describe("buildReport", () => {
 
 			// 数字就是数字：带 NaN 的记录不在读方被“修正”，与写入方的 typeof 契约一致
 			expect(Number.isNaN(report.family.members[0]?.record?.startedAt)).toBe(true);
+		} finally {
+			rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+		}
+	});
+
+	it("keeps empty and whitespace-only record type/description instead of rewriting them", () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-insight-record-blank-strings-"));
+		try {
+			const child = SessionManager.create(root, join(root, "sessions"), { parentSession: "s1" });
+			child.appendMessage({ role: "user", content: "child task", timestamp: 1 });
+			const childFile = child.getSessionFile();
+			const otherChild = SessionManager.create(root, join(root, "sessions"), { parentSession: "s1" });
+			otherChild.appendMessage({ role: "user", content: "child task", timestamp: 1 });
+			const otherChildFile = otherChild.getSessionFile();
+
+			resetEntryIds();
+			const record = (id: string, type: string, description: string, outputFile: string): SessionEntry =>
+				({
+					type: "custom",
+					id: `r-${id}`,
+					parentId: null,
+					timestamp: ENTRY_TIMESTAMP,
+					customType: "subagents:record",
+					data: { id, type, description, status: "completed", startedAt: 1, outputFile },
+				}) as SessionEntry;
+
+			const entries: SessionEntry[] = [
+				...session(),
+				record("empty", "", "", childFile),
+				record("blank", "  ", " \t\n ", otherChildFile),
+			];
+
+			const report = buildReport(fakeContext({ entries }), { mode: "full", lang: "en" });
+
+			// 旧读取逻辑只做 `typeof === "string"`：空串、空白串都是记录里的值，读方不得改写
+			expect(report.family.members.map((member) => [member.record?.type, member.record?.description])).toEqual([
+				["", ""],
+				["  ", " \t\n "],
+			]);
 		} finally {
 			rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 		}

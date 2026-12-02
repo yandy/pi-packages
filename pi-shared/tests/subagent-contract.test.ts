@@ -296,13 +296,57 @@ describe("parseSubagentRecordData", () => {
 		}
 	});
 
-	it("falls back for blank or non-string optional descriptors", () => {
-		expect(parseSubagentRecordData({ id: "a", status: "completed", type: " ", description: 42 }, 1)).toEqual({
+	it("defaults type and description only when they are absent or not strings", () => {
+		expect(parseSubagentRecordData({ id: "a", status: "completed" }, 1)).toEqual({
 			id: "a",
 			type: "unknown",
 			description: "a",
 			status: "completed",
 			startedAt: 1,
+		});
+		for (const type of [42, null, {}, []]) {
+			expect(parseSubagentRecordData({ id: "a", status: "completed", type }, 1)?.type).toBe("unknown");
+		}
+		for (const description of [42, null, {}, []]) {
+			expect(parseSubagentRecordData({ id: "a", status: "completed", description }, 1)?.description).toBe("a");
+		}
+	});
+
+	it.each([
+		["an empty type", ""],
+		["a whitespace-only type", " \n\t "],
+	])("keeps %s verbatim instead of applying the default", (_name, value) => {
+		// 被共享的旧读取逻辑对 type/description 只做 `typeof === "string"`：空串也是值。
+		expect(parseSubagentRecordData({ id: "a", status: "completed", type: value }, 1)?.type).toBe(value);
+	});
+
+	it.each([
+		["an empty description", ""],
+		["a whitespace-only description", "  \n "],
+	])("keeps %s verbatim instead of the record id", (_name, value) => {
+		expect(parseSubagentRecordData({ id: "a", status: "completed", description: value }, 1)?.description).toBe(value);
+	});
+
+	it("keeps empty and whitespace-only type/description on an otherwise complete record", () => {
+		expect(
+			parseSubagentRecordData(
+				{
+					id: "a1",
+					type: "",
+					description: " \t ",
+					status: "completed",
+					startedAt: 1000,
+					outputFile: "/tasks/a1.jsonl",
+				},
+				1,
+			),
+		).toEqual({
+			id: "a1",
+			type: "",
+			description: " \t ",
+			status: "completed",
+			startedAt: 1000,
+			outputFile: "/tasks/a1.jsonl",
 		});
 	});
 

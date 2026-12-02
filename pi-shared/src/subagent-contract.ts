@@ -64,15 +64,19 @@ export interface ChildDisposedEvent {
 }
 
 /**
- * Non-blank string kept verbatim, or `undefined`. `id`/`status` must be usable as keys, so a
- * whitespace-only value is treated as missing; everything else (including surrounding spaces) is
- * returned exactly as persisted — the parser never rewrites a value a caller may compare or join.
+ * Non-blank string kept verbatim, or `undefined`. Only `id`/`status` use it: they must be usable
+ * as keys, so a whitespace-only value is treated as missing, while any other value — including
+ * surrounding spaces — is returned exactly as persisted (callers compare and join these).
  */
 function nonBlankString(value: unknown): string | undefined {
 	return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
 
-/** Any string verbatim (empty strings are meaningful content, not missing data). */
+/**
+ * Any string verbatim (empty and whitespace-only strings are values, not missing data), or
+ * `undefined` when the value is not a string. `type`/`description` and the optional text fields use
+ * it so the reader never rewrites what the writer persisted.
+ */
 function optionalString(value: unknown): string | undefined {
 	return typeof value === "string" ? value : undefined;
 }
@@ -174,7 +178,8 @@ function parseLifetimeUsage(value: unknown): SubagentLifetimeUsage | undefined {
  *
  * - `id`/`status` are rejected when whitespace-only but returned verbatim otherwise (no trimming:
  *   callers join ids into file paths and compare them against session ids);
- * - `type` defaults to `"unknown"`, `description` to the record id;
+ * - `type` defaults to `"unknown"`, `description` to the record id — only when the value is absent
+ *   or not a string; empty and whitespace-only strings are kept verbatim, like the previous reader;
  * - `startedAt` is kept whenever it is a number (`NaN` included, matching the writer's
  *   `typeof === "number"` rule) and falls back to `fallbackStartedAt` only when it is not a number;
  * - `completedAt`/`toolUses`/`lifetimeCost` follow the same `typeof === "number"` rule;
@@ -191,8 +196,8 @@ export function parseSubagentRecordData(data: unknown, fallbackStartedAt: number
 
 	const record: SubagentRecordData = {
 		id,
-		type: nonBlankString(input.type) ?? "unknown",
-		description: nonBlankString(input.description) ?? id,
+		type: optionalString(input.type) ?? "unknown",
+		description: optionalString(input.description) ?? id,
 		status,
 		startedAt: optionalNumber(input.startedAt) ?? fallbackStartedAt,
 	};
