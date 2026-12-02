@@ -1,7 +1,19 @@
 import { posix, win32 } from "node:path";
 
 export type ToolStoragePlatform = "linux" | "darwin" | "win32";
-export type ToolStorageProfileId = "pip" | "uv" | "npm" | "corepack" | "pnpm" | "yarn" | "bun" | "go" | "maven" | "gradle" | "vcpkg" | "playwright";
+export type ToolStorageProfileId =
+	| "pip"
+	| "uv"
+	| "npm"
+	| "corepack"
+	| "pnpm"
+	| "yarn"
+	| "bun"
+	| "go"
+	| "maven"
+	| "gradle"
+	| "vcpkg"
+	| "playwright";
 
 export interface ToolStorageContext {
 	platform: ToolStoragePlatform;
@@ -49,7 +61,10 @@ function overrideEnv(context: ToolStorageContext, name: string): string | undefi
 	return overridePath(context, env(context, name));
 }
 
-function xdg(context: ToolStorageContext, name: "XDG_CACHE_HOME" | "XDG_DATA_HOME" | "XDG_STATE_HOME"): string | undefined {
+function xdg(
+	context: ToolStorageContext,
+	name: "XDG_CACHE_HOME" | "XDG_DATA_HOME" | "XDG_STATE_HOME",
+): string | undefined {
 	const value = env(context, name);
 	if (value === undefined) return undefined;
 	const path = pathApi(context.platform);
@@ -75,11 +90,12 @@ function pipRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	else if (context.platform === "win32") cache = pathApi(context.platform).join(localAppData(context), "pip", "Cache");
 	else {
 		const base = xdg(context, "XDG_CACHE_HOME");
-		cache = base !== undefined
-			? posix.join(base, "pip")
-			: context.platform === "darwin"
-				? posix.join(context.home, "Library", "Caches", "pip")
-				: posix.join(context.home, ".cache", "pip");
+		cache =
+			base !== undefined
+				? posix.join(base, "pip")
+				: context.platform === "darwin"
+					? posix.join(context.home, "Library", "Caches", "pip")
+					: posix.join(context.home, ".cache", "pip");
 	}
 	return roots("pip", [cache]);
 }
@@ -98,7 +114,8 @@ function uvRoots(context: ToolStorageContext): ToolStorageRoot[] {
 		if (context.platform === "win32") python = win32.join(appData(context), "uv", "data", "python");
 		else {
 			const base = xdg(context, "XDG_DATA_HOME");
-			python = base === undefined ? posix.join(context.home, ".local", "share", "uv", "python") : posix.join(base, "uv", "python");
+			python =
+				base === undefined ? posix.join(context.home, ".local", "share", "uv", "python") : posix.join(base, "uv", "python");
 		}
 	}
 	return roots("uv", [cache, python]);
@@ -106,15 +123,21 @@ function uvRoots(context: ToolStorageContext): ToolStorageRoot[] {
 
 function npmRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	const overridden = overridePath(context, env(context, "npm_config_cache") ?? env(context, "NPM_CONFIG_CACHE"));
-	return roots("npm", [overridden ?? pathApi(context.platform).join(...(context.platform === "win32"
-		? [localAppData(context), "npm-cache"]
-		: [context.home, ".npm"]))]);
+	return roots("npm", [
+		overridden ??
+			pathApi(context.platform).join(
+				...(context.platform === "win32" ? [localAppData(context), "npm-cache"] : [context.home, ".npm"]),
+			),
+	]);
 }
 
 function corepackRoots(context: ToolStorageContext): ToolStorageRoot[] {
-	return roots("corepack", [overrideEnv(context, "COREPACK_HOME") ?? (context.platform === "win32"
-		? win32.join(localAppData(context), "node", "corepack")
-		: posix.join(context.home, ".cache", "node", "corepack"))]);
+	return roots("corepack", [
+		overrideEnv(context, "COREPACK_HOME") ??
+			(context.platform === "win32"
+				? win32.join(localAppData(context), "node", "corepack")
+				: posix.join(context.home, ".cache", "node", "corepack")),
+	]);
 }
 
 const PNPM_LOCK_NAMES = [
@@ -129,35 +152,39 @@ function pnpmRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	const path = pathApi(context.platform);
 	const pnpmHome = overrideEnv(context, "PNPM_HOME");
 	const data = xdg(context, "XDG_DATA_HOME");
-	const store = pnpmHome !== undefined
-		? path.join(pnpmHome, "store")
-		: data !== undefined
-			? path.join(data, "pnpm", "store")
-			: context.platform === "win32"
-				? win32.join(localAppData(context), "pnpm", "store")
-				: context.platform === "darwin"
-					? posix.join(context.home, "Library", "pnpm", "store")
-					: posix.join(context.home, ".local", "share", "pnpm", "store");
+	const store =
+		pnpmHome !== undefined
+			? path.join(pnpmHome, "store")
+			: data !== undefined
+				? path.join(data, "pnpm", "store")
+				: context.platform === "win32"
+					? win32.join(localAppData(context), "pnpm", "store")
+					: context.platform === "darwin"
+						? posix.join(context.home, "Library", "pnpm", "store")
+						: posix.join(context.home, ".local", "share", "pnpm", "store");
 	const cacheBase = xdg(context, "XDG_CACHE_HOME");
-	const cache = cacheBase !== undefined
-		? path.join(cacheBase, "pnpm")
-		: context.platform === "win32"
-			? win32.join(localAppData(context), "pnpm-cache")
-			: context.platform === "darwin"
-				? posix.join(context.home, "Library", "Caches", "pnpm")
-				: posix.join(context.home, ".cache", "pnpm");
+	const cache =
+		cacheBase !== undefined
+			? path.join(cacheBase, "pnpm")
+			: context.platform === "win32"
+				? win32.join(localAppData(context), "pnpm-cache")
+				: context.platform === "darwin"
+					? posix.join(context.home, "Library", "Caches", "pnpm")
+					: posix.join(context.home, ".cache", "pnpm");
 	const stateBase = xdg(context, "XDG_STATE_HOME");
-	const state = stateBase !== undefined
-		? path.join(stateBase, "pnpm")
-		: context.platform === "win32"
-			? win32.join(localAppData(context), "pnpm-state")
-			: posix.join(context.home, ".local", "state", "pnpm");
+	const state =
+		stateBase !== undefined
+			? path.join(stateBase, "pnpm")
+			: context.platform === "win32"
+				? win32.join(localAppData(context), "pnpm-state")
+				: posix.join(context.home, ".local", "state", "pnpm");
 	let lockRoot: string | null = null;
 	if (context.platform === "win32") lockRoot = localAppData(context);
 	else if (context.pnpmRuntimeRoot !== null && context.uid !== null) lockRoot = context.pnpmRuntimeRoot;
-	const locks = lockRoot === null
-		? []
-		: PNPM_LOCK_NAMES.map((name) => path.join(lockRoot, context.platform === "win32" ? name : `${name}-${context.uid}`));
+	const locks =
+		lockRoot === null
+			? []
+			: PNPM_LOCK_NAMES.map((name) => path.join(lockRoot, context.platform === "win32" ? name : `${name}-${context.uid}`));
 	return roots("pnpm", [store, cache, state, ...locks]);
 }
 
@@ -177,14 +204,19 @@ function yarnRoots(context: ToolStorageContext): ToolStorageRoot[] {
 }
 
 function bunRoots(context: ToolStorageContext): ToolStorageRoot[] {
-	return roots("bun", [overrideEnv(context, "BUN_INSTALL_CACHE_DIR") ?? pathApi(context.platform).join(context.home, ".bun", "install", "cache")]);
+	return roots("bun", [
+		overrideEnv(context, "BUN_INSTALL_CACHE_DIR") ??
+			pathApi(context.platform).join(context.home, ".bun", "install", "cache"),
+	]);
 }
 
 function goRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	const path = pathApi(context.platform);
 	let mod = overrideEnv(context, "GOMODCACHE");
 	if (mod === undefined) {
-		const goPath = env(context, "GOPATH")?.split(context.platform === "win32" ? ";" : ":").find((entry) => entry.length > 0);
+		const goPath = env(context, "GOPATH")
+			?.split(context.platform === "win32" ? ";" : ":")
+			.find((entry) => entry.length > 0);
 		const base = overridePath(context, goPath) ?? path.join(context.home, "go");
 		mod = path.join(base, "pkg", "mod");
 	}
@@ -223,9 +255,10 @@ function gradleRoots(context: ToolStorageContext): ToolStorageRoot[] {
 
 function vcpkgRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	const path = pathApi(context.platform);
-	const cache = context.platform === "win32"
-		? win32.join(localAppData(context), "vcpkg")
-		: posix.join(xdg(context, "XDG_CACHE_HOME") ?? posix.join(context.home, ".cache"), "vcpkg");
+	const cache =
+		context.platform === "win32"
+			? win32.join(localAppData(context), "vcpkg")
+			: posix.join(xdg(context, "XDG_CACHE_HOME") ?? posix.join(context.home, ".cache"), "vcpkg");
 	const root = overrideEnv(context, "VCPKG_ROOT");
 	const binary = overrideEnv(context, "VCPKG_DEFAULT_BINARY_CACHE") ?? path.join(cache, "archives");
 	const registries = overrideEnv(context, "X_VCPKG_REGISTRIES_CACHE") ?? path.join(cache, "registries");

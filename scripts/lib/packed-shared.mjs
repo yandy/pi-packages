@@ -108,9 +108,7 @@ export function validatePackedShared(packResult, sourceManifest) {
 
 	for (const required of REQUIRED_SHARED_FILES) {
 		if (!files.includes(required)) {
-			problems.push(
-				`pack files 缺少 "${required}"：共享包没有随 tarball 分发，安装后的扩展会报 Cannot find module`,
-			);
+			problems.push(`pack files 缺少 "${required}"：共享包没有随 tarball 分发，安装后的扩展会报 Cannot find module`);
 		}
 	}
 
@@ -135,25 +133,20 @@ export function validatePackedShared(packResult, sourceManifest) {
 		for (const [name, range] of Object.entries(dependencyMap(manifest, field))) {
 			if (typeof range === "string" && range.startsWith("workspace:")) {
 				problems.push(
-					`manifest.${field}["${name}"] = "${range}"，发布 manifest 不得残留 "workspace:" 协议` +
-						`（安装方无法解析该范围）`,
+					`manifest.${field}["${name}"] = "${range}"，发布 manifest 不得残留 "workspace:" 协议` + `（安装方无法解析该范围）`,
 				);
 			}
 		}
 	}
 
 	if (!bundleList(manifest).includes(SHARED_PACKAGE)) {
-		problems.push(
-			`manifest 的 bundleDependencies 未包含 "${SHARED_PACKAGE}"：打包时不会带上共享包源码`,
-		);
+		problems.push(`manifest 的 bundleDependencies 未包含 "${SHARED_PACKAGE}"：打包时不会带上共享包源码`);
 	}
 
 	for (const path of files) {
 		const copy = hostPackageCopy(path);
 		if (copy !== undefined) {
-			problems.push(
-				`pack files 打入了宿主注入包副本 "${path}"：${copy} 由 Pi 提供，随 tarball 分发会产生重复模块实例`,
-			);
+			problems.push(`pack files 打入了宿主注入包副本 "${path}"：${copy} 由 Pi 提供，随 tarball 分发会产生重复模块实例`);
 		}
 	}
 

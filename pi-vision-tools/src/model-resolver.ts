@@ -50,7 +50,7 @@ export function resolveModel(input: string, registry: VisionModelRegistry): Mode
 		}
 	}
 
-	// 2. Fuzzy match against vision-capable models（共享实现只做 lowercase，trim 由上面完成）
+	// 2. Fuzzy match against vision-capable models (the shared helper lowercases; trimming happens above)
 	const best = findBestModelMatch(query, vision);
 	if (best) return registry.find(best.provider, best.id) ?? best;
 

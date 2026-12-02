@@ -73,12 +73,14 @@ function commandExists(
 	const path = pathApi(platform);
 	const separator = platform === "win32" ? ";" : ":";
 	const pathValue = envValue(env, platform, "PATH") ?? "";
-	const extensions = platform === "win32"
-		? (envValue(env, platform, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((entry) => entry.length > 0)
-		: [];
+	const extensions =
+		platform === "win32"
+			? (envValue(env, platform, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((entry) => entry.length > 0)
+			: [];
 	for (const entry of pathValue.split(separator)) {
 		const directory = path.resolve(workspaceRoot, entry.length === 0 ? "." : entry);
-		const candidates = platform === "win32" ? [command, ...extensions.map((extension) => `${command}${extension}`)] : [command];
+		const candidates =
+			platform === "win32" ? [command, ...extensions.map((extension) => `${command}${extension}`)] : [command];
 		for (const candidate of candidates) {
 			if (isExecutable(path.join(directory, candidate))) return true;
 		}
@@ -100,10 +102,7 @@ export function usablePnpmRuntimeRoot(
 	if (value === undefined || !posix.isAbsolute(value)) return null;
 	try {
 		const stat = statSync(value);
-		return stat.isDirectory()
-			&& stat.uid === uid
-			&& (stat.mode & 0o300) === 0o300
-			&& (stat.mode & 0o022) === 0
+		return stat.isDirectory() && stat.uid === uid && (stat.mode & 0o300) === 0o300 && (stat.mode & 0o022) === 0
 			? posix.normalize(value)
 			: null;
 	} catch {
@@ -140,9 +139,10 @@ export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetect
 	const uid = Object.hasOwn(deps, "uid") ? (deps.uid ?? null) : (process.getuid?.() ?? null);
 	const executable = deps.isExecutable ?? (platform === "win32" ? isFile : isExecutableFile);
 	const file = deps.isFile ?? isFile;
-	const selected = TOOL_STORAGE_PROFILES.filter((profile) =>
-		profile.commands.some((command) => commandExists(command, platform, canonicalWorkspace, env, executable))
-		|| (profile.wrappers ?? []).some((wrapper) => file(pathApi(platform).join(canonicalWorkspace, wrapper))),
+	const selected = TOOL_STORAGE_PROFILES.filter(
+		(profile) =>
+			profile.commands.some((command) => commandExists(command, platform, canonicalWorkspace, env, executable)) ||
+			(profile.wrappers ?? []).some((wrapper) => file(pathApi(platform).join(canonicalWorkspace, wrapper))),
 	);
 	const pnpmRuntimeRoot = selected.some((profile) => profile.id === "pnpm")
 		? usablePnpmRuntimeRoot(env, platform, uid)
@@ -170,9 +170,9 @@ export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetect
 			.filter((path): path is string => path !== undefined),
 		...(platform === "win32"
 			? [
-				absoluteEnvRoot(env, platform, "LOCALAPPDATA") ?? win32.join(home, "AppData", "Local"),
-				absoluteEnvRoot(env, platform, "APPDATA") ?? win32.join(home, "AppData", "Roaming"),
-			]
+					absoluteEnvRoot(env, platform, "LOCALAPPDATA") ?? win32.join(home, "AppData", "Local"),
+					absoluteEnvRoot(env, platform, "APPDATA") ?? win32.join(home, "AppData", "Roaming"),
+				]
 			: []),
 	];
 	return {

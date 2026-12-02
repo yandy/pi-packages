@@ -18,7 +18,7 @@
  *
  * 用法：pnpm run check:host-deps
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -67,7 +67,9 @@ const ALLOWED_HOST_SUBPATHS = new Map([
 /** 宿主提供包中允许被扩展 import 的子路径；没有条目的包只允许 import 包根。 */
 function describeAllowedSubpaths(packageName) {
 	const subpaths = ALLOWED_HOST_SUBPATHS.get(packageName);
-	return subpaths === undefined ? "包根" : `包根与 ${[...subpaths].map((subpath) => `${packageName}/${subpath}`).join("、")}`;
+	return subpaths === undefined
+		? "包根"
+		: `包根与 ${[...subpaths].map((subpath) => `${packageName}/${subpath}`).join("、")}`;
 }
 
 /** 源码中出现的宿主提供包子路径导入（`包名/子路径`，且不在白名单内）。 */
@@ -112,7 +114,8 @@ function collectHostImports(files) {
 	return [...imported].sort();
 }
 
-const rootPkg = readJson(join(repoRoot, "package.json"));
+// Preserve root manifest validation even though workspace checks do not consume the value.
+readJson(join(repoRoot, "package.json"));
 const problems = [];
 let checkedCount = 0;
 
@@ -125,7 +128,9 @@ for (const workspace of readWorkspaceDirs(repoRoot)) {
 	const peers = pkg.peerDependencies ?? {};
 	checkedCount++;
 
-	for (const name of Object.keys(deps).filter((name) => HOST_PROVIDED_PACKAGES.has(name)).sort()) {
+	for (const name of Object.keys(deps)
+		.filter((name) => HOST_PROVIDED_PACKAGES.has(name))
+		.sort()) {
 		problems.push(
 			`${label}: dependencies["${name}"] = "${deps[name]}"，宿主已提供该包。` +
 				`请改为 peerDependencies["${name}"] = "*"（宿主会对此告警，且安装副本会造成重复运行时模块）`,

@@ -2,8 +2,9 @@
 /**
  * Model resolution: exact match ("provider/modelId") with fuzzy fallback.
  *
- * 打分、最佳候选与列表格式化来自 `@yandy0725/pi-shared/model`；本文件只保留调用方策略
- * （可用模型集、精确匹配后的 registry 回查、空查询拒绝、错误文案）。
+ * Scoring, best-candidate selection and list formatting come from `@yandy0725/pi-shared/model`;
+ * this file keeps caller policy (available model set, registry lookup after exact matching,
+ * blank-query rejection and error wording).
  */
 import { findBestModelMatch, formatModelList, formatModelRef } from "@yandy0725/pi-shared/model";
 
@@ -83,7 +84,7 @@ export function resolveModel(input: string, registry: ModelRegistry): any | stri
 		}
 	}
 
-	// 2. Fuzzy match against available models（共享实现内部只做 lowercase，不替调用方 trim）
+	// 2. Fuzzy match against available models (the shared helper lowercases but does not trim for the caller)
 	const bestMatch = findBestModelMatch(input, all);
 	if (bestMatch) {
 		const found = registry.find(bestMatch.provider, bestMatch.id);

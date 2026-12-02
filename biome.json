@@ -30,5 +30,5 @@
 			}
 		}
 	},
-	"files": { "includes": ["**/*.ts", "**/*.json", "!**/tests/**"], "ignoreUnknown": true }
+	"files": { "includes": ["**/*.ts", "**/*.json", "scripts/**/*.mjs", "!**/tests/**"], "ignoreUnknown": true }
 }

@@ -36,12 +36,19 @@ const MALFORMED_ESCALATION = "invalid escalation: this call was rejected before 
 const ESCALATION_FIX =
 	'Fix: to run without escalation, omit BOTH fields or send JSON null for BOTH; to escalate, send sandbox_permissions ("workspace-write" | "danger-full-access") with a one-sentence justification.';
 
-export function validateEscalationArgs(sandboxPermissions: string | undefined, justification: string | undefined): void {
+export function validateEscalationArgs(
+	sandboxPermissions: string | undefined,
+	justification: string | undefined,
+): void {
 	if (sandboxPermissions !== undefined && justification === undefined) {
-		throw new Error(`${MALFORMED_ESCALATION} Cause: sandbox_permissions was sent without justification. ${ESCALATION_FIX}`);
+		throw new Error(
+			`${MALFORMED_ESCALATION} Cause: sandbox_permissions was sent without justification. ${ESCALATION_FIX}`,
+		);
 	}
 	if (justification !== undefined && sandboxPermissions === undefined) {
-		throw new Error(`${MALFORMED_ESCALATION} Cause: justification was sent without sandbox_permissions. ${ESCALATION_FIX}`);
+		throw new Error(
+			`${MALFORMED_ESCALATION} Cause: justification was sent without sandbox_permissions. ${ESCALATION_FIX}`,
+		);
 	}
 	if (justification !== undefined && justification.trim().length === 0) {
 		throw new Error(`${MALFORMED_ESCALATION} Cause: justification was empty. ${ESCALATION_FIX}`);

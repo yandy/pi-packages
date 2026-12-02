@@ -1,4 +1,10 @@
-import { access as fsAccess, constants, mkdir as fsMkdir, readFile as fsReadFile, writeFile as fsWriteFile } from "node:fs/promises";
+import {
+	access as fsAccess,
+	constants,
+	mkdir as fsMkdir,
+	readFile as fsReadFile,
+	writeFile as fsWriteFile,
+} from "node:fs/promises";
 import { Type, type TSchema } from "typebox";
 import {
 	type AgentToolResult,
@@ -72,7 +78,8 @@ export interface SandboxToolDeps {
 	/** 测试注入（testing.md「参数注入」）：替换缺省的 createSandboxBashOps；生产不传。 */
 	_buildBashOps?: typeof createSandboxBashOps;
 	/** 纯测试注入：缺省用宿主的 createPowerShellToolDefinition；测试可注入抛错的 builder 或 spy。 */
-	_hostCreatePowerShellToolDefinition?: typeof createPowerShellToolDefinition
+	_hostCreatePowerShellToolDefinition?:
+		| typeof createPowerShellToolDefinition
 		| ((...args: Parameters<typeof createPowerShellToolDefinition>) => never);
 	/** 测试注入（testing.md「参数注入」）：替换缺省的 "/tmp" + os.tmpdir() tmp 根；生产不传。 */
 	_tmpRoots?: readonly string[];
@@ -109,9 +116,12 @@ function extraRootsForCall(
 ): readonly string[] {
 	const manual = deps._extraRoots ?? config.extraWritableDirs;
 	if (mode !== "workspace-write") return manual;
-	const builtin = deps._toolStorageRoots !== undefined
-		? deps._toolStorageRoots
-		: config.toolStorage ? toolStorageRoots(workspaceRoot) : [];
+	const builtin =
+		deps._toolStorageRoots !== undefined
+			? deps._toolStorageRoots
+			: config.toolStorage
+				? toolStorageRoots(workspaceRoot)
+				: [];
 	return [...manual, ...builtin];
 }
 
@@ -190,7 +200,11 @@ function approvalChannelFor(ctx: ToolCtxLike, signal: AbortSignal | undefined, d
 				return typeof input === "function" ? input(title, placeholder, opts) : Promise.resolve(undefined);
 			},
 		};
-		const ask = async (title: string, options: string[], denialReason?: DenialReasonPrompt): Promise<EscalationDecision> => {
+		const ask = async (
+			title: string,
+			options: string[],
+			denialReason?: DenialReasonPrompt,
+		): Promise<EscalationDecision> => {
 			try {
 				return await runApprovalDialog(port, { title, options, denialReason }, signal);
 			} catch {
@@ -205,7 +219,10 @@ function approvalChannelFor(ctx: ToolCtxLike, signal: AbortSignal | undefined, d
 	if (channel === null) {
 		return { hasUI: false, ask: async () => ({ choice: undefined }) };
 	}
-	return { hasUI: true, ask: (title, options, denialReason) => broker.request(channel, title, options, signal, denialReason) };
+	return {
+		hasUI: true,
+		ask: (title, options, denialReason) => broker.request(channel, title, options, signal, denialReason),
+	};
 }
 
 /**
@@ -245,7 +262,8 @@ export async function resolveCall(
 		// 未命中才走主动轨：先解析一次审批通道，无通道交给 approveEscalation 抛既有 fail-closed 错误
 		// （不扣额度）；有通道才扣款。
 		const sessionId = readSessionId(ctx);
-		const denied = sessionId !== null && getDenialLedger().consume(sessionId, subject === "command" ? "command" : "operation");
+		const denied =
+			sessionId !== null && getDenialLedger().consume(sessionId, subject === "command" ? "command" : "operation");
 		if (!denied) {
 			channel = approvalChannelFor(ctx, signal, deps);
 			if (channel.hasUI) {
@@ -436,16 +454,30 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		promptGuidelines: [...(baseBash.promptGuidelines ?? []), ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
 		parameters: extendParams(baseBash.parameters),
 		prepareArguments: withPlaceholderStripping(baseBash.prepareArguments),
-		async execute(toolCallId: string, params: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: unknown, ctx: ExtensionToolContext) {
+		async execute(
+			toolCallId: string,
+			params: Record<string, unknown>,
+			signal: AbortSignal | undefined,
+			onUpdate: unknown,
+			ctx: ExtensionToolContext,
+		) {
 			const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
 			const workspaceRoot = workspaceRootFor(sessionCwd);
 			const config = configForCall(deps);
 			const sessionId = readSessionId(ctx);
-			const { mode, escalated, rateLimitedEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "command", () => String(params.command ?? ""), signal);
+			const { mode, escalated, rateLimitedEscalation } = await resolveCall(
+				params as EscalationParams,
+				ctx,
+				deps,
+				"command",
+				() => String(params.command ?? ""),
+				signal,
+			);
 			// M3：配置了自定义 runnerCommand 时跳过链探测（confine 直接用 runnerCommand）。
-			const selected = mode === "danger-full-access" || (config.runnerCommand?.length ?? 0) > 0
-				? undefined
-				: (deps.selected ?? selectRunner(config.probeTimeoutMs, deps.hooks));
+			const selected =
+				mode === "danger-full-access" || (config.runnerCommand?.length ?? 0) > 0
+					? undefined
+					: (deps.selected ?? selectRunner(config.probeTimeoutMs, deps.hooks));
 			const tool = createBashToolDefinition(sessionCwd, {
 				operations: buildBashOps({
 					mode,
@@ -475,17 +507,35 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		promptGuidelines: [...(baseWrite.promptGuidelines ?? []), ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
 		parameters: extendParams(baseWrite.parameters),
 		prepareArguments: withPlaceholderStripping(baseWrite.prepareArguments),
-		async execute(toolCallId: string, params: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: unknown, ctx: ExtensionToolContext) {
+		async execute(
+			toolCallId: string,
+			params: Record<string, unknown>,
+			signal: AbortSignal | undefined,
+			onUpdate: unknown,
+			ctx: ExtensionToolContext,
+		) {
 			const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
 			const workspaceRoot = workspaceRootFor(sessionCwd);
 			const sessionId = readSessionId(ctx);
 			const config = configForCall(deps);
-			const { mode, escalated, rateLimitedEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "operation", () => String(params.path ?? ""), signal);
+			const { mode, escalated, rateLimitedEscalation } = await resolveCall(
+				params as EscalationParams,
+				ctx,
+				deps,
+				"operation",
+				() => String(params.path ?? ""),
+				signal,
+			);
 			// fence 拒绝不捕获：FenceDenialError 从 ops 抛出、经 pi execute 原样上抛
 			//（withFileMutationQueue 不吞错）——pi 的 agent 循环会转成 error result。
 			const tool = createWriteToolDefinition(sessionCwd, {
 				operations: createFencedWriteOps(
-					{ mode, workspaceRoot, _tmpRoots: deps._tmpRoots, extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode) },
+					{
+						mode,
+						workspaceRoot,
+						_tmpRoots: deps._tmpRoots,
+						extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
+					},
 					sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "operation"),
 				),
 			});
@@ -502,15 +552,33 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		promptGuidelines: [...(baseEdit.promptGuidelines ?? []), ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
 		parameters: extendParams(baseEdit.parameters),
 		prepareArguments: withPlaceholderStripping(baseEdit.prepareArguments),
-		async execute(toolCallId: string, params: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: unknown, ctx: ExtensionToolContext) {
+		async execute(
+			toolCallId: string,
+			params: Record<string, unknown>,
+			signal: AbortSignal | undefined,
+			onUpdate: unknown,
+			ctx: ExtensionToolContext,
+		) {
 			const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
 			const workspaceRoot = workspaceRootFor(sessionCwd);
 			const sessionId = readSessionId(ctx);
 			const config = configForCall(deps);
-			const { mode, escalated, rateLimitedEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "operation", () => String(params.path ?? ""), signal);
+			const { mode, escalated, rateLimitedEscalation } = await resolveCall(
+				params as EscalationParams,
+				ctx,
+				deps,
+				"operation",
+				() => String(params.path ?? ""),
+				signal,
+			);
 			const tool = createEditToolDefinition(sessionCwd, {
 				operations: createFencedEditOps(
-					{ mode, workspaceRoot, _tmpRoots: deps._tmpRoots, extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode) },
+					{
+						mode,
+						workspaceRoot,
+						_tmpRoots: deps._tmpRoots,
+						extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
+					},
 					sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "operation"),
 				),
 			});
@@ -521,45 +589,62 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	};
 
 	const powershellBuilder = createHostPowerShell;
-	const powershell = basePowerShell === undefined || powershellBuilder === undefined ? undefined : {
-		...basePowerShell,
-		label: `${basePowerShell.label} (sandboxed)`,
-		description: escalationDescription(basePowerShell.description),
-		promptGuidelines: [...(basePowerShell.promptGuidelines ?? []), ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
-		parameters: extendParams(basePowerShell.parameters),
-		prepareArguments: withPlaceholderStripping(basePowerShell.prepareArguments),
-		async execute(toolCallId: string, params: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: unknown, ctx: ExtensionToolContext) {
-			// 与 bash 完全同路径：同一 sessionCwd 解析、同一 resolveCall（subject 为 command）、同一 ledger 记账、
-			// 同一 prepareArguments/剥参与同档提权标记。
-			const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
-			const workspaceRoot = workspaceRootFor(sessionCwd);
-			const config = configForCall(deps);
-			const sessionId = readSessionId(ctx);
-			const { mode, escalated, rateLimitedEscalation } = await resolveCall(params as EscalationParams, ctx, deps, "command", () => String(params.command ?? ""), signal);
-			const selected = mode === "danger-full-access" || (config.runnerCommand?.length ?? 0) > 0
-				? undefined
-				: (deps.selected ?? selectRunner(config.probeTimeoutMs, deps.hooks));
-			const tool = powershellBuilder(sessionCwd, {
-				operations: createSandboxPowerShellOps({
-					mode,
-					workspaceRoot,
-					extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
-					selected,
-					platform,
-					runnerCommand: config.runnerCommand,
-					runnerFailureSignatures: config.runnerFailureSignatures,
-					probeTimeoutMs: config.probeTimeoutMs,
-					hooks: deps.hooks,
-					spawnFn: deps.spawnFn,
-					// pwsh 的拒绝与 bash 同记账：denial 快速通道据此放行同一会话的下一笔命令类提权。
-					onDenial: sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "command"),
-				}),
-			});
-			const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-			if (rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, mode);
-			return escalated ? withEscalationNote(result, mode) : result;
-		},
-	};
+	const powershell =
+		basePowerShell === undefined || powershellBuilder === undefined
+			? undefined
+			: {
+					...basePowerShell,
+					label: `${basePowerShell.label} (sandboxed)`,
+					description: escalationDescription(basePowerShell.description),
+					promptGuidelines: [...(basePowerShell.promptGuidelines ?? []), ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
+					parameters: extendParams(basePowerShell.parameters),
+					prepareArguments: withPlaceholderStripping(basePowerShell.prepareArguments),
+					async execute(
+						toolCallId: string,
+						params: Record<string, unknown>,
+						signal: AbortSignal | undefined,
+						onUpdate: unknown,
+						ctx: ExtensionToolContext,
+					) {
+						// 与 bash 完全同路径：同一 sessionCwd 解析、同一 resolveCall（subject 为 command）、同一 ledger 记账、
+						// 同一 prepareArguments/剥参与同档提权标记。
+						const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
+						const workspaceRoot = workspaceRootFor(sessionCwd);
+						const config = configForCall(deps);
+						const sessionId = readSessionId(ctx);
+						const { mode, escalated, rateLimitedEscalation } = await resolveCall(
+							params as EscalationParams,
+							ctx,
+							deps,
+							"command",
+							() => String(params.command ?? ""),
+							signal,
+						);
+						const selected =
+							mode === "danger-full-access" || (config.runnerCommand?.length ?? 0) > 0
+								? undefined
+								: (deps.selected ?? selectRunner(config.probeTimeoutMs, deps.hooks));
+						const tool = powershellBuilder(sessionCwd, {
+							operations: createSandboxPowerShellOps({
+								mode,
+								workspaceRoot,
+								extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
+								selected,
+								platform,
+								runnerCommand: config.runnerCommand,
+								runnerFailureSignatures: config.runnerFailureSignatures,
+								probeTimeoutMs: config.probeTimeoutMs,
+								hooks: deps.hooks,
+								spawnFn: deps.spawnFn,
+								// pwsh 的拒绝与 bash 同记账：denial 快速通道据此放行同一会话的下一笔命令类提权。
+								onDenial: sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "command"),
+							}),
+						});
+						const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
+						if (rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, mode);
+						return escalated ? withEscalationNote(result, mode) : result;
+					},
+				};
 
 	return { bash, write, edit, powershell };
 }

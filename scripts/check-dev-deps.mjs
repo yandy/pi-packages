@@ -58,7 +58,8 @@ const rootPkg = readJson(join(repoRoot, "package.json"));
 for (const dep of SHARED_DEV_DEPS) {
 	const value = rootPkg.devDependencies?.[dep];
 	if (value === undefined) problems.push(`根 package.json: 缺少 devDependencies["${dep}"]（应为 "catalog:"）`);
-	else if (value !== "catalog:") problems.push(`根 package.json: devDependencies["${dep}"] = "${value}"，应为 "catalog:"`);
+	else if (value !== "catalog:")
+		problems.push(`根 package.json: devDependencies["${dep}"] = "${value}"，应为 "catalog:"`);
 }
 checkCatalogUsage("根 package.json", rootPkg);
 

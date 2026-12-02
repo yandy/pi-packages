@@ -250,7 +250,8 @@ function isJunkLine(line: string): boolean {
 	const t = line.trim();
 	if (!t) return true;
 	if (/^<\/?[a-z][^>]*>$/i.test(t)) return true;
-	if (/^(?:var|let|const|function|return|import|export|window\.|document\.|self\.|@media|@import)\b/.test(t)) return true;
+	if (/^(?:var|let|const|function|return|import|export|window\.|document\.|self\.|@media|@import)\b/.test(t))
+		return true;
 	if (/^[{}()[\];,]/.test(t)) return true;
 	if (/^(?:\/\/|\/\*|\*\/|<!--)/.test(t)) return true;
 	if (t.length > 500) {

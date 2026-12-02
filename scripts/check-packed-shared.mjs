@@ -106,9 +106,7 @@ function isInside(parent, child) {
 	if (normalizedChild === normalizedParent) return true;
 	const prefix = normalizedParent.endsWith(sep) ? normalizedParent : `${normalizedParent}${sep}`;
 	const [left, right] =
-		process.platform === "win32"
-			? [normalizedChild.toLowerCase(), prefix.toLowerCase()]
-			: [normalizedChild, prefix];
+		process.platform === "win32" ? [normalizedChild.toLowerCase(), prefix.toLowerCase()] : [normalizedChild, prefix];
 	return left.startsWith(right);
 }
 
@@ -168,9 +166,7 @@ async function assertExtensionLoaded({ filterDir, packageName, agentDir, command
 			};
 			const deadline = setTimeout(() => {
 				fail(
-					new StepError(
-						`pi RPC 在 ${RPC_DEADLINE_MS / 1000}s 内没有返回 get_commands 响应：\n${output().stderr.trim()}`,
-					),
+					new StepError(`pi RPC 在 ${RPC_DEADLINE_MS / 1000}s 内没有返回 get_commands 响应：\n${output().stderr.trim()}`),
 				);
 			}, RPC_DEADLINE_MS);
 
@@ -201,10 +197,12 @@ async function assertExtensionLoaded({ filterDir, packageName, agentDir, command
 		}
 		const found = commands.find((entry) => entry?.name === command);
 		if (found === undefined) {
-			const names = commands.map((entry) => entry?.name).filter(Boolean).join(", ");
+			const names = commands
+				.map((entry) => entry?.name)
+				.filter(Boolean)
+				.join(", ");
 			throw new StepError(
-				`安装后的 ${packageName} 没有注册命令 "${command}"：tarball 里的扩展没有被加载` +
-					`（当前命令：${names || "无"}）`,
+				`安装后的 ${packageName} 没有注册命令 "${command}"：tarball 里的扩展没有被加载` + `（当前命令：${names || "无"}）`,
 			);
 		}
 		if (found.source !== "extension") {
@@ -216,9 +214,7 @@ async function assertExtensionLoaded({ filterDir, packageName, agentDir, command
 		}
 		const installRoot = join(agentDir, "npm");
 		if (!isInside(installRoot, sourcePath)) {
-			throw new StepError(
-				`命令 "${command}" 来自安装树之外：${sourcePath}（期望位于 ${installRoot}）`,
-			);
+			throw new StepError(`命令 "${command}" 来自安装树之外：${sourcePath}（期望位于 ${installRoot}）`);
 		}
 		log(`RPC 加载通过：命令 "${command}" 由 ${sourcePath} 注册`);
 	} finally {
@@ -352,9 +348,7 @@ async function main() {
 	}
 
 	if (problems.length > 0) {
-		console.error(
-			"打包发布物检查失败（规范：docs/guides/pi-package-spec.md 的「Internal Library」）：",
-		);
+		console.error("打包发布物检查失败（规范：docs/guides/pi-package-spec.md 的「Internal Library」）：");
 		for (const problem of problems) console.error(`  - ${problem}`);
 		process.exitCode = 1;
 		return;

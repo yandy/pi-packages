@@ -10,12 +10,7 @@
 import type { Model } from "@earendil-works/pi-ai";
 import type { AgentTypeRegistry } from "../config/agent-types";
 import { resolveAgentInvocationConfig } from "../config/invocation-config";
-import {
-	type ModelTier,
-	type ModelTierMap,
-	normalizeModelTier,
-	resolveModelTier,
-} from "../config/model-tiers";
+import { type ModelTier, type ModelTierMap, normalizeModelTier, resolveModelTier } from "../config/model-tiers";
 import { normalizeMaxTurns, normalizeTimeoutSeconds } from "../lifecycle/turn-limits";
 import { resolveInvocationModel } from "../session/model-resolver";
 import type { AgentInvocation, SubagentType, ThinkingLevel } from "../types";

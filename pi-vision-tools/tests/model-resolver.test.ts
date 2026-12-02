@@ -41,6 +41,10 @@ describe("resolveModel", () => {
 		expect(resolveModel("haiku", registry(all))).toBe(haiku);
 	});
 
+	it("trims surrounding whitespace before calling the shared matcher", () => {
+		expect(resolveModel(" haiku ", registry(all))).toBe(haiku);
+	});
+
 	it("fuzzy matches the human-readable model name", () => {
 		expect(resolveModel("Qwen VL", registry(all))).toBe(qwenVl);
 	});

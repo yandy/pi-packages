@@ -117,48 +117,52 @@ export default function (pi: ExtensionAPI) {
 	// 非 win32 平台不装配 pwsh 覆盖 → tools.powershell 为 undefined：跳过注册。
 	if (tools.powershell !== undefined) pi.registerTool(tools.powershell as never);
 
-	pi.registerCommand("permission", createPermissionCommand({
-		state: processPermissionState,
-		// C2：pi 从不 chdir，会话 cwd 只经命令 ctx.cwd 可达；空串回落 activate 时 cwd。
-		describeStatus: (statusCwd) => {
-			const effectiveCwd = statusCwd || cwd;
-			const cfg = getSandboxConfig();
-			const effective = processPermissionState.override ?? cfg.mode;
-			const source = processPermissionState.override !== null ? "/permission override" : "config default";
-			let runnerText: string;
-			// Ruling 19：danger-full-access 首判——自定义 runner 已配置但模式为全放行时，
-			// runner 行必须显示 bypassed（runner 不参与该模式的执行）。
-			if (effective === "danger-full-access") {
-				runnerText = "bypassed (danger-full-access)";
-			} else if (cfg.runnerCommand !== null && cfg.runnerCommand.length > 0) {
-				runnerText = `custom command (${cfg.runnerCommand.join(" ")})`;
-			} else {
-				const selected = selectRunner(cfg.probeTimeoutMs);
-				runnerText = selected.runner === "unavailable"
-					? "unavailable (fail-closed: confined commands will be refused)"
-					: `${selected.runner} (${selected.enforcement} enforcement)`;
-			}
-			const canonicalWorkspace = canonicalPath(effectiveCwd);
-			const lines = [
-				`sandbox mode: ${effective} (${source})`,
-				`runner: ${runnerText}`,
-				`workspace: ${canonicalWorkspace}`,
-			];
-			const suffix = effective === "workspace-write" ? "" : ` (inactive: ${effective})`;
-			if (cfg.extraWritableDirs.length > 0) {
-				lines.push(`extra writable: ${cfg.extraWritableDirs.join(", ")}${suffix}`);
-			}
-			if (cfg.toolStorage) {
-				const profiles = detectedToolStorageProfiles(canonicalWorkspace);
-				lines.push(`tool storage: auto (${profiles.length > 0 ? profiles.join(", ") : "none detected"})${suffix}`);
-			} else {
-				lines.push("tool storage: off");
-			}
-			const shellLine = win32ShellStatusLine(pi);
-			if (shellLine !== null) lines.push(shellLine);
-			return lines.join("\n");
-		},
-	}));
+	pi.registerCommand(
+		"permission",
+		createPermissionCommand({
+			state: processPermissionState,
+			// C2：pi 从不 chdir，会话 cwd 只经命令 ctx.cwd 可达；空串回落 activate 时 cwd。
+			describeStatus: (statusCwd) => {
+				const effectiveCwd = statusCwd || cwd;
+				const cfg = getSandboxConfig();
+				const effective = processPermissionState.override ?? cfg.mode;
+				const source = processPermissionState.override !== null ? "/permission override" : "config default";
+				let runnerText: string;
+				// Ruling 19：danger-full-access 首判——自定义 runner 已配置但模式为全放行时，
+				// runner 行必须显示 bypassed（runner 不参与该模式的执行）。
+				if (effective === "danger-full-access") {
+					runnerText = "bypassed (danger-full-access)";
+				} else if (cfg.runnerCommand !== null && cfg.runnerCommand.length > 0) {
+					runnerText = `custom command (${cfg.runnerCommand.join(" ")})`;
+				} else {
+					const selected = selectRunner(cfg.probeTimeoutMs);
+					runnerText =
+						selected.runner === "unavailable"
+							? "unavailable (fail-closed: confined commands will be refused)"
+							: `${selected.runner} (${selected.enforcement} enforcement)`;
+				}
+				const canonicalWorkspace = canonicalPath(effectiveCwd);
+				const lines = [
+					`sandbox mode: ${effective} (${source})`,
+					`runner: ${runnerText}`,
+					`workspace: ${canonicalWorkspace}`,
+				];
+				const suffix = effective === "workspace-write" ? "" : ` (inactive: ${effective})`;
+				if (cfg.extraWritableDirs.length > 0) {
+					lines.push(`extra writable: ${cfg.extraWritableDirs.join(", ")}${suffix}`);
+				}
+				if (cfg.toolStorage) {
+					const profiles = detectedToolStorageProfiles(canonicalWorkspace);
+					lines.push(`tool storage: auto (${profiles.length > 0 ? profiles.join(", ") : "none detected"})${suffix}`);
+				} else {
+					lines.push("tool storage: off");
+				}
+				const shellLine = win32ShellStatusLine(pi);
+				if (shellLine !== null) lines.push(shellLine);
+				return lines.join("\n");
+			},
+		}),
+	);
 
 	// 提权审批转发（spec 2026-09-30 §4.5）：子会话 hasUI=false，其提权请求经 broker 路由到父会话弹窗。
 	// broker 挂 globalThis——父子是各自独立的 jiti 实例，模块单例不共享。

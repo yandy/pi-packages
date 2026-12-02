@@ -43,10 +43,7 @@ export interface ApprovalDialogRequest {
 }
 
 /** 单次弹窗调用的结果。error 是宿主实现抛错/拒绝：审批一律按取消处理。 */
-type StepOutcome =
-	| { status: "answered"; value: unknown }
-	| { status: "cancelled" }
-	| { status: "error" };
+type StepOutcome = { status: "answered"; value: unknown } | { status: "cancelled" } | { status: "error" };
 
 /** 弹窗所在宿主是否需要本地 deadline。mode 现查抛错（stale ctx）按非 TUI —— 有上限才是 fail-closed 方向。 */
 function deadlineFor(port: ApprovalDialogPort): number | undefined {

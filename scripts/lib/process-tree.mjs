@@ -88,9 +88,10 @@ export function spawnTracked(command, args, options = {}) {
 		shell: IS_WINDOWS,
 		...options,
 	};
-	const child = IS_WINDOWS && spawnOptions.shell
-		? spawn(buildWindowsCommandLine(command, args), spawnOptions)
-		: spawn(command, args, spawnOptions);
+	const child =
+		IS_WINDOWS && spawnOptions.shell
+			? spawn(buildWindowsCommandLine(command, args), spawnOptions)
+			: spawn(command, args, spawnOptions);
 	let stdout = "";
 	let stderr = "";
 	child.stdout?.setEncoding("utf8");
@@ -123,10 +124,13 @@ export function waitForExit(child, timeoutMs = null) {
 			cleanup();
 			resolveExit(true);
 		};
-		timer = timeoutMs === null ? undefined : setTimeout(() => {
-			cleanup();
-			resolveExit(false);
-		}, timeoutMs);
+		timer =
+			timeoutMs === null
+				? undefined
+				: setTimeout(() => {
+						cleanup();
+						resolveExit(false);
+					}, timeoutMs);
 		child.once("exit", onDone);
 		child.once("error", onDone);
 	});
@@ -220,12 +224,7 @@ export function writeTrackedStdin(child, data, onError) {
  * 返回值 `{ status, signal, stdout, stderr }` 与 `spawnSync` 的形状一致，便于替换。
  */
 export async function runTracked(command, args, options = {}) {
-	const {
-		timeoutMs = 0,
-		exitGraceMs = 0,
-		killGraceMs = DEFAULT_KILL_GRACE_MS,
-		...spawnOptions
-	} = options;
+	const { timeoutMs = 0, exitGraceMs = 0, killGraceMs = DEFAULT_KILL_GRACE_MS, ...spawnOptions } = options;
 	const { child, output } = spawnTracked(command, args, spawnOptions);
 	let spawnError;
 	child.on("error", (error) => {

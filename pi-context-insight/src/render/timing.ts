@@ -40,10 +40,7 @@ export function renderTimingCard(report: InsightReport): string {
 		.join("");
 
 	const estimated = timing.estimated.model || timing.estimated.tool;
-	const meta =
-		timing.tps === null
-			? ""
-			: `<span class="chip" data-tps="1">${esc(formatTps(timing.tps))}</span>`;
+	const meta = timing.tps === null ? "" : `<span class="chip" data-tps="1">${esc(formatTps(timing.tps))}</span>`;
 
 	const metrics: Array<{ id: string; labelKey: string; value: string }> = [
 		{ id: "activeTps", labelKey: "timing.activeTps", value: formatTps(timing.activeTps) },
@@ -98,9 +95,7 @@ function renderRequestThroughput(report: InsightReport): string {
 		.map((step) => {
 			const output = step.actual === undefined ? "—" : fmtTokens(step.actual.output);
 			const duration =
-				step.durationMs === undefined
-					? "—"
-					: `${step.durationEstimated ? "≈" : ""}${fmtDuration(step.durationMs)}`;
+				step.durationMs === undefined ? "—" : `${step.durationEstimated ? "≈" : ""}${fmtDuration(step.durationMs)}`;
 			const label = `${t(lang, { key: "label.turn", params: { t: step.turn } })} · ${t(lang, { key: "label.step", params: { s: step.stepInTurn } })}`;
 			return `<tr data-request-step="${step.index}"><td>${esc(label)}</td><td class="num">${esc(output)}</td><td class="num">${esc(duration)}</td><td class="num">${esc(formatTps(stepOutputTps(step)))}</td></tr>`;
 		})

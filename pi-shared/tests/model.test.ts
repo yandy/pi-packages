@@ -29,6 +29,15 @@ describe("findBestModelMatch", () => {
 		expect(findBestModelMatch("   ", models)).toBeUndefined();
 	});
 
+	it("does not trim a non-blank query before matching", () => {
+		const displayNameMatch = { id: "model-a", name: "Claude Opus", provider: "test" };
+		const idMatchIfTrimmed = { id: "opus-b", name: "B", provider: "test" };
+
+		// The leading space excludes B's id-substring rule, leaving B at the 20-point all-parts score;
+		// A still wins through its display name. Trimming would instead make B win by id substring.
+		expect(findBestModelMatch(" opus", [displayNameMatch, idMatchIfTrimmed])).toBe(displayNameMatch);
+	});
+
 	it("returns undefined when there is no candidate at all", () => {
 		expect(findBestModelMatch("opus", [])).toBeUndefined();
 	});

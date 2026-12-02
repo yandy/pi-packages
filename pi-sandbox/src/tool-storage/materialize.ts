@@ -35,11 +35,17 @@ function isSameOrUnder(child: string, root: string, plan: ToolStoragePlan): bool
 function protectedRoots(plan: ToolStoragePlan): string[] {
 	return [
 		plan.agentDir,
-		...[".ssh", ".aws", ".gnupg", ".docker", ".kube", ".config", ".pi"].map((name) => pathApi(plan).join(plan.home, name)),
+		...[".ssh", ".aws", ".gnupg", ".docker", ".kube", ".config", ".pi"].map((name) =>
+			pathApi(plan).join(plan.home, name),
+		),
 	];
 }
 
-function unsafeWithProtectedRoots(path: string, plan: ToolStoragePlan, protectedRoots: readonly string[]): string | null {
+function unsafeWithProtectedRoots(
+	path: string,
+	plan: ToolStoragePlan,
+	protectedRoots: readonly string[],
+): string | null {
 	const pathImpl = pathApi(plan);
 	if (!pathImpl.isAbsolute(path)) return "path is not absolute";
 	const normalized = pathImpl.normalize(path);
@@ -76,10 +82,7 @@ function canonicalExisting(path: string): string {
 	}
 }
 
-export function materializeToolStorageRoots(
-	plan: ToolStoragePlan,
-	deps: ToolStorageMaterializeDeps = {},
-): string[] {
+export function materializeToolStorageRoots(plan: ToolStoragePlan, deps: ToolStorageMaterializeDeps = {}): string[] {
 	const mkdir = deps.mkdir ?? mkdirSync;
 	const warn = deps.warn ?? reportConfigWarning;
 	// Protected roots can themselves be links. Compare canonical targets too, so a

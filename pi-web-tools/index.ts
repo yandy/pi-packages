@@ -29,8 +29,7 @@ export default function (pi: ExtensionAPI) {
 			provider: Type.Optional(
 				Type.String({
 					enum: ["exa", "deepseek", "aliyun"],
-					description:
-						"Provider override: exa, deepseek, or aliyun. Default: fallback chain exa → deepseek → aliyun.",
+					description: "Provider override: exa, deepseek, or aliyun. Default: fallback chain exa → deepseek → aliyun.",
 				}),
 			),
 		}),
@@ -105,7 +104,8 @@ export default function (pi: ExtensionAPI) {
 				Type.String({
 					enum: ["markdown", "origin"],
 					default: "markdown",
-					description: "Output format. markdown (default): cleaned main content. origin: raw response body (still length-truncated).",
+					description:
+						"Output format. markdown (default): cleaned main content. origin: raw response body (still length-truncated).",
 				}),
 			),
 			timeout: Type.Optional(

@@ -54,7 +54,8 @@ interface NotifyUI {
 
 export function createPermissionCommand(deps: PermissionCommandDeps) {
 	return {
-		description: "Show or switch the sandbox permission mode (read-only | workspace-write | danger-full-access), process-wide",
+		description:
+			"Show or switch the sandbox permission mode (read-only | workspace-write | danger-full-access), process-wide",
 		getArgumentCompletions: (argumentPrefix: string) => {
 			const prefix = argumentPrefix.trim();
 			return SANDBOX_MODES.filter((m) => m.startsWith(prefix)).map((m) => ({ value: m, label: m }));
