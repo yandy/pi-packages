@@ -15,22 +15,24 @@ import {
 
 const noGpuDevices = () => [] as const;
 const hooks = { launcherPath: () => "/opt/landlock-run", discoverGpuDevices: noGpuDevices };
+/** 会话 temp 根（spec 2026-12-02 §2）：由 confine 调用方显式传入，profile 按真实路径授予。 */
+const TEMP = "/session/temp";
 
 describe("confine", () => {
 	it("bwrap: runner + profile + '--' + original argv", () => {
-		const result = confine(["bash", "-c", "true"], "workspace-write", "/ws", {
+		const result = confine(["bash", "-c", "true"], "workspace-write", "/ws", { tempRoot: TEMP,
 			selected: { runner: "bwrap", enforcement: "full" },
 			hooks: { discoverGpuDevices: noGpuDevices },
 		});
 		expect(result.argv).toEqual([
 			"bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
-			"--bind", "/tmp", "/tmp", "--bind", "/ws", "/ws", "--", "bash", "-c", "true",
+			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws", "--", "bash", "-c", "true",
 		]);
 		expect(result.denialSignatures).toEqual(["read-only file system"]);
 		expect(result.runnerFailureRules).toEqual(RUNNER_FAILURE_RULES.bwrap);
 	});
 	it("landlock: injected launcher path, per-backend dialect (no cross-backend union)", () => {
-		const result = confine(["true"], "read-only", "/ws", {
+		const result = confine(["true"], "read-only", "/ws", { tempRoot: TEMP,
 			selected: { runner: "landlock", enforcement: "partial" },
 			hooks,
 		});
@@ -39,13 +41,13 @@ describe("confine", () => {
 		expect(result.denialSignatures).toEqual(["permission denied"]);
 	});
 	it("unavailable runner throws SandboxUnavailableError (fail-closed, argv never spawned)", () => {
-		expect(() => confine(["true"], "read-only", "/ws", { selected: { runner: "unavailable" } }))
+		expect(() => confine(["true"], "read-only", "/ws", { tempRoot: TEMP, selected: { runner: "unavailable" } }))
 			.toThrow(SandboxUnavailableError);
-		expect(() => confine(["true"], "read-only", "/ws", { selected: { runner: "unavailable" } }))
+		expect(() => confine(["true"], "read-only", "/ws", { tempRoot: TEMP, selected: { runner: "unavailable" } }))
 			.toThrow(/SANDBOX_UNAVAILABLE/);
 	});
 	it("runnerCommand override: bwrap-dialect profile appended, custom failure signatures", () => {
-		const result = confine(["true"], "workspace-write", "/ws", {
+		const result = confine(["true"], "workspace-write", "/ws", { tempRoot: TEMP,
 			runnerCommand: ["myrunner", "--flag"],
 			runnerFailureSignatures: ["myrunner: "],
 			hooks: { discoverGpuDevices: noGpuDevices },
@@ -53,7 +55,7 @@ describe("confine", () => {
 		expect(result.argv).toEqual([
 			"myrunner", "--flag",
 			"--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
-			"--bind", "/tmp", "/tmp", "--bind", "/ws", "/ws", "--", "true",
+			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws", "--", "true",
 		]);
 		expect(result.enforcement).toBe("full");
 		expect(result.denialSignatures).toEqual(["read-only file system", "permission denied"]);
@@ -64,6 +66,7 @@ describe("confine", () => {
 			.mockReturnValueOnce(["/dev/nvidia0"])
 			.mockReturnValueOnce(["/dev/dri"]);
 		const opts = {
+			tempRoot: TEMP,
 			selected: { runner: "bwrap" as const, enforcement: "full" as const },
 			hooks: { discoverGpuDevices },
 		};
@@ -84,7 +87,7 @@ describe("confine", () => {
 	});
 
 	it("shares discovered devices with a custom bwrap runner", () => {
-		const result = confine(["true"], "read-only", "/ws", {
+		const result = confine(["true"], "read-only", "/ws", { tempRoot: TEMP,
 			runnerCommand: ["myrunner"],
 			runnerFailureSignatures: ["myrunner: "],
 			hooks: { discoverGpuDevices: () => ["/dev/nvidia0"] },
@@ -98,7 +101,7 @@ describe("confine", () => {
 	});
 
 	it("passes the same discovered devices to landlock", () => {
-		const result = confine(["true"], "read-only", "/ws", {
+		const result = confine(["true"], "read-only", "/ws", { tempRoot: TEMP,
 			selected: { runner: "landlock", enforcement: "full" },
 			hooks: { launcherPath: () => "/opt/landlock-run", discoverGpuDevices: () => ["/dev/nvidia0"] },
 		});
@@ -110,11 +113,11 @@ describe("confine", () => {
 
 	it("does not discover GPU devices for seatbelt or windows-acl", () => {
 		const discoverGpuDevices = vi.fn(() => ["/dev/nvidia0"]);
-		const seatbelt = confine(["true"], "read-only", "/ws", {
+		const seatbelt = confine(["true"], "read-only", "/ws", { tempRoot: TEMP,
 			selected: { runner: "seatbelt", enforcement: "full" },
 			hooks: { discoverGpuDevices, seatbeltExec: "/usr/bin/sbx" },
 		});
-		const windows = confine(["true"], "read-only", "C:\\work\\demo", {
+		const windows = confine(["true"], "read-only", "C:\\work\\demo", { tempRoot: TEMP,
 			selected: { runner: "windows-acl", enforcement: "partial" },
 			hooks: {
 				discoverGpuDevices,
@@ -138,6 +141,7 @@ describe("confine", () => {
 			symlinkSync(join(dir, "real"), join(dir, "link"));
 			const realRoot = realpathSync.native(join(dir, "real"));
 			const result = confine(["true"], "workspace-write", join(dir, "link"), {
+				tempRoot: TEMP,
 				selected: { runner: "bwrap", enforcement: "full" },
 				hooks: { discoverGpuDevices: noGpuDevices },
 			});
@@ -147,6 +151,30 @@ describe("confine", () => {
 			expect(bindIdx).toBeGreaterThan(-1);
 			expect(result.argv[bindIdx + 1]).toBe(realRoot);
 			expect(result.argv).not.toContain(join(dir, "link"));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it.skipIf(process.platform === "win32")("canonicalizes the session temp root before building the profile", () => {
+		// 同上：tempRoot 经 symlink 拼写传入，argv 里的 bind 必须是 realpath。工作区另用一个真实目录，
+		// 让「temp 根的 bind」与「工作区的 bind」在 argv 里各自可辨。
+		const dir = mkdtempSync(join(tmpdir(), "confine-"));
+		try {
+			mkdirSync(join(dir, "real"));
+			mkdirSync(join(dir, "ws"));
+			symlinkSync(join(dir, "real"), join(dir, "link"));
+			const realTemp = realpathSync.native(join(dir, "real"));
+			const realWs = realpathSync.native(join(dir, "ws"));
+			const result = confine(["true"], "workspace-write", realWs, {
+				tempRoot: join(dir, "link"),
+				selected: { runner: "bwrap", enforcement: "full" },
+				hooks: { discoverGpuDevices: noGpuDevices },
+			});
+			expect(result.argv).toEqual([
+				"bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
+				"--bind", realTemp, realTemp, "--bind", realWs, realWs, "--", "true",
+			]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -205,14 +233,14 @@ describe("windows-acl dialect", () => {
 	});
 
 	it("wraps the win32 runner argv with the resolved rung", () => {
-		const confined = confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", {
+		const confined = confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
 			hooks: {
 				platform: "win32",
 				windowsAclRung: () => ({ node: "C:\\node.exe", runner: "C:\\pkg\\src\\win32\\runner.js" }),
 			},
 		});
 		expect(confined.argv.slice(0, 4)).toEqual(["C:\\node.exe", "C:\\pkg\\src\\win32\\runner.js", "--workspace", "C:\\work\\demo"]);
-		expect(confined.argv).toContain("--temp");
+		expect(confined.argv[confined.argv.indexOf("--temp") + 1]).toBe(TEMP);
 		expect(confined.argv).toContain("--mode");
 		expect(confined.argv.slice(-4)).toEqual(["--", "pwsh.exe", "-Command", "echo hi"]);
 		expect(confined.enforcement).toBe("partial");
@@ -225,7 +253,7 @@ describe("windows-acl dialect", () => {
 
 	it("resolves the rung exactly once and never consults it a second time", () => {
 		let rungCalls = 0;
-		const confined = confine(["true"], "read-only", "C:\\work\\demo", {
+		const confined = confine(["true"], "read-only", "C:\\work\\demo", { tempRoot: TEMP,
 			selected: { runner: "windows-acl", enforcement: "partial" },
 			hooks: {
 				// 第二次解析才失败：确认 confine 解析一次后透传，runnerInvocation 不再自行解析
@@ -241,15 +269,15 @@ describe("windows-acl dialect", () => {
 
 	it("fails closed when the win32 rung cannot be resolved", () => {
 		// 全局 runner 缓存此时已选中 windows-acl，因此下面走的是 confine 自己的 fail-closed 守卫
-		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", {
+		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
 			hooks: { platform: "win32", windowsAclRung: () => undefined },
 		})).toThrowError(/SANDBOX_UNAVAILABLE/);
 		// 显式注入 selected：不依赖缓存与 selectRunner 路径，确定性地锁定错误类型与 detail
-		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", {
+		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
 			selected: { runner: "windows-acl", enforcement: "partial" },
 			hooks: { windowsAclRung: () => undefined },
 		})).toThrowError(SandboxUnavailableError);
-		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", {
+		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
 			selected: { runner: "windows-acl", enforcement: "partial" },
 			hooks: { windowsAclRung: () => undefined },
 		})).toThrowError(/win32 runner is not resolvable/);

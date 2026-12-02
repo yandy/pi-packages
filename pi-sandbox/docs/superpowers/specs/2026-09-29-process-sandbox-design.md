@@ -108,6 +108,8 @@ type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access';
 
 **canonical 化**：所有授予根用 `realpathSync.native` 解析符号链接（失败时保留原拼写——不存在的根匹配不到任何路径，保守结果），与 deepseek `roots.ts` 一致。`writableRoots(workspace-write)` = `dedupe([workspaceRoot, '/tmp', tmpdir()].map(canonical))`；`read-only` = `[]`。workspace root = 该会话的 cwd（canonical 化）。
 
+> **2026-12-02 修订注记**：宿主 `/tmp` + `os.tmpdir()` 的授予已由 `2026-12-02-session-temp-design.md` 取代——`workspace-write` 的 temp 可写根是每会话一个的私有目录，四个 runner 与围栏按其真实路径授予；模型发起的命令进程的 `TMPDIR`/`TMP`/`TEMP` 指向该目录，宿主 temp 在受限模式下只读。本节与 §3/§7/§11 中凡指宿主 `/tmp`、`os.tmpdir()`、「残留差集」与「`the workspace + /tmp`」的描述以该 spec 为准。
+
 **writable 根在四个后端的映射**（`/tmp` 一处为 2026-10-01 的有意偏离）：bwrap 把宿主 `/tmp` rw bind 进沙箱（`--bind /tmp /tmp`，原路径透明），landlock 用 `--rw /tmp` 放行宿主 `/tmp`，seatbelt 与 fs 围栏共用 `writableRoots()`——四处对 `/tmp` 的语义一致（都是宿主 /tmp），并有测试钉住 argv/白名单，防止"write 工具能写 /tmp 但 bash 不能"式漂移。
 
 > **决策（2026-10-01，用户拍板）**：原实现沿用 deepseek profile 的 `--tmpfs /tmp`，后果是 bash 里的 `/tmp` 是**每条命令重建的空私有 tmpfs**——宿主 /tmp 不可见、跨命令不持久、与 write 工具/landlock/seatbelt 三处语义漂移，还必须在模型提示里常驻一句 /tmp 说明（`BASH_TMP_NOTE`）。改为 `--bind /tmp /tmp` 后四处一致、提示可删、README 的"路径透明"对 /tmp 也成立。

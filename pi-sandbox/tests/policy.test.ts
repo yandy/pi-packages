@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { canonicalPath, canonicalRoots, defaultTmpRoots, isSandboxMode, resolveEffectiveMode, SANDBOX_MODES, writableRoots } from "../src/policy";
+import { canonicalPath, canonicalRoots, isSandboxMode, resolveEffectiveMode, SANDBOX_MODES, writableRoots } from "../src/policy";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "policy-")); });
@@ -22,39 +22,46 @@ describe("canonicalPath", () => {
 });
 
 describe("writableRoots", () => {
-	it("is empty for read-only and danger-full-access", () => {
-		expect(writableRoots("read-only", dir)).toEqual([]);
-		expect(writableRoots("danger-full-access", dir)).toEqual([]);
+	it("is empty for read-only and danger-full-access, extra roots included", () => {
+		expect(writableRoots("read-only", dir, join(dir, "temp"), [dir])).toEqual([]);
+		expect(writableRoots("danger-full-access", dir, join(dir, "temp"), [dir])).toEqual([]);
 	});
-	it("workspace-write: canonical, deduped, contains workspace and the platform tmp roots", () => {
-		const roots = writableRoots("workspace-write", dir);
-		expect(roots).toContain(canonicalPath(dir));
-		// 平台无关：缺省 tmp 根由 defaultTmpRoots(platform) 推导（POSIX 为 "/tmp" + os.tmpdir()，win32 只有 %TEMP%）。
-		for (const tmp of defaultTmpRoots(process.platform)) expect(roots).toContain(canonicalPath(tmp));
-		expect(new Set(roots).size).toBe(roots.length);
+	// 会话 temp 根是唯一 temp 可写根（spec 2026-12-02 §2）：工作区在前、temp 根在后，canonical 且去重。
+	it("workspace-write: canonical, deduped, workspace then the session temp root", () => {
+		const temp = mkdtempSync(join(tmpdir(), "policy-temp-"));
+		try {
+			expect(writableRoots("workspace-write", dir, temp)).toEqual([canonicalPath(dir), canonicalPath(temp)]);
+			expect(writableRoots("workspace-write", dir, temp, [temp, dir])).toEqual([canonicalPath(dir), canonicalPath(temp)]);
+		} finally {
+			rmSync(temp, { recursive: true, force: true });
+		}
 	});
 	it("workspace-write appends extra roots, canonical and deduped", () => {
+		const temp = join(dir, "temp");
 		const extra = mkdtempSync(join(tmpdir(), "policy-extra-"));
 		try {
-			const roots = writableRoots("workspace-write", dir, defaultTmpRoots(), [extra, extra, dir]);
-			expect(roots).toContain(canonicalPath(extra));
-			expect(new Set(roots).size).toBe(roots.length);
-		} finally { rmSync(extra, { recursive: true, force: true }); }
+			const roots = writableRoots("workspace-write", dir, temp, [extra, extra, dir]);
+			expect(roots).toEqual([canonicalPath(dir), canonicalPath(temp), canonicalPath(extra)]);
+		} finally {
+			rmSync(extra, { recursive: true, force: true });
+		}
 	});
-	it("read-only and danger-full-access ignore extra roots", () => {
-		expect(writableRoots("read-only", dir, defaultTmpRoots(), [dir])).toEqual([]);
-		expect(writableRoots("danger-full-access", dir, defaultTmpRoots(), [dir])).toEqual([]);
+	it("win32: workspace and the session temp root are the only roots (spelling kept, case folded for comparison)", () => {
+		const roots = writableRoots("workspace-write", "C:\\ws", "C:\\Users\\x\\AppData\\Local\\Temp\\pi-sandbox\\s");
+		expect(roots).toHaveLength(2);
+		expect(roots.map((r) => r.toLowerCase())).toContain("c:\\ws");
 	});
-	describe("canonicalRoots", () => {
-		it("canonicalizes, dedupes, preserves order, keeps missing paths as spelled", () => {
-			expect(canonicalRoots([join(dir, "a"), join(dir, "a"), join(dir, "missing")]))
-				.toEqual([canonicalPath(join(dir, "a")), join(dir, "missing")]);
-		});
-		it.skipIf(process.platform === "win32")("folds a symlink onto its target", () => {
-			mkdirSync(join(dir, "real"));
-			symlinkSync(join(dir, "real"), join(dir, "link"));
-			expect(canonicalRoots([join(dir, "link")])).toEqual([canonicalPath(join(dir, "real"))]);
-		});
+});
+
+describe("canonicalRoots", () => {
+	it("canonicalizes, dedupes, preserves order, keeps missing paths as spelled", () => {
+		expect(canonicalRoots([join(dir, "a"), join(dir, "a"), join(dir, "missing")]))
+			.toEqual([canonicalPath(join(dir, "a")), join(dir, "missing")]);
+	});
+	it.skipIf(process.platform === "win32")("folds a symlink onto its target", () => {
+		mkdirSync(join(dir, "real"));
+		symlinkSync(join(dir, "real"), join(dir, "link"));
+		expect(canonicalRoots([join(dir, "link")])).toEqual([canonicalPath(join(dir, "real"))]);
 	});
 });
 
@@ -70,19 +77,5 @@ describe("resolveEffectiveMode", () => {
 	it("override outranks config default", () => {
 		expect(resolveEffectiveMode("read-only", "workspace-write")).toBe("read-only");
 		expect(resolveEffectiveMode(null, "workspace-write")).toBe("workspace-write");
-	});
-});
-
-describe("win32 writable roots", () => {
-	it("drops the POSIX /tmp root on Windows", () => {
-		expect(defaultTmpRoots("win32")).toEqual([tmpdir()]);
-		expect(defaultTmpRoots("linux")).toEqual(["/tmp", tmpdir()]);
-		expect(defaultTmpRoots("darwin")).toEqual(["/tmp", tmpdir()]);
-	});
-
-	it("derives the win32 workspace-write roots (workspace + %TEMP%)", () => {
-		const roots = writableRoots("workspace-write", "C:\\ws", defaultTmpRoots("win32"));
-		expect(roots).toHaveLength(2);
-		expect(roots.map((r) => r.toLowerCase())).toContain("c:\\ws".toLowerCase());
 	});
 });

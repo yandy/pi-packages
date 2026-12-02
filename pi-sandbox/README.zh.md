@@ -18,21 +18,21 @@ pi install .
 
 ## 工作原理
 
-bash 命令被包装进平台沙箱 runner 后在本地 spawn（**路径透明**：宿主路径原样有效）；write/edit 工具在执行前做进程内写围栏；read 不受限。
+bash 命令被包装进平台沙箱 runner 后在本地 spawn（**路径透明**：宿主路径原样有效）；write/edit 工具在执行前做进程内写围栏；read 不受限。临时文件落在每会话私有的 temp 目录：每条模型发起的命令都带着指向它的 `TMPDIR`、`TMP`、`TEMP` 运行（见[会话 temp 目录](#会话-temp-目录)）。
 
 **适用范围仅限模型发起的动作。** 你自己输入的 `!命令` / `!!命令`（以及 RPC 的 `bash` 命令）由 pi 经 `user_bash` 事件执行，本扩展不处理该事件 —— 它由你自己的 shell 裸跑，不受上面三档模式约束。你在 pi 之外启动的进程同理。
 
 | 平台 | Runner | 机制 |
 |---|---|---|
-| Linux | `bwrap`（首选） | `--ro-bind / /` 全盘只读 + 工作区与宿主 `/tmp` 的 rw bind |
-| Linux | `landlock-run`（回退，随包分发预编译二进制） | Landlock LSM 允许清单：`/` 只读，工作区 + `/tmp` 可写 |
-| macOS | `sandbox-exec`（系统内置） | Seatbelt SBPL：`deny file-write*` + 工作区/临时区例外 |
-| Windows | `windows-acl`（内置，`partial` 强制） | 受限令牌沙箱：`WRITE_RESTRICTED` 令牌 + 对工作区与 `%TEMP%` 的能力 SID ACL 授权 + Low 强制完整性标签；**仅 powershell 工具**（受限模式下 `bash` 被拒绝） |
+| Linux | `bwrap`（首选） | `--ro-bind / /` 全盘只读 + 工作区与会话 temp 目录的 rw bind |
+| Linux | `landlock-run`（回退，随包分发预编译二进制） | Landlock LSM 允许清单：`/` 只读，工作区 + 会话 temp 目录可写 |
+| macOS | `sandbox-exec`（系统内置） | Seatbelt SBPL：`deny file-write*` + 工作区与会话 temp 目录例外 |
+| Windows | `windows-acl`（内置，`partial` 强制） | 受限令牌沙箱：`WRITE_RESTRICTED` 令牌 + 对工作区与会话 temp 目录的能力 SID ACL 授权 + Low 强制完整性标签；**仅 powershell 工具**（受限模式下 `bash` 被拒绝） |
 | 其他 | 无 | **fail-closed**：受约束命令一律拒绝执行，绝不静默裸跑 |
 
 ### Windows
 
-`windows-acl` runner 以 `WRITE_RESTRICTED` 受限令牌启动每条受限命令，并把令牌完整性级别降到 Low。`workspace-write` 下令牌还携带能力 SID，获得工作区与宿主 `%TEMP%` 的写授权，并在两个授权根上打可继承的 `NO_WRITE_UP` 标签；`read-only` 不授予任何写能力。强制是 **`partial`** 的——与参考实现相同，存在三处结构性缺口：
+`windows-acl` runner 以 `WRITE_RESTRICTED` 受限令牌启动每条受限命令，并把令牌完整性级别降到 Low。`workspace-write` 下令牌还携带能力 SID，获得工作区与会话 temp 目录的写授权，并在两个授权根上打可继承的 `NO_WRITE_UP` 标签；`read-only` 不授予任何写能力。强制是 **`partial`** 的——与参考实现相同，存在三处结构性缺口：
 
 - **NTFS 硬链接是文件对象别名**：工作区内被授权文件的硬链接在外部同样可写
 - **读不受限**：与其他 runner 一致，受约束进程能读调用者可读的一切
@@ -44,13 +44,11 @@ bash 命令被包装进平台沙箱 runner 后在本地 spawn（**路径透明**
 
 **支持范围。**与所移植的上游设计（deepseek-harness）一致：**不设新 OS 下限**——机制是 `WRITE_RESTRICTED` 受限令牌 + Low 强制标签，两者都是老 API（当初选它而不是 `mxc`，正是因为 mxc 要 Windows 11 24H2+）。本仓端到端验证在 **Windows 10 Enterprise LTSC 2019（build 17763.316）**上完成：自动化 e2e 与人工验收清单均绿。更新版本预期一致（后端不依赖新版本特性），但本仓尚未验证。注意：上游的**测试**跑在 Windows Server 2025 上，它的测试夹具不可移植到老 build；本包的 Windows 夹具刻意只用与版本无关的原语。
 
-PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`read-only` 下 `%TEMP%` 不可写，pwsh 可能退化为 ConstrainedLanguage（`Add-Type`/COM/反射失败）；`workspace-write` 保持 FullLanguage。
+PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`read-only` 下会话 temp 目录不可写，pwsh 可能退化为 ConstrainedLanguage（`Add-Type`/COM/反射失败）；`workspace-write` 保持 FullLanguage。
 
 **`NUL` 在两种模式下都可写**——这是**设备自身的环境属性**（设备 DACL 授予 Everyone 读/写/执行），不是沙箱的能力授予，因此与令牌拿到哪些授权根无关。它只能通过设备拼法到达：`cmd` 的 `> NUL`，以及 Node 的 `\\.\NUL`。**相对路径** `NUL` 不是设备：libuv 构造 NT 路径时不做 Win32 设备名映射，因此 `writeFileSync('NUL', …)` 是子进程 cwd 下一个名为 `NUL` 的**普通文件**——在工作区内允许、在工作区外被拒，与其他文件名完全同等。
 
-**常驻的安全描述符改动。** 授权幂等但**不回收**：pi 退出后，工作区与 `%TEMP%` 上的 ACE、world `FILE_DELETE_CHILD` 拒绝项与 Low 强制标签仍然保留。`workspace-write` 下 `~/.pi/agent/sandbox-writable.json` 里列出的目录与检测到的内置工具存储根同样留下常驻改动（按目录派生的 capability ACE、world `FILE_DELETE_CHILD` 拒绝项与 Low 标签）；若目录不可授予（你无法改 ACL——没有 WRITE_DAC/WRITE_OWNER），受限命令 **fail-closed**，绝不降级裸跑。已有大缓存的首次授权会递归传播描述符，可能明显延长当次命令；传播在独立 runner 进程中执行，后续命中精确匹配快路径。这会向**任何**以同一用户身份运行在 Low 完整性的进程放宽该目录树；事后再清除可继承标签也不会回退已传播到子对象的标签。切回 `read-only` 会让能力 ACE 失效（该令牌不携带能力 SID），但不会移除它们。首次授权会在整棵 `%TEMP%` 树上做急切传播（大树可能耗时数秒），之后每次调用命中精确匹配的快路径。`%TEMP%` 与 `TMP` 本身**不**被重写——沙箱的可写临时根就是宿主 `%TEMP%`。
-
-**`%TEMP%` 的代价。** `%TEMP%` 是用户共享树：其子目录会继承拒绝项，因此第三方程序用 `GENERIC_ALL`/`FullControl` 打开自己的 temp 子目录会被拒。基于 DELETE 的删除、`MAXIMUM_ALLOWED` 与常规读写打开不受影响。
+**常驻的安全描述符改动。** 授权幂等但**不回收**：pi 退出后，工作区上的 ACE、world `FILE_DELETE_CHILD` 拒绝项与 Low 强制标签仍然保留。`workspace-write` 下 `~/.pi/agent/sandbox-writable.json` 里列出的目录与检测到的内置工具存储根同样留下常驻改动（按目录派生的 capability ACE、world `FILE_DELETE_CHILD` 拒绝项与 Low 标签）；若目录不可授予（你无法改 ACL——没有 WRITE_DAC/WRITE_OWNER），受限命令 **fail-closed**，绝不降级裸跑。已有大缓存的首次授权会递归传播描述符，可能明显延长当次命令；传播在独立 runner 进程中执行，后续命中精确匹配快路径。这会向**任何**以同一用户身份运行在 Low 完整性的进程放宽该目录树；事后再清除可继承标签也不会回退已传播到子对象的标签。切回 `read-only` 会让能力 ACE 失效（该令牌不携带能力 SID），但不会移除它们。会话 temp 目录得到同样的授权，但它只随会话存在：会话结束时删除，ACE 与标签一并消失。每条模型发起的命令的 `TMP`、`TEMP`、`TMPDIR` 都被重写到该目录（见[会话 temp 目录](#会话-temp-目录)），因此共享的 `%TEMP%` 树自本版本起不再新增常驻改动。旧版本已经留在 `%TEMP%` 上的常驻改动不会回收，可由下面的诊断技能定位并修复。
 
 **拒绝分类只认英文消息文本。** 工具用来注入 `[sandbox: …]` 拒绝标记、提权提示与 denial 记账的方言，都是英文的 Win32 / `cmd` / PowerShell 消息文本，且只匹配子进程的 **stderr**。在本地化（如 zh-CN）的 Windows 上这些消息会被本地化：沙箱**仍然拒绝**访问（强制层与语言无关），但工具可能不会标注该拒绝，denial 快速通道也不会记账（主动提权仍可发起，受进程级限流约束）。看不到拒绝标记时按“分类缺口”而非“强制失效”处理。
 
@@ -63,14 +61,29 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 | 模式 | 文件效果 |
 |---|---|
 | `read-only` | 仅 `/dev/null` 可写 |
-| `workspace-write`（默认） | 工作目录 + `/tmp` + `os.tmpdir()` + 检测到的内置工具存储 + `sandbox-writable.json` 里的额外根可写，其余只读 |
+| `workspace-write`（默认） | 工作目录 + 会话 temp 目录（`$TMPDIR`）+ 检测到的内置工具存储 + `sandbox-writable.json` 里的额外根可写，其余只读 |
 | `danger-full-access` | 完全绕过沙箱（显式逃生门） |
 
 网络始终放行（不做网络隔离）。
 
+### 会话 temp 目录
+
+每个会话有一个私有的 temp 目录，它是受限命令唯一可写的 temp 位置。「私有」指写入隔离：读取在整个沙箱里都不受限，另一个会话的 temp 目录可读、不可写：
+
+```
+<os.tmpdir()>/pi-sandbox-<uid>/<会话 id>/      Linux、macOS
+<os.tmpdir()>/pi-sandbox/<会话 id>/            Windows
+```
+
+- **位置跟随 pi 进程的 `os.tmpdir()`**：在内存盘还是磁盘上、受什么系统清理策略约束，都与该主机上其它 temp 一致；你给 pi 设的 `TMPDIR` / `TEMP` 同样生效。每个 subagent 子会话各有一个目录。
+- **命令如何找到它**：每条模型发起的命令——受限与否、三档模式——都在 `TMPDIR`、`TMP`、`TEMP` 指向该目录的环境下运行。遵循这些变量的工具（`mktemp`、Python、Node、Go、各类编译器……）自动落在那里，并在会话余下时间里保持可见。提权重试带同一组变量，所以受限调用写下的 `$TMPDIR/x` 正是非受限重试读到的文件。
+- **不覆盖什么**：宿主 temp 目录（`/tmp`、`$TMPDIR`、`%TEMP%`）在受限模式下只读。写死 `/tmp/...` 的命令会被拒，并收到点名会话 temp 目录的提示；读取宿主 temp 里的文件、连接那里的 socket（X11、ssh-agent）不受影响。macOS 上不读 `TMPDIR` 的 API（例如 Java 的 `java.io.tmpdir`）仍使用系统 temp 目录，因而被拒。
+- **生命周期**：会话的第一次模型发起的工具调用时创建（`/permission` 只显示路径、不创建），会话结束时删除（尽力而为：Windows 上仍被占用的文件留给清扫）。`/reload` 保留；`/new`、`/resume` 与 fork 结束它。pi 崩溃会留下带 pid 标记的目录，下一个 pi 进程在该 pid 消失或标记超过 7 天后清扫——因此空闲超过 7 天的会话可能丢失 temp 目录，下次调用时得到一个空的。
+- **授予**：四个 runner 与 write/edit 围栏都以该目录为 temp 根，按真实路径授予（bwrap `--bind`、Landlock `--rw`、seatbelt `subpath`、windows-acl `--temp`）。`read-only` 下它存在但不可写。
+
 ## /permission 命令
 
-- `/permission` —— 显示当前状态（模式及来源、runner、工作区、内置工具存储的 `tool storage: auto (...)` / `off` 行；自定义额外根显示 `extra writable:`，当前模式不适用时后缀 `(inactive: <模式>)`）
+- `/permission` —— 显示当前状态（模式及来源、runner、工作区、会话 temp 目录的 `temp:` 行、内置工具存储的 `tool storage: auto (...)` / `off` 行；自定义额外根显示 `extra writable:`，当前模式不适用时后缀 `(inactive: <模式>)`）
 - `/permission <read-only|workspace-write|danger-full-access>` —— 切换模式，**进程级**生效：父会话与所有 subagent 子会话的下一次工具调用立即采用
 
 ## 提权审批（模型发起，双轨准入）
@@ -125,7 +138,7 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 ["~/.cache/uv", "~/.local/share/pnpm/store", "/srv/team-data"]
 ```
 
-额外可写根仅在 `workspace-write` 下、工作区与 tmp 之外生效。条目必须是绝对路径；`~` / `~/`（Win32 `~\`）展开到家目录，不支持 `~user`。非绝对路径、不存在、非目录的条目在加载时逐条告警并忽略；文件不是字符串数组（包括 JSON 非法）时整份告警并忽略，不产生任何额外可写根。文件缺失等于没有额外可写根，静默——与 `[]` 等价。`sandbox.json` 里的 `extraWritableDirs` 是 1.7.x 留下的旧写法：加载时告警并忽略——请把清单移到 `sandbox-writable.json`。
+额外可写根仅在 `workspace-write` 下、工作区与会话 temp 目录之外生效。条目必须是绝对路径；`~` / `~/`（Win32 `~\`）展开到家目录，不支持 `~user`。非绝对路径、不存在、非目录的条目在加载时逐条告警并忽略；文件不是字符串数组（包括 JSON 非法）时整份告警并忽略，不产生任何额外可写根。文件缺失等于没有额外可写根，静默——与 `[]` 等价。`sandbox.json` 里的 `extraWritableDirs` 是 1.7.x 留下的旧写法：加载时告警并忽略——请把清单移到 `sandbox-writable.json`。
 
 配置告警不会直接写终端：配置在任何 UI 上下文出现之前就被读取，所以告警先入缓冲，由第一个带 UI 的会话送出——TUI 里它作为 `Warning: …` 行出现在对话区（而不是被界面盖掉），`-p` / JSON 模式则写到 stderr。
 
@@ -163,8 +176,8 @@ vcpkg cache 在 Windows 使用 `%LOCALAPPDATA%\vcpkg`，在 Linux/macOS 使用 `
 - 受约束进程可**读取**宿主上你有权读的一切（包括 `~/.ssh` 等）——这是本沙箱的设计语义（与 deepseek harness 一致）；root 专属文件受文件权限保护
 - 内置 store/cache/managed runtime 属于同用户信任域：受限进程写入的内容可能被后续非受限工具复用；pnpm store 的完整性检查不能让不可信写者变安全。设置 `toolStorage:false` 可关闭全部内置授权
 - **不要**把家目录、`~/.pi` 或 pi agent 目录的任何祖先目录放进 `sandbox-writable.json`：否则受限模型可改写全局沙箱配置、`AGENTS.md` 或扩展——它们会在下次启动时不受限运行；此类条目会在加载时告警，但仍会保留（warn-only）
-- bwrap 下 bash 的 `/tmp` **就是宿主 /tmp**（rw bind，与 write/edit 围栏及 landlock/macOS 一致）：沙箱内命令可以直接修改/删除宿主的临时文件（含会话 socket 与 pi 自己的临时文件），宿主 `/tmp` 的权限原样生效；宿主 `/tmp` 不可写时沙箱内也随之不可写
-- Windows 下沙箱的临时根就是宿主 `%TEMP%`（`windows-acl` runner 授权真实路径、不重写 `TMP`/`TEMP`）：受限命令可以修改/删除宿主临时文件，与上面 bwrap 的 `/tmp` 同属“宿主 tmp 就是宿主 tmp”的语义
+- 宿主自己的 temp 目录在受限模式下只读：受限命令不能写 pi 进程自身使用的 `/tmp` / `$TMPDIR` / `%TEMP%`——在命令内部，这些变量已经指向[会话 temp 目录](#会话-temp-目录)。写死 `/tmp/...` 的命令被拒，并收到点名该目录的提示
+- 临时文件不比会话活得久：会话 temp 目录在会话结束时删除，其后仍在运行的后台进程会失去它；空闲超过 7 天的会话，其 temp 目录可能被另一个 pi 进程清扫（下次调用时得到一个空的）。崩溃残留以同样方式清扫
 - 受限子进程强制 `LC_MESSAGES=C`（保证拒绝诊断可分类），不改动你的 `LANG`/`LC_CTYPE`
 - 受限 bash 在独立进程组中运行（detached）：timeout/abort 会杀掉整个进程组；但若 pi 自身被硬杀（如 SIGKILL），命令派生的后台孙进程可能存活（pi 内部的子进程追踪 API 不对扩展开放）
 - landlock 回退在旧内核 ABI 上为 partial enforcement（状态里会标注）

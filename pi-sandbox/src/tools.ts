@@ -35,11 +35,12 @@ import {
 import { getEscalationBroker } from "./escalation-broker";
 import { assertWriteAllowed, FenceDenialError, type FencePolicy } from "./fence";
 import { announceApproval, type EmitEvent } from "./notification";
-import type { PermissionState } from "./permission";
+import { type PermissionState, readSessionId } from "./permission";
 import { canonicalPath, resolveEffectiveMode, type SandboxMode } from "./policy";
 import { createSandboxPowerShellOps } from "./powershell-ops";
 import { getProactiveEscalationLimiter } from "./proactive-escalation-limiter";
 import { selectRunner, type RunnerHooks } from "./runners";
+import type { SessionTemp } from "./session-temp";
 import { toolStorageRoots } from "./tool-storage/index";
 
 /**
@@ -81,8 +82,8 @@ export interface SandboxToolDeps {
 	_hostCreatePowerShellToolDefinition?:
 		| typeof createPowerShellToolDefinition
 		| ((...args: Parameters<typeof createPowerShellToolDefinition>) => never);
-	/** 测试注入（testing.md「参数注入」）：替换缺省的 "/tmp" + os.tmpdir() tmp 根；生产不传。 */
-	_tmpRoots?: readonly string[];
+	/** 会话 temp 根服务（spec 2026-12-02 §4）：每次调用前 ensure；生产由 index.ts 注入，测试注入 _baseDir 隔离。 */
+	sessionTemp: SessionTemp;
 	/** 测试注入：替换配置的 extraWritableDirs（额外可写根）；生产缺省用配置值。 */
 	_extraRoots?: readonly string[];
 	/** Test-only replacement for detected/materialized built-in storage roots; [] disables production detection. */
@@ -163,16 +164,6 @@ interface ToolCtxLike {
 	/** 子会话身份来源。可选：既有测试的窄 ctx 与异常宿主都可能没有它，
 	 *  缺失时按"无法路由"fail-closed，绝不得抛 TypeError（Review Focus #1）。 */
 	sessionManager?: { getSessionId(): string };
-}
-
-/** 防御性读取会话 id：缺失、非字符串或抛错都归为"无法路由"（fail-closed）。父/子两侧共用。 */
-function readSessionId(ctx: ToolCtxLike): string | null {
-	try {
-		const sessionId = ctx.sessionManager?.getSessionId();
-		return typeof sessionId === "string" && sessionId.trim().length > 0 ? sessionId.trim() : null;
-	} catch {
-		return null;
-	}
 }
 
 /**
@@ -329,13 +320,13 @@ function withPlaceholderStripping<T>(base: ((args: unknown) => T) | undefined): 
  * 提示预算（β′，每请求成本受控）：
  * - `tool.description` 与参数 schema 是**按工具**进请求的 → 同一句话写进 bash/write/edit 就付 3 份；
  * - `promptGuidelines` 进 system prompt 的 rules，pi 按字符串去重（`buildRules` 的 seen 集）→ 只付 1 份。
- * 当前布局：每个常驻通道只有一条共享文案——SANDBOX_NOTE 按工具付 3 份，ENV_REDIRECT_GUIDELINE 与
- * ESCALATION_GUIDELINE 各付 1 份。常驻文案只写按局面的结论（正常请求、denial 重试、被限流后按当前
+ * 当前布局：每个常驻通道只有一条共享文案——SANDBOX_NOTE 按工具付 3 份，TEMP_GUIDELINE、
+ * ENV_REDIRECT_GUIDELINE 与 ESCALATION_GUIDELINE 各付 1 份。常驻文案只写按局面的结论（正常请求、denial 重试、被限流后按当前
  * 档继续且不改写绕行、Deny/无通道时解释）；额度数值（容量、补充周期、剩余次数）在模型可见面一概
  * 不出现，协议细节留按需面（denial hint / 校验错误 / 批准后标记 / 限流标记）。
  */
 const SANDBOX_NOTE =
-	"Sandbox: omit escalation (or JSON null) by default; workspace-write covers the workspace and OS temp dir. Escalate narrowly with justification; proactive requests are rate-limited.";
+	"Sandbox: omit escalation (or JSON null) by default; workspace-write covers the workspace and the session temp dir ($TMPDIR). Escalate narrowly with justification; proactive requests are rate-limited.";
 
 function escalationDescription(base: string): string {
 	return [base, "", SANDBOX_NOTE].join("\n");
@@ -358,6 +349,14 @@ function withProactiveEscalationRateLimitedNote<T>(result: AgentToolResult<T>, m
 
 const ESCALATION_GUIDELINE =
 	"Use escalation only when the exact call is known to require a wider mode; never add it defensively. Proactive approval is rate-limited. After a sandbox denial marker, retry the exact same call once with sandbox_permissions (the narrowest wider mode that suffices) plus justification; denial retries do not consume the proactive budget. If proactive escalation is rate-limited, continue under the current mode and do not rewrite the call to bypass the sandbox. If denied or unavailable, stop and explain instead of working around it.";
+
+/**
+ * 会话 temp 根的常驻规则（spec 2026-12-02 §7）。宿主 temp（/tmp、%TEMP%）在受限模式下只读，
+ * 模型按习惯写 `/tmp/x` 会被拒——这条规则在决策点之前把落点（$TMPDIR）与被拒后的修法
+ * （改用 $TMPDIR 或 mktemp，不是提权）说清楚，省掉一轮 denial → 提权。
+ */
+export const TEMP_GUIDELINE =
+	"Temp files go under the session temp dir ($TMPDIR; TMP and TEMP point there too) — it is private to this session and stable across calls. The OS temp dir (/tmp, %TEMP%) is read-only in confined modes: a command that hard-codes it is denied, and the fix is $TMPDIR or mktemp, not escalation.";
 
 /**
  * 常态规则：禁止把"重定向全局缓存/数据目录"当作沙箱绕行（2026-10-14 A-only 决策，spec 见
@@ -460,7 +459,12 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		...(platform === "win32" ? { exposure: "hidden" as const } : {}),
 		label: `${baseBash.label} (sandboxed)`,
 		description: escalationDescription(baseBash.description),
-		promptGuidelines: [...(baseBash.promptGuidelines ?? []), ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
+		promptGuidelines: [
+			...(baseBash.promptGuidelines ?? []),
+			TEMP_GUIDELINE,
+			ENV_REDIRECT_GUIDELINE,
+			ESCALATION_GUIDELINE,
+		],
 		parameters: extendParams(baseBash.parameters),
 		prepareArguments: withPlaceholderStripping(baseBash.prepareArguments),
 		async execute(
@@ -482,6 +486,8 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 				() => String(params.command ?? ""),
 				signal,
 			);
+			// spec 2026-12-02 §4：先确保会话 temp 根存在（fail-closed），再交给 runner / 围栏 / 子进程 env。
+			const tempRoot = deps.sessionTemp.ensure(sessionId);
 			// M3：配置了自定义 runnerCommand 时跳过链探测（confine 直接用 runnerCommand）。
 			const selected =
 				mode === "danger-full-access" || (config.runnerCommand?.length ?? 0) > 0
@@ -491,6 +497,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 				operations: buildBashOps({
 					mode,
 					workspaceRoot,
+					tempRoot,
 					extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
 					selected,
 					platform,
@@ -513,7 +520,12 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		...baseWrite,
 		label: `${baseWrite.label} (sandboxed)`,
 		description: escalationDescription(baseWrite.description),
-		promptGuidelines: [...(baseWrite.promptGuidelines ?? []), ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
+		promptGuidelines: [
+			...(baseWrite.promptGuidelines ?? []),
+			TEMP_GUIDELINE,
+			ENV_REDIRECT_GUIDELINE,
+			ESCALATION_GUIDELINE,
+		],
 		parameters: extendParams(baseWrite.parameters),
 		prepareArguments: withPlaceholderStripping(baseWrite.prepareArguments),
 		async execute(
@@ -535,6 +547,8 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 				() => String(params.path ?? ""),
 				signal,
 			);
+			// spec 2026-12-02 §4：先确保会话 temp 根存在（fail-closed），再交给 runner / 围栏 / 子进程 env。
+			const tempRoot = deps.sessionTemp.ensure(sessionId);
 			// fence 拒绝不捕获：FenceDenialError 从 ops 抛出、经 pi execute 原样上抛
 			//（withFileMutationQueue 不吞错）——pi 的 agent 循环会转成 error result。
 			const tool = createWriteToolDefinition(sessionCwd, {
@@ -542,7 +556,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 					{
 						mode,
 						workspaceRoot,
-						_tmpRoots: deps._tmpRoots,
+						tempRoot,
 						extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
 					},
 					sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "operation"),
@@ -558,7 +572,12 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		...baseEdit,
 		label: `${baseEdit.label} (sandboxed)`,
 		description: escalationDescription(baseEdit.description),
-		promptGuidelines: [...(baseEdit.promptGuidelines ?? []), ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
+		promptGuidelines: [
+			...(baseEdit.promptGuidelines ?? []),
+			TEMP_GUIDELINE,
+			ENV_REDIRECT_GUIDELINE,
+			ESCALATION_GUIDELINE,
+		],
 		parameters: extendParams(baseEdit.parameters),
 		prepareArguments: withPlaceholderStripping(baseEdit.prepareArguments),
 		async execute(
@@ -580,12 +599,14 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 				() => String(params.path ?? ""),
 				signal,
 			);
+			// spec 2026-12-02 §4：先确保会话 temp 根存在（fail-closed），再交给 runner / 围栏 / 子进程 env。
+			const tempRoot = deps.sessionTemp.ensure(sessionId);
 			const tool = createEditToolDefinition(sessionCwd, {
 				operations: createFencedEditOps(
 					{
 						mode,
 						workspaceRoot,
-						_tmpRoots: deps._tmpRoots,
+						tempRoot,
 						extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
 					},
 					sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "operation"),
@@ -605,7 +626,12 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 					...basePowerShell,
 					label: `${basePowerShell.label} (sandboxed)`,
 					description: escalationDescription(basePowerShell.description),
-					promptGuidelines: [...(basePowerShell.promptGuidelines ?? []), ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
+					promptGuidelines: [
+						...(basePowerShell.promptGuidelines ?? []),
+						TEMP_GUIDELINE,
+						ENV_REDIRECT_GUIDELINE,
+						ESCALATION_GUIDELINE,
+					],
 					parameters: extendParams(basePowerShell.parameters),
 					prepareArguments: withPlaceholderStripping(basePowerShell.prepareArguments),
 					async execute(
@@ -629,6 +655,8 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 							() => String(params.command ?? ""),
 							signal,
 						);
+						// spec 2026-12-02 §4：先确保会话 temp 根存在（fail-closed），再交给 runner / 围栏 / 子进程 env。
+						const tempRoot = deps.sessionTemp.ensure(sessionId);
 						const selected =
 							mode === "danger-full-access" || (config.runnerCommand?.length ?? 0) > 0
 								? undefined
@@ -637,6 +665,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 							operations: createSandboxPowerShellOps({
 								mode,
 								workspaceRoot,
+								tempRoot,
 								extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
 								selected,
 								platform,

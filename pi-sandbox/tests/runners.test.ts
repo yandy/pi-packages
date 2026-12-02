@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { canonicalPath } from "../src/policy";
 import {
 	bwrapProfileArgs,
 	landlockProfileArgs,
@@ -16,8 +15,10 @@ import {
 } from "../src/runners";
 
 const WS = "/home/u/project";
-const wsWrite = { mode: "workspace-write" as const, workspaceRoot: WS };
-const ro = { mode: "read-only" as const, workspaceRoot: WS };
+/** 会话 temp 根（spec 2026-12-02 §2）：唯一 temp 可写根，四个 runner 都按真实路径授予。 */
+const TEMP = "/tmp/pi-sandbox-1000/sess-1";
+const wsWrite = { mode: "workspace-write" as const, workspaceRoot: WS, tempRoot: TEMP };
+const ro = { mode: "read-only" as const, workspaceRoot: WS, tempRoot: TEMP };
 
 describe("bwrapProfileArgs", () => {
 	it("read-only: ro-bind root, dev, pid namespace, die-with-parent", () => {
@@ -34,14 +35,14 @@ describe("bwrapProfileArgs", () => {
 			"--unshare-pid", "--proc", "/proc", "--die-with-parent",
 		]);
 	});
-	it("workspace-write binds the host /tmp rw plus the workspace, verbatim", () => {
+	it("workspace-write binds the session temp root and the workspace rw, verbatim", () => {
 		expect(bwrapProfileArgs(wsWrite)).toEqual([
 			"--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
-			"--bind", "/tmp", "/tmp", "--bind", WS, WS,
+			"--bind", TEMP, TEMP, "--bind", WS, WS,
 		]);
 	});
 	it("paths with spaces/quotes/backslashes pass through as single argv entries (no shell quoting)", () => {
-		const weird = { mode: "workspace-write" as const, workspaceRoot: `/a b/"c"\\d` };
+		const weird = { mode: "workspace-write" as const, workspaceRoot: `/a b/"c"\\d`, tempRoot: TEMP };
 		const args = bwrapProfileArgs(weird);
 		expect(args.slice(-2)).toEqual([`/a b/"c"\\d`, `/a b/"c"\\d`]);
 	});
@@ -51,8 +52,8 @@ describe("landlockProfileArgs", () => {
 	it("read-only: ro / plus rw /dev/null", () => {
 		expect(landlockProfileArgs(ro)).toEqual(["--ro", "/", "--rw", "/dev/null"]);
 	});
-	it("workspace-write adds /tmp and workspace to rw", () => {
-		expect(landlockProfileArgs(wsWrite)).toEqual(["--ro", "/", "--rw", "/dev/null", "--rw", "/tmp", "--rw", WS]);
+	it("workspace-write adds the session temp root and the workspace to rw", () => {
+		expect(landlockProfileArgs(wsWrite)).toEqual(["--ro", "/", "--rw", "/dev/null", "--rw", TEMP, "--rw", WS]);
 	});
 	it("grants GPU devices read-write in both confined modes", () => {
 		const gpuDevices = ["/dev/nvidia0", "/dev/dri"];
@@ -60,7 +61,7 @@ describe("landlockProfileArgs", () => {
 			"--ro", "/", "--rw", "/dev/null", "--rw", "/dev/nvidia0", "--rw", "/dev/dri",
 		]);
 		expect(landlockProfileArgs({ ...wsWrite, gpuDevices })).toEqual([
-			"--ro", "/", "--rw", "/dev/null", "--rw", "/dev/nvidia0", "--rw", "/dev/dri", "--rw", "/tmp", "--rw", WS,
+			"--ro", "/", "--rw", "/dev/null", "--rw", "/dev/nvidia0", "--rw", "/dev/dri", "--rw", TEMP, "--rw", WS,
 		]);
 	});
 });
@@ -75,9 +76,10 @@ describe("seatbeltProfileArgs", () => {
 		expect(args[1]).toContain('(allow file-write* (literal "/dev/null"))');
 		expect(args[1]).not.toContain("(subpath");
 	});
-	it("workspace-write: subpath grants from writableRoots, SBPL-escaped", () => {
-		const policy = { mode: "workspace-write" as const, workspaceRoot: `/tmp/q"uo\\te` };
+	it("workspace-write: subpath grants from writableRoots (session temp root included), SBPL-escaped", () => {
+		const policy = { mode: "workspace-write" as const, workspaceRoot: `/tmp/q"uo\\te`, tempRoot: TEMP };
 		const profile = seatbeltProfileArgs(policy)[1];
+		expect(profile).toContain(`(subpath "${TEMP}")`);
 		// SBPL 字面量转义：\ → \\ ，" → \"
 		expect(profile).toContain(`(subpath "/tmp/q\\"uo\\\\te")`);
 	});
@@ -233,7 +235,7 @@ describe("windows-acl rung", () => {
 		});
 	});
 
-	it("prefixes node/runner and pins workspace, canonical temp root and mode", () => {
+	it("prefixes node/runner and pins workspace, the session temp root and mode", () => {
 		const availability = { node: "C:\\node.exe", runner: "C:\\pkg\\src\\win32\\runner.js" };
 		expect(windowsAclRunnerArgv(wsWrite, availability)).toEqual([
 			"C:\\node.exe",
@@ -241,7 +243,7 @@ describe("windows-acl rung", () => {
 			"--workspace",
 			WS,
 			"--temp",
-			canonicalPath(tmpdir()),
+			TEMP,
 			"--mode",
 			"workspace-write",
 		]);
@@ -262,14 +264,14 @@ describe("extra writable roots", () => {
 	it("bwrap: 每个额外根一条 rw bind，仅 workspace-write", () => {
 		expect(bwrapProfileArgs(extras)).toEqual([
 			"--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
-			"--bind", "/tmp", "/tmp", "--bind", WS, WS,
+			"--bind", TEMP, TEMP, "--bind", WS, WS,
 			"--bind", "/srv/a", "/srv/a", "--bind", "/srv/b", "/srv/b",
 		]);
 		expect(bwrapProfileArgs({ ...ro, extraRoots: ["/srv/a"] })).toEqual(bwrapProfileArgs(ro));
 	});
 	it("landlock: 额外根追加到 rw 列表，仅 workspace-write", () => {
 		expect(landlockProfileArgs(extras)).toEqual([
-			"--ro", "/", "--rw", "/dev/null", "--rw", "/tmp", "--rw", WS, "--rw", "/srv/a", "--rw", "/srv/b",
+			"--ro", "/", "--rw", "/dev/null", "--rw", TEMP, "--rw", WS, "--rw", "/srv/a", "--rw", "/srv/b",
 		]);
 		expect(landlockProfileArgs({ ...ro, extraRoots: ["/srv/a"] })).toEqual(landlockProfileArgs(ro));
 	});

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +36,9 @@ beforeEach(() => {
 	vi.stubEnv("PATH", "");
 	vi.stubEnv("HOME", join(dir, "home"));
 	vi.stubEnv("USERPROFILE", join(dir, "home"));
+	// 会话 temp 根跟随 os.tmpdir()（spec 2026-12-02 §3）：三个变量都隔离，测试不触碰真实 temp 的 pi-sandbox-* 基目录。
+	for (const name of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(name, join(dir, "tmp"));
+	mkdirSync(join(dir, "tmp")); // 既有判例在 tmpdir() 下建夹具；pi-sandbox-* 基目录由被测代码按需创建
 	resetToolStoragePlanCache();
 	resetConfigWarningStateForTests(); // 配置告警的缓冲/出口/进程级 UI 标志都是进程状态
 });
@@ -69,7 +72,7 @@ async function importIndexWithDangerFullAccessOverride() {
 	return (await import("../index")).default;
 }
 
-type CommandHandler = (args: string, ctx: { ui: { notify: ReturnType<typeof vi.fn> }; cwd?: string }) => Promise<void>;
+type CommandHandler = (args: string, ctx: { ui: { notify: ReturnType<typeof vi.fn> }; cwd?: string; sessionManager?: { getSessionId(): string } }) => Promise<void>;
 type HookHandler = (event: unknown, ctx: unknown) => void;
 
 /**
@@ -113,12 +116,12 @@ function makeFakePi() {
 	return { fakePi, tools, definitions, commands, commandHandlers, hooks, channels };
 }
 
-async function readPermissionStatus(cwd: string): Promise<string> {
+async function readPermissionStatus(cwd: string, sessionManager?: { getSessionId(): string }): Promise<string> {
 	const { fakePi, commandHandlers } = makeFakePi();
 	const activate = (await import("../index")).default;
 	activate(fakePi as never);
 	const notify = vi.fn();
-	await commandHandlers.permission.handler("", { ui: { notify }, cwd });
+	await commandHandlers.permission.handler("", { ui: { notify }, cwd, sessionManager });
 	return String(notify.mock.calls[0]?.[0]);
 }
 
@@ -701,13 +704,14 @@ describe("父通道 approval deadline 按父会话 ctx.mode 判定（issue #253�
 		} as never;
 	}
 
-	/** resolveCall 只需配置/权限/平台：本用例只关心审批通道，不执行任何工具。 */
+	/** resolveCall 只需配置/权限/平台：本用例只关心审批通道，不执行任何工具（SessionTemp 因此是空桩）。 */
 	function deps() {
 		return {
 			cwd: dir,
 			platform: "linux" as const,
 			getConfig: () => DEFAULT_SANDBOX_CONFIG,
 			permission: createPermissionState(),
+			sessionTemp: { path: () => "/unused", ensure: () => "/unused", dispose: () => {} },
 		};
 	}
 
@@ -926,5 +930,45 @@ describe("主动轨扣款提醒（context_with_system 注入，spec 2026-12-02�
 		const out = await session.inject([]);
 		expect(out?.messages).toHaveLength(1);
 		expect((out?.messages[0] as { role: string }).role).toBe("user");
+	});
+});
+
+// spec 2026-12-02 §6/§7：会话 temp 根按需创建、session_shutdown（非 reload）删除、/permission 显示其路径。
+describe("session temp lifecycle", () => {
+	const sessionId = "01a23702-55dd-7692-bf4e-2d6b54c37213";
+	const sessionTempRoot = () =>
+		join(dir, "tmp", process.platform === "win32" ? "pi-sandbox" : `pi-sandbox-${process.getuid?.() ?? "user"}`, sessionId);
+	const toolCtx = () =>
+		({
+			hasUI: false,
+			cwd: dir,
+			sessionManager: { getSessionId: () => sessionId, getSessionFile: () => join(dir, "session.jsonl") },
+			ui: { select: vi.fn(async () => undefined), input: vi.fn(async () => undefined), notify: vi.fn() },
+		}) as never;
+
+	it("/permission names the session temp dir and says it is created on first use — without creating it", async () => {
+		const status = await readPermissionStatus(dir, { getSessionId: () => sessionId });
+		expect(status).toContain(`\nworkspace: `);
+		expect(status).toContain(`\ntemp: ${sessionTempRoot()} (created on first use)\n`);
+		expect(readdirSync(join(dir, "tmp"))).toEqual([]); // 查询不创建基目录
+	});
+
+	it("the first model-issued call creates it and /permission then shows the plain path", async () => {
+		const { fakePi, definitions } = makeFakePi();
+		(await import("../index")).default(fakePi as never);
+		await definitions.write.execute("w-session-1", { path: join(sessionTempRoot(), "notes.txt"), content: "x" }, undefined, undefined, toolCtx());
+		expect(readFileSync(join(sessionTempRoot(), "notes.txt"), "utf-8")).toBe("x");
+		const status = await readPermissionStatus(dir, { getSessionId: () => sessionId });
+		expect(status).toContain(`\ntemp: ${sessionTempRoot()}\n`);
+	});
+
+	it("session_shutdown keeps it on reload and removes it otherwise", async () => {
+		const { fakePi, hooks, definitions } = makeFakePi();
+		(await import("../index")).default(fakePi as never);
+		await definitions.write.execute("w-session-2", { path: join(sessionTempRoot(), "a.txt"), content: "x" }, undefined, undefined, toolCtx());
+		hooks.session_shutdown?.({ type: "session_shutdown", reason: "reload" }, {} as never);
+		expect(existsSync(join(sessionTempRoot(), "a.txt"))).toBe(true);
+		hooks.session_shutdown?.({ type: "session_shutdown", reason: "new" }, {} as never);
+		expect(existsSync(sessionTempRoot())).toBe(false);
 	});
 });

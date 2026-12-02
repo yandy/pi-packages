@@ -169,8 +169,8 @@ describe("markers", () => {
 		expect(sandboxDenialMarker("read-only")).toBe("[sandbox: file access denied under read-only mode]");
 	});
 	it("hint marker names the subject verbatim and offers the writable roots before escalation", () => {
-		expect(escalationHintMarker("command")).toBe(
-			"[sandbox: escalation available — writable here: the workspace + /tmp; retry this exact command once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
+		expect(escalationHintMarker("command", "/sessions/s-1")).toBe(
+			"[sandbox: escalation available — writable here: the workspace + the session temp dir /sessions/s-1; retry this exact command once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
 		);
 	});
 	it("applied marker says the approval covered this call only", () => {
