@@ -174,26 +174,33 @@ describe("parallel dispatch", () => {
 describe("context injection", () => {
 	// T3-B（before_agent_start 注入 <todo-state> 快照）已于 0.2.0 发布前删除：价值未被证明，
 	// 且每轮一份会累积出「冒充当下、实为过去」的矛盾快照。见 spec「决策变更三」。
-	// 这条断言仍是回归门：快照式注入不得复活，提醒只能走 context（请求级、不落 session）。
+	// 这条断言仍是回归门：快照式注入不得复活，提醒只能走 context_with_system（请求级、不落 session）。
 	it("registers no before_agent_start handler", () => {
 		expect(handlers["before_agent_start"]).toBeUndefined();
 	});
 
-	it("counts turns on turn_end but injects only through context", () => {
-		expect(Object.keys(handlers).sort()).toEqual(["context", "session_start", "session_tree", "turn_end"]);
+	it("counts turns on turn_end but injects only through context_with_system", () => {
+		expect(Object.keys(handlers).sort()).toEqual(["context_with_system", "session_start", "session_tree", "turn_end"]);
 	});
 });
 
 describe("stale-board reminder", () => {
-	const LAST = (n: number) => Array.from({ length: n }, (_, i) => ({ role: "user", content: `m${i}` }));
+	const SYSTEM = { role: "system", content: "You are pi.", timestamp: 0 };
+	// context_with_system 收到的总是以 system 开头的完整会话，默认夹具也按这个形状来。
+	const LAST = (n: number) => [SYSTEM, ...Array.from({ length: n }, (_, i) => ({ role: "user", content: `m${i}` }))];
 	// 模型的每个 assistant 轮 = 一次 turn_end。注意要真的跑 n 轮，不是「每个 handler 跑一次」。
 	const turns = async (n: number) => {
 		for (let i = 0; i < n; i++) {
 			await Promise.all(handlers.turn_end.map((h) => h({ type: "turn_end", turnIndex: i }, ctx)));
 		}
 	};
-	// context 每次 provider 请求都跑一遍（含同一轮内的多次请求），所以注入是请求级的。
-	const request = async (messages: any = LAST(2)) => handlers.context[0]({ type: "context", messages }, ctx);
+	// context_with_system 每次 provider 请求都跑一遍（含同一轮内的多次请求），所以注入是请求级的。
+	// 先断言 handler 存在：否则「不注入」类用例会在钩子改名后空过。
+	const request = async (messages: any = LAST(2)) => {
+		const handler = handlers.context_with_system?.[0];
+		expect(handler, "the reminder must be injected through context_with_system").toBeDefined();
+		return handler?.({ type: "context_with_system", messages }, ctx);
+	};
 
 	it("says nothing while the clock has not run out", async () => {
 		await run({ action: "set", items: [{ title: "Ship it", status: "in_progress" }] });
@@ -205,13 +212,46 @@ describe("stale-board reminder", () => {
 		await run({ action: "set", items: [{ title: "Ship it", status: "in_progress" }] });
 		await turns(5);
 		const result: any = await request();
-		expect(result.messages).toHaveLength(3);
+		expect(result.messages).toHaveLength(4);
 		const injected = result.messages.at(-1);
 		expect(injected.role).toBe("user");
 		expect(injected.content[0].text).toContain("#1 Ship it");
 		expect(injected.content[0].text).toContain("5 turns");
-		// 不能改动已有消息（宿主会在请求后还原上下文，改原数组等于污染 transcript）
-		expect(result.messages[0]).toEqual({ role: "user", content: "m0" });
+		// 不改写已有消息：context_with_system 的返回值被原样发出，动了就是在改这次请求本身。
+		expect(result.messages.slice(0, -1)).toEqual(LAST(2));
+	});
+
+	it("appends after the full transcript and leaves a mid-conversation system update where it was", async () => {
+		await run({ action: "set", items: [{ title: "Ship it", status: "in_progress" }] });
+		await turns(5);
+		// 一次工具回合之后、下一次 provider 请求之前的完整会话：context_with_system 收到的就是这种含
+		// system 消息的列表，中间那条是工具集中途变化时宿主插入的更新。
+		// fake pi 看不到宿主侧的「回放折叠」（那是 context 路径上宿主自己的行为）：保住前缀由「注册在
+		// context_with_system」与「只在末尾追加」共同保证，前者由上面的 key-set 断言钉住。
+		const toolUpdate = { role: "system", content: "", toolsAdded: [{ name: "lsp" }], timestamp: 2 };
+		const transcript = [
+			SYSTEM,
+			{ role: "user", content: "hi", timestamp: 1 },
+			toolUpdate,
+			{ role: "assistant", content: [], stopReason: "toolUse", timestamp: 3 },
+			{
+				role: "toolResult",
+				content: [{ type: "text", text: "ok" }],
+				toolCallId: "c-1",
+				toolName: "read",
+				isError: false,
+				timestamp: 4,
+			},
+		];
+		const result: any = await request(transcript);
+		// 只在末尾多一条：既有消息逐条同一、位置不变（中途的 system 更新仍在下标 2），已缓存的前缀才得以复用。
+		expect(result.messages).toHaveLength(transcript.length + 1);
+		expect(result.messages.slice(0, -1)).toEqual(transcript);
+		expect(result.messages[2]).toEqual(toolUpdate);
+		// 不原地修改传入的数组：它是不是会话的克隆属于宿主实现细节。
+		expect(transcript).toHaveLength(5);
+		expect(result.messages.at(-1).role).toBe("user");
+		expect(result.messages.at(-1).content[0].text).toContain("#1 Ship it");
 	});
 
 	it("goes quiet again as soon as the model touches the board", async () => {

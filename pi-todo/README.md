@@ -73,6 +73,7 @@ So the extension also nudges. It counts assistant turns since the last `todo` ca
 Details worth knowing:
 
 - **Request-local**: the reminder is added to the outgoing request only. It is never persisted, so it cannot pile up into several stale copies that contradict each other, and the session stays clean for `/tree` and resume.
+- **Append-only**: the reminder goes through the `context_with_system` event as the last message of the request. Every existing message stays exactly where it was, mid-conversation system updates included, so the request keeps the prompt-cache prefix it shares with the previous one.
 - **Rate-limited**: the first reminder comes after 5 turns, and the wait doubles after each one (5 → 10 → 20 → 40). A long run gets a handful of reminders, not one per turn.
 - **Self-cancelling**: any `todo` call — including one that fails — resets the clock, so a model that keeps the board current is never interrupted.
 - **Silent when there is nothing to do**: no board, an all-done board, and a board whose remaining tasks are all blocked produce no reminder at all.

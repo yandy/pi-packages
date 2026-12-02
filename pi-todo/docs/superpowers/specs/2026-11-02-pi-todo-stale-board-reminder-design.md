@@ -7,7 +7,7 @@
 
 用户再次反馈同一个现象：LLM 用 pi-todo 时总忘记更新。上一轮的结论是「提示词过软 + 状态对模型不可见」，并为此写了 4 条 guidelines（`Mark a task done as soon as it passes — never batch completions to the end of the run` 等）。本轮先用本地会话数据检验这 4 条到底有没有用，再据此决定是否动用上一轮被推迟的注入方案。
 
-结论：**提示词这条杠杆已经用尽**（详见 §1 测量），而上一轮删除 T3-B 的三条理由在新方案下全部不成立。因此新增一个**请求级、可退避的提醒**，走 `context` 钩子而不是 `before_agent_start`。
+结论：**提示词这条杠杆已经用尽**（详见 §1 测量），而上一轮删除 T3-B 的三条理由在新方案下全部不成立。因此新增一个**请求级、可退避的提醒**，走 `context_with_system` 钩子而不是 `before_agent_start`。
 
 ## 1. 测量：提示词纪律没有改变行为分布
 
@@ -47,10 +47,10 @@
 | 删除理由（2026-10-10） | 本方案 |
 |---|---|
 | **价值未证明，且实验设计无法证明** | 本轮有 n=40 的基线（§1），落地后可用同一脚本量「开启后」的同一批指标。基线是观测数据，不是单次脚本化跑动 |
-| **触发点与病因错位**（`before_agent_start` 只在 run 边界触发一次） | 用 `context`：**每次 provider 请求**都跑，覆盖「一句话 → 几十次工具调用」这种真实现场 |
-| **副作用是结构性的**（每 user turn 一份永久留在上下文，多份并存时必有「冒充当下、实为过去」的指令） | `context` 的结果**只作用于本次请求**（0.80.2 `runner.js:694`；1.4.0 `runner.js:1006`），不落 session、不进 `/tree`、不影响 resume/compaction。且措辞只说「你已经 N 轮没更新」，不断言「现在的看板长这样」 |
+| **触发点与病因错位**（`before_agent_start` 只在 run 边界触发一次） | 用 `context_with_system`：**每次 provider 请求**都跑，覆盖「一句话 → 几十次工具调用」这种真实现场 |
+| **副作用是结构性的**（每 user turn 一份永久留在上下文，多份并存时必有「冒充当下、实为过去」的指令） | `context_with_system` 的结果**只作用于本次请求**（宿主 `ExtensionRunner.emitContext` 每次请求调用，返回值不写 session；1.5.0 与 1.7.0 核对），不落 session、不进 `/tree`、不影响 resume/compaction。且措辞只说「你已经 N 轮没更新」，不断言「现在的看板长这样」 |
 
-另外，上一轮 spec 自己写的后续条件是「若将来要真解 run 内漂移……候选是 T3-A（tool_result 尾追，需限频）或 T3-C（turn_end + context_edit）」。本方案取了 T3-A 的「限频 + run 内」内核，但把注入点换到不落盘的 `context`，因此拿到了 T3-A 的效果而避开它的 token 与持久化代价。
+另外，上一轮 spec 自己写的后续条件是「若将来要真解 run 内漂移……候选是 T3-A（tool_result 尾追，需限频）或 T3-C（turn_end + context_edit）」。本方案取了 T3-A 的「限频 + run 内」内核，但把注入点换到不落盘的 `context_with_system`，因此拿到了 T3-A 的效果而避开它的 token 与持久化代价。
 
 ## 4. 设计
 
@@ -60,7 +60,7 @@
 const nagger = new ReminderScheduler();  // turns + interval
 ```
 
-- `onTurn()`：`turn_end` 累加（`turn_end` 在 0.80.2/1.4.0 都是**纯通知**，返回值被忽略，不能在这里注入）。
+- `onTurn()`：`turn_end` 累加。`turn_end` 的返回值是 `BoundaryResult`，只能向会话追加 entry（落盘）并要求再跑一次请求，没有「只作用于本次请求」的通道，所以不在这里注入（宿主 1.5.0 与 1.7.0 核对）。
 - `onTodoCall()`：任何 `todo` 调用（含报错）→ `turns = 0`，退避回到基线。
 - `takeDue()`：`turns >= interval` 时返回已静默轮数并重置计时，同时把 `interval` 翻倍（封顶 40）。「取走」语义是刻意的：调用方发现没什么可催时，这一次到期就作废，而不是排队等下一轮。
 
@@ -69,7 +69,7 @@ const nagger = new ReminderScheduler();  // turns + interval
 ### 4.2 注入点（`index.ts`）
 
 ```ts
-pi.on("context", async (event) => {
+pi.on("context_with_system", async (event) => {
   const staleTurns = nagger.takeDue();
   if (staleTurns === undefined) return;
   const text = formatReminder(todos, staleTurns);
@@ -78,7 +78,9 @@ pi.on("context", async (event) => {
 });
 ```
 
-不修改 `event.messages`，返回新数组；宿主自己会在请求后还原上下文。
+不修改 `event.messages`，返回新数组；返回的列表由宿主原样发出，不写 session。
+
+注入点必须是 `context_with_system` 而不是 `context`：`context` 的 handler 只看到不含 system 消息的会话，一旦返回改动后的列表，宿主就把所有 system 消息（含工具集中途变更时插入的更新）回放成一条头部消息，带提醒的那次请求因此丢失已缓存的前缀。`context_with_system` 收到含 system 消息的完整会话，只在末尾追加一条时既有消息的位置与内容都不变（#322）。
 
 ### 4.3 文案（`formatReminder`）
 
@@ -96,30 +98,28 @@ pi.on("context", async (event) => {
 ### 5.1 单测（已入库）
 
 - `tests/reminder.test.ts`（11 条）：阈值、取走即重置、todo 调用清空退避、翻倍与封顶、两条文案分支、`+N` 折叠、长 title 截断与长度上限、全阻塞静默。
-- `tests/extension.test.ts`：`turn_end` 只计数、注入只走 `context`；未到期不注入；到期注入一条 `user` 消息且不改写已有消息；`todo` 调用后重新安静；空板/全绿静默。原来的回归门「只注册 session_start/session_tree」按新决策改写为「必须注册 context/turn_end，且仍然不得注册 before_agent_start」。
+- `tests/extension.test.ts`：`turn_end` 只计数、注入只走 `context_with_system`；未到期不注入；到期注入一条 `user` 消息且不改写已有消息（会话含中途 system 更新时它仍在原位）；`todo` 调用后重新安静；空板/全绿静默。原来的回归门「只注册 session_start/session_tree」按新决策改写为「注册面恰为 session_start / session_tree / turn_end / context_with_system，且仍然不得注册 before_agent_start」。
 
 ### 5.2 对着真实宿主 runner 的一次性验证（不入库）
 
-用**全局安装的 pi 1.4.0** 的 `ExtensionRunner`（`dist/core/extensions/runner.js`）直接跑 `emitContext`，绕开本仓库自写的 `ExtensionAPI` stub：
+用宿主包根导出的 `ExtensionRunner` 直接跑 `emitContext`，绕开本仓库自写的 `ExtensionAPI` stub；宿主 1.5.0（本仓库钉住的版本）与 1.7.0 结果一致。输入是一次工具回合之后、下一次 provider 请求之前的完整会话：`[system(提示词), user, system(toolsAdded), assistant, toolResult]`。
 
 | 断言 | 结果 |
 |---|---|
-| 未到期：`emitContext([system, user])` | 2 条，system 在最前 |
-| 到期：同上 | **3 条**：`[system, user, <todo-reminder>…]` |
-| system 消息是否被吃掉 | 否，仍在 index 0（1.4.0 的 `restoreSystemMessages` 会重放 system；0.80.2 直接透传） |
-| 已有消息是否被改写 | 否（返回新数组） |
-| 紧接着的下一次请求 | 2 条 —— 「取走即重新计时」生效，不会连续两轮刷 |
-
-踩到的坑（复现时别再踩）：1.4.0 的 `getCurrentSystemMessage` 要求 system 消息带 `timestamp`（真实 transcript 都有，手搓的 `{role:"system", content}` 没有），否则 `restoreSystemMessages` 认为「没有 system 可还原」，注入结果里 system 会**看起来**丢了 —— 这是测试夹具失真，不是产品缺陷。
+| 未到期：handler 返回 `undefined` | 5 条，原样发出 |
+| 到期 | **6 条**：原 5 条逐条同一、位置不变，末尾多一条 `<todo-reminder>…`；中途的 system 更新仍在下标 2 |
+| 对照：同一个只做末尾追加的 handler 挂在 `context` 上 | **5 条**：两条 system 消息被回放折叠成一条头部消息（`content` 与 `toolsAdded` 合并），其后的消息整体前移一位——带提醒的那次请求由此丢失已缓存前缀（#322） |
+| handler 原地 `push` 到 `event.messages` 且不返回 | 6 条：宿主传入的是 `structuredClone` 出的工作副本，返回 `undefined` 时沿用它。本包不依赖这一点，始终返回新数组 |
+| 紧接着的下一次请求 | 5 条，与输入逐条相同——「取走即重新计时」生效，不会连续两次请求都注入 |
 
 ## 6. 决策记录
 
 | # | 问题 | 结论 |
 |---|---|---|
 | D1 | 提示词再加一轮？ | **否**。§1 已经证明同样措辞跑在 40 个真实会话上没有改变分布 |
-| D2 | 用 `turn_end` 注入？ | **否**。0.80.2/1.4.0 的 `turn_end` 返回 `void`（纯通知）；要注入得写 session entry（T3-C，已否决） |
+| D2 | 用 `turn_end` 注入？ | **否**。它的返回值只能向会话追加 entry（落盘）并要求再跑一次请求；要让提醒进入模型上下文就得写 session entry，即 T3-C，已否决 |
 | D3 | 用 `tool_result` 尾追（T3-A）？ | **否**。会持久化进 transcript，且替换 content 有丢 `structuredContent` 的陷阱 |
-| D4 | 用 `context`（请求级）？ | **是**。每次请求都触发、不落盘、不动 system prompt 前缀 |
+| D4 | 用 `context_with_system`（请求级）？ | **是**。每次请求都触发、不落盘；返回的列表原样发出，带提醒的那次请求保得住已缓存前缀（§4.2） |
 | D5 | 阈值与退避 | 首次 5 轮，之后 ×2，封顶 40；依据是中位 7 轮的 in_progress→done 跨度 |
 | D6 | 要不要配置项 | **不要**。上轮 spec 的口径是「硬编码则噪声不可回退」，但本方案的噪声自身上界（封顶间隔 + 全绿/全阻塞静默）已把它压到个位数次/长跑 |
 | D7 | 版本 | `0.4.2 → 0.5.0`（行为变化，0.x 用 minor） |
