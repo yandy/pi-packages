@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { initTheme } from "@earendil-works/pi-coding-agent";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CONFIG_DIR_NAME, getAgentDir, initTheme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TuiMainScreen, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import type { Terminal } from "@earendil-works/pi-tui";
 
@@ -66,6 +69,45 @@ class FakeTerminal implements Terminal {
 
 const ANSI_PATTERN = /\[[0-9;:?]*[a-zA-Z]|\][^\x07]*\x07/g;
 
+// ---------------------------------------------------------------------------
+// Configuration isolation
+//
+// The extension reads ask-user.json from the ambient host agent dir
+// (`getAgentDir()` → `PI_CODING_AGENT_DIR`) and from `<cwd>/<CONFIG_DIR_NAME>/`
+// on every execute call, so this suite must not inherit the host machine's user
+// preferences. Every configuration source is pointed at a throwaway directory:
+// the agent dir, the project cwd, and the `PI_ASK_USER_*` overrides that outrank
+// the config files. Temp dirs are tracked here so a failure before `cleanup()`
+// still removes them.
+// ---------------------------------------------------------------------------
+
+/** Env vars that override ask-user appearance above ask-user.json. */
+const ASK_USER_ENV_VARS = [
+	"PI_ASK_USER_DISPLAY_MODE",
+	"PI_ASK_USER_OVERLAY_TOGGLE_KEY",
+	"PI_ASK_USER_COMMENT_TOGGLE_KEY",
+];
+
+const tempDirs: string[] = [];
+
+function tempDir(prefix: string): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+
+/** Write an ask-user.json with the given contents and return its directory. */
+function agentDirWithConfig(config: Record<string, unknown>): string {
+	const dir = tempDir("ask-user-external-agent-");
+	writeFileSync(join(dir, "ask-user.json"), JSON.stringify(config), "utf-8");
+	return dir;
+}
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	while (tempDirs.length > 0) rmSync(tempDirs.pop() as string, { recursive: true, force: true });
+});
+
 function stripAnsi(text: string): string {
 	return text.replace(ANSI_PATTERN, "");
 }
@@ -77,7 +119,18 @@ async function setupOverlay(
 	terminal: FakeTerminal;
 	frame: () => Promise<string>;
 	cleanup: () => Promise<void>;
+	agentDir: string;
+	projectCwd: string;
 }> {
+	// Applied per invocation rather than in beforeEach, so a test that sets a
+	// hostile ambient configuration immediately before calling the harness still
+	// renders through the isolated paths. Done before `initTheme` and before the
+	// extension module is imported, so nothing resolves a host path first.
+	const agentDir = tempDir("ask-user-agent-");
+	const projectCwd = tempDir("ask-user-project-");
+	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	for (const name of ASK_USER_ENV_VARS) vi.stubEnv(name, undefined);
+
 	initTheme(undefined, false);
 
 	const terminal = new FakeTerminal(rows, 100);
@@ -107,7 +160,7 @@ async function setupOverlay(
 	// resolves) while the test drives the overlay directly.
 	const executePromise = registeredTool.execute("real-stack-test", params, undefined, undefined, {
 		hasUI: true,
-		cwd: "/tmp/project",
+		cwd: projectCwd,
 		ui: {
 			onTerminalInput: () => () => {},
 			custom: async (factory: any) => {
@@ -147,6 +200,8 @@ async function setupOverlay(
 	return {
 		terminal,
 		frame,
+		agentDir,
+		projectCwd,
 		cleanup: async () => {
 			handle.hide();
 			tui.stop();
@@ -211,6 +266,49 @@ describe("ask_user overlay (real pi-tui pipeline)", () => {
 			expect(first).toContain("╰");
 		} finally {
 			await harness.cleanup();
+		}
+	}, 20000);
+
+	it("ignores ask-user config and env overrides from outside its isolated dirs", async () => {
+		// Regression guard for the isolation finding: without the harness stubs the
+		// extension reads this exact file from `getAgentDir()` (plus the
+		// `PI_ASK_USER_DISPLAY_MODE` override, which outranks it) and renders a
+		// different overlay, so the suite would silently depend on the host
+		// machine's user preferences.
+		const hostileAgentDir = agentDirWithConfig({ displayMode: "inline", overlayToggleKey: "alt+z" });
+		vi.stubEnv("PI_CODING_AGENT_DIR", hostileAgentDir);
+		vi.stubEnv("PI_ASK_USER_DISPLAY_MODE", "inline");
+
+		const harness = await setupOverlay({ question: "Pick one", options: ["Alpha", "Beta"] });
+		try {
+			const frame = await harness.frame();
+			// Default overlay toggle: neither the config file's alt+z nor the inline
+			// display mode (which drops the overlay hint entirely).
+			expect(frame).toContain("alt+o");
+			expect(frame).not.toContain("alt+z");
+			expect(frame).toContain("Pick one");
+			// The host resolver must see the harness dir, not the hostile one.
+			expect(getAgentDir()).toBe(harness.agentDir);
+		} finally {
+			await harness.cleanup();
+		}
+	}, 20000);
+
+	it("gives every run a fresh project config dir with no ask-user config", async () => {
+		const first = await setupOverlay({ question: "Pick one", options: ["Alpha"] });
+		const firstCwd = first.projectCwd;
+		await first.cleanup();
+		const second = await setupOverlay({ question: "Pick one", options: ["Alpha"] });
+		try {
+			// A shared hardcoded cwd would let one run's leftover ask-user.json (or a
+			// real project's) reach the next run, and would collide in parallel runs.
+			expect(firstCwd).not.toBe(second.projectCwd);
+			expect(second.projectCwd.startsWith(tmpdir())).toBe(true);
+			// Neither layer of the isolated project holds a config file to load.
+			expect(existsSync(join(second.projectCwd, "ask-user.json"))).toBe(false);
+			expect(existsSync(join(second.projectCwd, CONFIG_DIR_NAME, "ask-user.json"))).toBe(false);
+		} finally {
+			await second.cleanup();
 		}
 	}, 20000);
 });
