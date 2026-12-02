@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { contentText } from "@earendil-works/pi-ai";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionMessage } from "../../src/types";
 import { describeActivity } from "../../src/ui/display";
+
+// Pass-through spy: the activity expectations below still run through the real helper.
+vi.mock("@earendil-works/pi-ai", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@earendil-works/pi-ai")>();
+	return { ...actual, contentText: vi.fn(actual.contentText) };
+});
 
 const noTools = new Map<string, string>();
 
@@ -9,6 +16,18 @@ function assistant(content: unknown[]): SessionMessage {
 }
 
 describe("describeActivity", () => {
+	beforeEach(() => {
+		vi.mocked(contentText).mockClear();
+	});
+
+	it("truncates the host contentText result of the in-flight message", () => {
+		const content = [{ type: "text", text: "local extraction" }];
+		const spy = vi.mocked(contentText);
+		spy.mockImplementationOnce(() => "<host-content-text>");
+		expect(describeActivity(noTools, assistant(content))).toBe("<host-content-text>");
+		expect(spy).toHaveBeenCalledWith(content);
+	});
+
 	it("describes running tools ahead of text", () => {
 		const tools = new Map([["k", "bash"]]);
 		expect(describeActivity(tools, assistant([{ type: "text", text: "ignored" }]))).toBe("running command…");

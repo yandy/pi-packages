@@ -9,6 +9,7 @@ interface HostActions {
 
 import { SessionManager as SessionManagerClass } from "@earendil-works/pi-coding-agent";
 import { parseSubagentRecordData, SUBAGENT_RECORD_CUSTOM_TYPE } from "@yandy0725/pi-shared/subagent-contract";
+import { formatModelRef } from "@yandy0725/pi-shared/model";
 import { type CommandReport, collectCommands } from "./activity/commands";
 import { aggregateFiles, collectFileOps, type FileRow, type FileSort } from "./activity/files";
 import { aggregateTools, collectToolExecutions, type ToolRow } from "./activity/tools";
@@ -278,7 +279,10 @@ export function buildSessionReport(input: SessionInput): SessionReport {
 		totalEntries: entries.length,
 	};
 	if (lastAssistant?.type === "message" && lastAssistant.message.role === "assistant" && metadata.model === undefined) {
-		metadata.model = `${lastAssistant.message.provider}/${lastAssistant.message.responseModel ?? lastAssistant.message.model}`;
+		metadata.model = formatModelRef({
+			provider: lastAssistant.message.provider,
+			id: lastAssistant.message.responseModel ?? lastAssistant.message.model,
+		});
 	}
 
 	const currentContext = currentContextOf({
@@ -427,7 +431,7 @@ export function buildReport(
 		lang: options.lang,
 		bodyScale: options.bodyScale ?? 1,
 		detailSteps: options.detailSteps ?? 300,
-		...(ctx.model === undefined ? {} : { model: `${ctx.model.provider}/${ctx.model.id}` }),
+		...(ctx.model === undefined ? {} : { model: formatModelRef({ provider: ctx.model.provider, id: ctx.model.id }) }),
 		thinkingLevel: ctx.thinkingLevel,
 		...(contextUsage === undefined ? {} : { contextUsage }),
 		toolInfos,

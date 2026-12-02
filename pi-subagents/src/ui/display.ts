@@ -1,14 +1,19 @@
 /**
  * display.ts — Pure formatting helpers and display utilities for agent UI.
  *
- * All functions are stateless and dependency-free (no SDK, no widget lifecycle).
+ * All functions are stateless (no widget lifecycle, no cross-call state). Message text
+ * comes from the host `contentText` helper so separators match Pi's own components.
  * Consumed by the widget, the menu, tool modules, and the notification renderer.
  */
 
+import { contentText } from "@earendil-works/pi-ai";
 import type { AgentConfigLookup } from "../config/agent-types";
 import type { AgentInvocation, SessionMessage, SubagentType } from "../types";
 
 // ---- Types ----
+
+/** Content shape accepted by the host `contentText` helper (string or content blocks). */
+type MessageContent = Parameters<typeof contentText>[0];
 
 export type Theme = {
 	fg(color: string, text: string): string;
@@ -157,15 +162,11 @@ function truncateLine(text: string, len = 60): string {
 function messageText(message: SessionMessage | undefined): string {
 	if (!message) return "";
 	const content = (message as { content?: unknown }).content;
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	// Join with "\n", not "": `truncateLine` takes the first non-empty line, so
+	if (typeof content !== "string" && !Array.isArray(content)) return "";
+	// Joined with "\n", not "": `truncateLine` takes the first non-empty line, so
 	// a text → toolCall → text message must expose each text run as its own line
 	// (joining with "" would fuse "First." and "Second." into a single line).
-	return content
-		.filter((block) => (block as { type?: string }).type === "text")
-		.map((block) => (block as { text?: string }).text ?? "")
-		.join("\n");
+	return contentText(content as MessageContent);
 }
 
 /** Build a human-readable activity string from currently-running tools or the in-flight message. */

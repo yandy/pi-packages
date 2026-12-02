@@ -10,11 +10,11 @@
  * reaching through `subagentSession.session` from `Subagent` (Law of Demeter).
  */
 
+import { contentText } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionEvent, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ChildLifecyclePublisher } from "../lifecycle/child-lifecycle";
 import { normalizeMaxTurns } from "../lifecycle/turn-limits";
 import { getSessionContextPercent, type SessionStatsLike } from "../lifecycle/usage";
-import { extractText } from "../session/context";
 import { getAgentConversation } from "../session/conversation";
 import type { SessionMessage } from "../types";
 
@@ -213,7 +213,7 @@ function getLastAssistantText(session: AgentSession): string {
 	for (let i = session.messages.length - 1; i >= 0; i--) {
 		const msg = session.messages[i];
 		if (msg.role !== "assistant") continue;
-		const text = extractText(msg.content).trim();
+		const text = contentText(msg.content).trim();
 		if (text) return text;
 	}
 	return "";

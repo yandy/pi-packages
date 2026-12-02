@@ -10,6 +10,7 @@
  * before invoking this function, keeping the assembler synchronous.
  */
 
+import { formatModelRef } from "@yandy0725/pi-shared/model";
 import type { AgentConfigLookup } from "../config/agent-types";
 import { resolveToolNames } from "../config/tool-names";
 import type { EnvInfo } from "../session/env";
@@ -121,8 +122,11 @@ function resolveDefaultModel(
 			const modelId = configModel.slice(slashIdx + 1);
 
 			const available = registry.getAvailable?.();
-			const availableKeys = available ? new Set(available.map((m) => `${m.provider}/${m.id}`)) : undefined;
-			const isAvailable = (p: string, id: string) => !availableKeys || availableKeys.has(`${p}/${id}`);
+			const availableKeys = available
+				? new Set(available.map((m) => formatModelRef({ provider: m.provider, id: m.id })))
+				: undefined;
+			const isAvailable = (p: string, id: string) =>
+				!availableKeys || availableKeys.has(formatModelRef({ provider: p, id }));
 
 			const found = registry.find(provider, modelId);
 			if (found && isAvailable(provider, modelId)) return found;

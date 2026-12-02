@@ -1,8 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { formatModelRef } from "@yandy0725/pi-shared/model";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentTypeRegistry } from "../../src/config/agent-types";
 import type { ModelTierMap } from "../../src/config/model-tiers";
 import { resolveModelName, resolveSpawnConfig } from "../../src/tools/spawn-config";
 import type { AgentConfig } from "../../src/types";
+
+// Pass-through spy: the reference expectations below still run through the real helper.
+vi.mock("@yandy0725/pi-shared/model", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@yandy0725/pi-shared/model")>();
+	return { ...actual, formatModelRef: vi.fn(actual.formatModelRef) };
+});
 
 function makeAgentConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
 	return {
@@ -82,10 +89,26 @@ function makeTimeoutRegistry(): AgentTypeRegistry {
 }
 
 describe("resolveModelName", () => {
+	beforeEach(() => {
+		vi.mocked(formatModelRef).mockClear();
+	});
+
 	it("returns provider/id when provider and id are present", () => {
 		expect(resolveModelName({ provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" })).toBe(
 			"anthropic/claude-sonnet",
 		);
+	});
+
+	it("builds the complete reference through the shared formatModelRef", () => {
+		expect(resolveModelName({ provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" })).toBe(
+			"anthropic/claude-sonnet",
+		);
+		expect(formatModelRef).toHaveBeenCalledWith({ provider: "anthropic", id: "claude-sonnet" });
+	});
+
+	it("does not format a reference when the provider is missing", () => {
+		expect(resolveModelName({ id: "claude-sonnet", name: "Claude Sonnet" })).toBe("Claude Sonnet");
+		expect(formatModelRef).not.toHaveBeenCalled();
 	});
 
 	it("returns undefined when model is undefined", () => {

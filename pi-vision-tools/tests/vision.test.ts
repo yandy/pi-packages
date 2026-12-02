@@ -1,7 +1,15 @@
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { contentText } from "@earendil-works/pi-ai";
+import { describe, expect, it, vi } from "vitest";
 import type { DecodedImage } from "../src/image.js";
 import { type CompleteFn, callVision, resolveVisionModel } from "../src/vision.js";
+
+// Pass-through spy: the existing text expectations below run through the real host
+// helper, so they keep covering separators, ordering and empty text.
+vi.mock("@earendil-works/pi-ai", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@earendil-works/pi-ai")>();
+	return { ...actual, contentText: vi.fn(actual.contentText) };
+});
 
 const fakeModel = (input: string[], id = "m", provider = "p") =>
 	({
@@ -144,5 +152,29 @@ describe("callVision", () => {
 			}) as AssistantMessage;
 		const out = await callVision({ model, auth: { apiKey: "k" }, prompt: "p", images: [img], reasoning: {} }, completeFn);
 		expect(out.text).toBe("a\nb");
+	});
+
+	it("returns the host contentText result for the assistant text blocks", async () => {
+		const content = [
+			{ type: "text" as const, text: "local extraction" },
+			{ type: "toolCall" as const, id: "t", name: "read", arguments: {} },
+		];
+		const completeFn: CompleteFn = async () =>
+			({
+				role: "assistant",
+				content,
+				api: "openai-completions",
+				provider: "p",
+				model: "m",
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				stopReason: "stop",
+				timestamp: 0,
+			}) as unknown as AssistantMessage;
+		const spy = vi.mocked(contentText);
+		spy.mockClear();
+		spy.mockImplementationOnce(() => "<host-content-text>");
+		const out = await callVision({ model, auth: { apiKey: "k" }, prompt: "p", images: [img], reasoning: {} }, completeFn);
+		expect(out.text).toBe("<host-content-text>");
+		expect(spy).toHaveBeenCalledWith(content);
 	});
 });
