@@ -9,6 +9,9 @@ const RELEASE_SUFFIX = ":release";
 var editorInputs: string[] = [];
 var editorText = "";
 var emittedEvents: Array<{ name: string; payload: any }> = [];
+// 宿主提供的配置目录：可变，用来验证扩展真的走宿主的 getAgentDir()/CONFIG_DIR_NAME。
+var mockAgentDir = "/home/testuser/.pi/agent";
+var mockConfigDirName = ".pi";
 
 // ---------------------------------------------------------------------------
 // vi.mock – hoisted, self-contained factories
@@ -31,6 +34,10 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
 		DynamicBorder: class {},
 		getMarkdownTheme: () => brokenMarkdownTheme,
 		rawKeyHint: (key: string, description: string) => `${key} ${description}`,
+		getAgentDir: () => mockAgentDir,
+		get CONFIG_DIR_NAME() {
+			return mockConfigDirName;
+		},
 	};
 });
 
@@ -149,10 +156,6 @@ vi.mock("typebox", () => ({
 	},
 }));
 
-vi.mock("node:os", () => ({
-	homedir: () => "/home/testuser",
-}));
-
 // In-memory filesystem for config file tests
 let fakeFiles: Record<string, string> = {};
 
@@ -178,10 +181,14 @@ function setFakeFile(path: string, content: string): void {
 	fakeFiles[path] = content;
 }
 
-// 与实现同构：实现用 join(homedir(), ".pi", "agent", "ask-user.json") 与 join(cwd, ".pi", "ask-user.json")
-// 构造路径（index.ts:341,354），键必须走同一组合，Windows 上才会命中。
-const USER_CONFIG_PATH = join("/home/testuser", ".pi", "agent", "ask-user.json");
-const PROJECT_CONFIG_PATH = join("/tmp/project", ".pi", "ask-user.json");
+// 与实现同构：用户配置在宿主 getAgentDir()，项目配置在 join(cwd, CONFIG_DIR_NAME)，
+// 键必须走同一组合，Windows 上才会命中。
+const DEFAULT_AGENT_DIR = "/home/testuser/.pi/agent";
+const DEFAULT_CONFIG_DIR_NAME = ".pi";
+const VARIABLE_AGENT_DIR = "/opt/tenant/.pi/agent";
+const VARIABLE_CONFIG_DIR_NAME = ".custom-pi";
+const USER_CONFIG_PATH = join(DEFAULT_AGENT_DIR, "ask-user.json");
+const PROJECT_CONFIG_PATH = join("/tmp/project", DEFAULT_CONFIG_DIR_NAME, "ask-user.json");
 
 function clearFakeFiles(): void {
 	fakeFiles = {};
@@ -190,6 +197,8 @@ function clearFakeFiles(): void {
 afterEach(() => {
 	for (const restore of envStubs.splice(0)) restore();
 	clearFakeFiles();
+	mockAgentDir = DEFAULT_AGENT_DIR;
+	mockConfigDirName = DEFAULT_CONFIG_DIR_NAME;
 });
 
 function createKeybindings(overrides: Partial<Record<string, string[]>> = {}) {
@@ -336,6 +345,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						capturedOptions = options;
@@ -364,6 +374,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						capturedOptions = options;
@@ -391,6 +402,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) =>
 						await new Promise((resolve) => {
@@ -420,6 +432,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) =>
 						await new Promise((resolve) => {
@@ -449,6 +462,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						capturedOptions = options;
@@ -477,6 +491,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						capturedOptions = options;
@@ -504,6 +519,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						capturedOptions = options;
@@ -525,6 +541,7 @@ describe("ask_user", () => {
 
 			await tool.execute("tool-call-id", { question: "Q", options: ["A"] }, undefined, undefined, {
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						capturedOptions = options;
@@ -555,6 +572,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async () => null,
 						onTerminalInput: () => {
@@ -576,6 +594,7 @@ describe("ask_user", () => {
 
 			await tool.execute("tool-call-id", { question: "Q", options: ["A"] }, undefined, undefined, {
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						options.onHandle?.(handle);
@@ -609,6 +628,7 @@ describe("ask_user", () => {
 
 			await tool.execute("tool-call-id", { question: "Q", options: ["A"] }, undefined, undefined, {
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						options.onHandle?.(handle);
@@ -633,6 +653,7 @@ describe("ask_user", () => {
 
 			await tool.execute("tool-call-id", { question: "Q", options: ["A"] }, undefined, undefined, {
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						options.onHandle?.(handle);
@@ -663,6 +684,7 @@ describe("ask_user", () => {
 
 			await tool.execute("tool-call-id", { question: "Q", options: ["A"] }, undefined, undefined, {
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						options.onHandle?.(handle);
@@ -704,6 +726,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async (_factory: any, options: any) => {
 							options.onHandle?.(handle);
@@ -737,6 +760,7 @@ describe("ask_user", () => {
 
 			await tool.execute("tool-call-id", { question: "Q", options: ["A"] }, undefined, undefined, {
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (_factory: any, options: any) => {
 						options.onHandle?.(handle);
@@ -769,6 +793,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async (_factory: any, options: any) => {
 							options.onHandle?.(handle);
@@ -800,6 +825,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async () => null,
 						onTerminalInput: () => {
@@ -826,6 +852,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async (_factory: any, options: any) => {
 							options.onHandle?.(handle);
@@ -861,6 +888,7 @@ describe("ask_user", () => {
 			},
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async () => null,
 				}),
@@ -933,6 +961,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: string | null | undefined;
@@ -974,6 +1003,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: string | null | undefined;
@@ -1015,6 +1045,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: string | null | undefined;
@@ -1053,6 +1084,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: string | null | undefined;
@@ -1093,6 +1125,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: string | null | undefined;
@@ -1131,6 +1164,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: string | null | undefined;
@@ -1170,6 +1204,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: any;
@@ -1209,6 +1244,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: string | null | undefined;
@@ -1250,6 +1286,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: string | null | undefined;
@@ -1299,6 +1336,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						const component = factory(
@@ -1342,6 +1380,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						const component = factory(
@@ -1378,6 +1417,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						const component = factory(
@@ -1417,6 +1457,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						const component = factory(
@@ -1452,6 +1493,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: any;
@@ -1490,6 +1532,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: string | null | undefined;
@@ -1528,6 +1571,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: string | null | undefined;
@@ -1568,6 +1612,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						const component = factory(
@@ -1612,6 +1657,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						const component = factory(
@@ -1661,6 +1707,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						const component = factory(
@@ -1698,6 +1745,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: any;
@@ -1745,6 +1793,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let resolved: any;
@@ -1801,6 +1850,7 @@ describe("ask_user", () => {
 			undefined,
 			{
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => {
 						let component: any;
@@ -1849,6 +1899,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async () => undefined,
 						select: async (title: string, opts: string[]) => {
@@ -1883,6 +1934,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async () => undefined,
 						select: async (_title: string, opts: string[]) => {
@@ -1917,6 +1969,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async () => undefined,
 						select: async () => sentinel,
@@ -1947,6 +2000,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async () => undefined,
 						select: async () => "Blue",
@@ -1981,6 +2035,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async () => undefined,
 						select: async () => undefined,
@@ -2009,6 +2064,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async () => undefined,
 						select: async (title: string) => {
@@ -2039,6 +2095,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({
 						custom: async () => undefined,
 						select: async (_title: string, _opts: string[], opts: any) => {
@@ -2764,6 +2821,7 @@ describe("ask_user", () => {
 		) {
 			return {
 				hasUI: true,
+				cwd: "/tmp/project",
 				ui: makeUI({
 					custom: async (factory: any) => new Promise((resolve) => run(factory, resolve)),
 					...overrides,
@@ -3020,7 +3078,7 @@ describe("ask_user", () => {
 				},
 				undefined,
 				undefined,
-				{ hasUI: true, ui: makeUI({ custom: async () => undefined, select: host.select }) },
+				{ hasUI: true, cwd: "/tmp/project", ui: makeUI({ custom: async () => undefined, select: host.select }) },
 			);
 
 			expect(result.isError).not.toBe(true);
@@ -3041,7 +3099,7 @@ describe("ask_user", () => {
 				{ question: "Pick colors", options: ["Red", "Blue"], allowMultiple: true, allowFreeform: false, allowComment: false },
 				undefined,
 				undefined,
-				{ hasUI: true, ui: makeUI({ custom: async () => undefined, select: host.select }) },
+				{ hasUI: true, cwd: "/tmp/project", ui: makeUI({ custom: async () => undefined, select: host.select }) },
 			);
 
 			const firstRound = host.calls[0]?.options ?? [];
@@ -3060,7 +3118,7 @@ describe("ask_user", () => {
 				{ question: "Pick colors", options: ["Red", "Blue"], allowMultiple: true, allowFreeform: false, allowComment: false },
 				undefined,
 				undefined,
-				{ hasUI: true, ui: makeUI({ custom: async () => undefined, select: host.select }) },
+				{ hasUI: true, cwd: "/tmp/project", ui: makeUI({ custom: async () => undefined, select: host.select }) },
 			);
 
 			expect(result.details.response).toEqual({ kind: "selection", selections: ["Blue"] });
@@ -3075,7 +3133,7 @@ describe("ask_user", () => {
 				{ question: "Pick colors", options: ["Red", "Blue"], allowMultiple: true, allowFreeform: false, allowComment: false },
 				undefined,
 				undefined,
-				{ hasUI: true, ui: makeUI({ custom: async () => undefined, select: host.select }) },
+				{ hasUI: true, cwd: "/tmp/project", ui: makeUI({ custom: async () => undefined, select: host.select }) },
 			);
 
 			expect(host.calls[0]?.options).toHaveLength(2);
@@ -3093,6 +3151,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({ custom: async () => undefined, select: host.select, input: async () => "Purple" }),
 				},
 			);
@@ -3112,6 +3171,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({ custom: async () => undefined, select: host.select, input: async () => "Both are fine." }),
 				},
 			);
@@ -3132,7 +3192,7 @@ describe("ask_user", () => {
 				{ question: "Pick colors", options: ["Red", "Blue"], allowMultiple: true, allowFreeform: false, allowComment: false },
 				undefined,
 				undefined,
-				{ hasUI: true, ui: makeUI({ custom: async () => undefined, select: host.select }) },
+				{ hasUI: true, cwd: "/tmp/project", ui: makeUI({ custom: async () => undefined, select: host.select }) },
 			);
 
 			expect(result.isError).not.toBe(true);
@@ -3156,7 +3216,7 @@ describe("ask_user", () => {
 				},
 				undefined,
 				undefined,
-				{ hasUI: true, ui: makeUI({ custom: async () => undefined, select: host.select }) },
+				{ hasUI: true, cwd: "/tmp/project", ui: makeUI({ custom: async () => undefined, select: host.select }) },
 			);
 
 			expect(host.calls.map((call) => call.opts.timeout)).toEqual([5000, 5000]);
@@ -3177,6 +3237,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({ custom: async () => undefined, select: async () => "E2E, 无 docker" }),
 				},
 			);
@@ -3201,6 +3262,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({ custom: async () => undefined, select: async () => "Purple" }),
 				},
 			);
@@ -3220,6 +3282,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({ custom: async () => undefined, select: async () => "Blue", input: async () => undefined }),
 				},
 			);
@@ -3235,7 +3298,7 @@ describe("ask_user", () => {
 				{ question: "Pick a color", options: ["Red", "Blue"], allowFreeform: false },
 				undefined,
 				undefined,
-				{ hasUI: true, ui: makeUI({ custom: async () => undefined }) },
+				{ hasUI: true, cwd: "/tmp/project", ui: makeUI({ custom: async () => undefined }) },
 			);
 
 			expect(result.details.cancelled).toBe(true);
@@ -3252,6 +3315,7 @@ describe("ask_user", () => {
 				undefined,
 				{
 					hasUI: true,
+					cwd: "/tmp/project",
 					ui: makeUI({ custom: async () => ({ kind: "selection", selections: ["Red"] }) }),
 				},
 			);
@@ -3473,6 +3537,63 @@ describe("ask_user", () => {
 
 			// Inline mode produces undefined custom options (non-overlay)
 			expect(capturedOptions).toBeUndefined();
+		});
+
+		it("reads user config from the host agent dir instead of ~/.pi/agent", async () => {
+			mockAgentDir = VARIABLE_AGENT_DIR;
+			setFakeFile(join(VARIABLE_AGENT_DIR, "ask-user.json"), JSON.stringify({ displayMode: "inline" }));
+			// 默认 ~/.pi/agent 下的同名文件不再被读取：它说 overlay，若生效就会盖过 inline。
+			setFakeFile(USER_CONFIG_PATH, JSON.stringify({ displayMode: "overlay" }));
+			const tool = await setupTool();
+			let capturedOptions: any;
+
+			await tool.execute(
+				"tool-call-id",
+				{ question: "Q", options: ["A"] },
+				undefined,
+				undefined,
+				{
+					hasUI: true,
+					cwd: "/tmp/project",
+					ui: makeUI({
+						custom: async (_factory: any, options: any) => {
+							capturedOptions = options;
+							return null;
+						},
+					}),
+				},
+			);
+
+			expect(capturedOptions).toBeUndefined();
+		});
+
+		it("reads project config from the host config dir name instead of .pi", async () => {
+			mockConfigDirName = VARIABLE_CONFIG_DIR_NAME;
+			setFakeFile(join("/tmp/project", VARIABLE_CONFIG_DIR_NAME, "ask-user.json"), JSON.stringify({ displayMode: "overlay" }));
+			// 用户配置与默认 .pi 项目配置都说 inline；只有宿主的 .custom-pi 说 overlay。
+			setFakeFile(USER_CONFIG_PATH, JSON.stringify({ displayMode: "inline" }));
+			setFakeFile(PROJECT_CONFIG_PATH, JSON.stringify({ displayMode: "inline" }));
+			const tool = await setupTool();
+			let capturedOptions: any;
+
+			await tool.execute(
+				"tool-call-id",
+				{ question: "Q", options: ["A"] },
+				undefined,
+				undefined,
+				{
+					hasUI: true,
+					cwd: "/tmp/project",
+					ui: makeUI({
+						custom: async (_factory: any, options: any) => {
+							capturedOptions = options;
+							return null;
+						},
+					}),
+				},
+			);
+
+			expect(capturedOptions.overlay).toBe(true);
 		});
 
 		it("project config overrides user config for displayMode", async () => {

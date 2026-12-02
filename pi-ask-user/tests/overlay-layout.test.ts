@@ -12,10 +12,8 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 	// Undefined → AskComponent falls back to plain Text rendering for the
 	// context block, so assertions can work on plain strings.
 	getMarkdownTheme: () => undefined,
-}));
-
-vi.mock("node:os", () => ({
-	homedir: () => "/home/testuser",
+	getAgentDir: () => "/home/testuser/.pi/agent",
+	CONFIG_DIR_NAME: ".pi",
 }));
 
 let fakeFiles: Record<string, string> = {};
@@ -233,6 +231,7 @@ async function buildAskComponent(params: Record<string, unknown>, rows = 24): Pr
 	let component: any;
 	await tool.execute("layout-test", params, undefined, undefined, {
 		hasUI: true,
+		cwd: "/tmp/project",
 		ui: {
 			onTerminalInput: () => () => {},
 			custom: async (factory: any) => {

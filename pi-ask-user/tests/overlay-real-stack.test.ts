@@ -107,6 +107,7 @@ async function setupOverlay(
 	// resolves) while the test drives the overlay directly.
 	const executePromise = registeredTool.execute("real-stack-test", params, undefined, undefined, {
 		hasUI: true,
+		cwd: "/tmp/project",
 		ui: {
 			onTerminalInput: () => () => {},
 			custom: async (factory: any) => {

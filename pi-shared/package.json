@@ -14,7 +14,8 @@
 		"src/"
 	],
 	"exports": {
-		"./model": "./src/model.ts"
+		"./model": "./src/model.ts",
+		"./config": "./src/config.ts"
 	},
 	"scripts": {
 		"test": "vitest run",

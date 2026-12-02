@@ -5,12 +5,9 @@
  * and a custom box border instead of manual ANSI box drawing.
  */
 
-import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, getAgentDir, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
 	Container,
@@ -32,6 +29,7 @@ import {
 	truncateToWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { loadLayeredConfig } from "@yandy0725/pi-shared/config";
 import { Type } from "typebox";
 import {
 	type QuestionOption,
@@ -329,34 +327,14 @@ function filterConfigFields(raw: Record<string, unknown>): Partial<AskUserConfig
 	};
 }
 
-function loadAskUserConfig(cwd?: string): Partial<AskUserConfig> {
-	const homeDir = homedir();
-	const userConfigPath = join(homeDir, ".pi", "agent", "ask-user.json");
-
-	let config: Partial<AskUserConfig> = {};
-	try {
-		if (existsSync(userConfigPath)) {
-			const raw = readFileSync(userConfigPath, "utf-8");
-			config = filterConfigFields(JSON.parse(raw));
-		}
-	} catch {
-		// User config file missing or invalid — silently ignore.
-	}
-
-	if (cwd) {
-		const projectConfigPath = join(cwd, ".pi", "ask-user.json");
-		try {
-			if (existsSync(projectConfigPath)) {
-				const raw = readFileSync(projectConfigPath, "utf-8");
-				const projectConfig = filterConfigFields(JSON.parse(raw));
-				config = { ...config, ...projectConfig };
-			}
-		} catch {
-			// Project config file missing or invalid — silently ignore.
-		}
-	}
-
-	return config;
+function loadAskUserConfig(cwd: string): Partial<AskUserConfig> {
+	return loadLayeredConfig<AskUserConfig>({
+		agentDir: getAgentDir(),
+		cwd,
+		configDirName: CONFIG_DIR_NAME,
+		filename: "ask-user.json",
+		sanitize: (raw) => (raw && typeof raw === "object" ? filterConfigFields(raw as Record<string, unknown>) : {}),
+	});
 }
 
 function resolveShortcut(

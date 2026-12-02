@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { loadLayeredConfig } from "@yandy0725/pi-shared/config";
 
 export interface WebToolsConfig {
 	websearch?: {
@@ -14,13 +13,9 @@ export interface WebToolsConfig {
 let cachedConfig: WebToolsConfig | null = null;
 let cachedCwd: string | null = null;
 
-function readJsonFile(path: string): WebToolsConfig | null {
-	try {
-		const raw = readFileSync(path, "utf-8");
-		return JSON.parse(raw) as WebToolsConfig;
-	} catch {
-		return null;
-	}
+/** 只接受对象形状；段内合并交给 mergeConfigs。 */
+function sanitize(raw: unknown): WebToolsConfig {
+	return raw && typeof raw === "object" ? (raw as WebToolsConfig) : {};
 }
 
 function mergeConfigs(base: WebToolsConfig, override: WebToolsConfig): WebToolsConfig {
@@ -39,11 +34,14 @@ function mergeConfigs(base: WebToolsConfig, override: WebToolsConfig): WebToolsC
 export function loadConfig(cwd: string): WebToolsConfig {
 	if (cachedConfig && cachedCwd === cwd) return cachedConfig;
 
-	const agentDir = getAgentDir();
-	const globalConfig = readJsonFile(resolve(agentDir, "web-tools.json")) || {};
-	const projectConfig = readJsonFile(resolve(cwd, CONFIG_DIR_NAME, "web-tools.json")) || {};
-
-	cachedConfig = mergeConfigs(globalConfig, projectConfig);
+	cachedConfig = loadLayeredConfig<WebToolsConfig>({
+		agentDir: getAgentDir(),
+		cwd,
+		configDirName: CONFIG_DIR_NAME,
+		filename: "web-tools.json",
+		sanitize,
+		merge: mergeConfigs,
+	});
 	cachedCwd = cwd;
 	return cachedConfig;
 }

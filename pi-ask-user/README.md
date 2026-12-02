@@ -96,8 +96,8 @@ export PI_ASK_USER_COMMENT_TOGGLE_KEY=alt+c
 Effective order:
 
 1. `PI_ASK_USER_DISPLAY_MODE` (if set to `"overlay"` or `"inline"`)
-2. Project config file `.pi/ask-user.json` `displayMode` field (if exists)
-3. User config file `~/.pi/agent/ask-user.json` `displayMode` field (if exists)
+2. Project config file `<project config dir>/ask-user.json` `displayMode` field (if exists; the directory name is the host's project config directory, `.pi` by default)
+3. User config file `$PI_CODING_AGENT_DIR/ask-user.json` `displayMode` field (if exists)
 4. Fallback default: `"overlay"`
 
 (A per-call `displayMode` still wins over all of the above for SDK/direct callers, but the field is no longer part of the model-visible tool schema.)
@@ -108,13 +108,13 @@ Unrecognised values are silently ignored and fall back to `"overlay"`.
 
 In addition to environment variables, you can use JSON config files:
 
-**Locations:**
-- User-level (global): `~/.pi/agent/ask-user.json`
-- Project-level: `.pi/ask-user.json`
+**Locations** (both resolved through the host, so a relocated agent directory or a custom project config directory is honoured):
+- User-level (global): `$PI_CODING_AGENT_DIR/ask-user.json` — the host agent directory, `~/.pi/agent` by default
+- Project-level: `<project config dir>/ask-user.json` — the host's project config directory, `.pi` by default
 
 Fields in the project-level file override same-named fields in the user-level file. Priority: env var > project config > user config > default.
 
-**Example `~/.pi/agent/ask-user.json`:**
+**Example `$PI_CODING_AGENT_DIR/ask-user.json`:**
 
 ```json
 {
@@ -131,8 +131,8 @@ All fields are optional. Missing files or malformed JSON are silently ignored, e
 Effective order for both `overlayToggleKey` and `commentToggleKey`:
 
 1. Matching env var (`PI_ASK_USER_OVERLAY_TOGGLE_KEY` / `PI_ASK_USER_COMMENT_TOGGLE_KEY`)
-2. Project config file `.pi/ask-user.json` (if exists)
-3. User config file `~/.pi/agent/ask-user.json` (if exists)
+2. Project config file `<project config dir>/ask-user.json` (if exists)
+3. User config file `$PI_CODING_AGENT_DIR/ask-user.json` (if exists)
 4. Built-in defaults: `alt+o` and `ctrl+g`
 
 (A per-call parameter still wins for SDK/direct callers, but these fields are no longer part of the model-visible tool schema.)

@@ -239,6 +239,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@yandy0725/pi-shared':
+        specifier: workspace:*
+        version: link:../pi-shared
       typebox:
         specifier: 'catalog:'
         version: 1.4.7
@@ -267,6 +270,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@yandy0725/pi-shared':
+        specifier: workspace:*
+        version: link:../pi-shared
       typebox:
         specifier: 'catalog:'
         version: 1.4.7
@@ -471,6 +477,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@yandy0725/pi-shared':
+        specifier: workspace:*
+        version: link:../pi-shared
       typebox:
         specifier: 'catalog:'
         version: 1.4.7

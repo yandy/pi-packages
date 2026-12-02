@@ -58,6 +58,12 @@ const CONSUMERS: Consumer[] = [
 	{ dir: "pi-subagents", command: "subagents:settings" },
 	// vision 同时登记 describe_image：第一批基础设施改动就要真实跑通工具探针。
 	{ dir: "pi-vision-tools", command: "vision", tools: ["describe_image"] },
+	{ dir: "pi-ask-user", tools: ["ask_user"] },
+	{
+		dir: "pi-coding-tools",
+		tools: ["ast_grep_search", "ast_grep_replace", "lsp_symbols", "lsp_hover", "lsp_navigate"],
+	},
+	{ dir: "pi-web-tools", tools: ["websearch", "webfetch"] },
 ];
 
 const PACK_TIMEOUT_MS = 5 * 60_000;
