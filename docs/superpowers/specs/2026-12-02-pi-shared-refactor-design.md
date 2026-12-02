@@ -11,12 +11,13 @@
 
 ## Goals
 
-- 为 `pi-shared` 增加显式子路径 `./config`、`./notify-contract`、`./subagent-contract`、`./dialog`；保留现有 `./model` 的行为与消费方式。
+- 为 `pi-shared` 增加显式子路径 `./config`、`./notify-contract`、`./subagent-contract`、`./dialog`、`./path-exec`；保留现有 `./model` 的行为与消费方式。
 - 抽取全局/项目 JSON 配置读取骨架，合并、校验、告警和缓存策略仍由调用方控制。
 - 将 `notify:request`、子会话生命周期事件、`subagents:record` 的常量、结构类型及必要的 runtime guard 收敛到共享模块。
 - 抽取 dialog 的本地 deadline/abort/迟到 Promise 结算机制，消除 `pi-ask-user` 与 `pi-sandbox` 的高危竞态重复。
 - 抽取 PATH 候选路径枚举，统一 Windows 环境变量、PATHEXT 和相对条目的处理，文件验收策略仍归调用方。
 - `pi-subagents` 与 `pi-vision-tools` 的相同文本块拼接改用宿主 `pi-ai` 包根公开的 `contentText`。
+- 在语义一致的 `provider/id` 展示与可用性键中采用现有 `formatModelRef`，包括字段名为 `model`/`modelId` 时的显式适配。
 - 发布验收覆盖所有共享导出目标，并覆盖没有 slash command 的纯工具包。
 - 更新维护规范：仓库内已有共享能力时必须调用共享模块，不得新增平行实现；外部事件协议仍保持向后兼容。
 
@@ -275,7 +276,7 @@ export function enumeratePathCandidates(command: string, options?: PathCandidate
 
 明确的行为变化限于候选集合：Windows 的混合大小写环境变量、完整 PATHEXT 和相对/空 PATH 条目按同一规则处理。文件是否可接受仍由各包决定。共享纯函数和各消费方分别覆盖 Windows 语义；不为保留旧缺陷增加兼容开关。
 
-### 7. 复用宿主 `contentText`
+### 7. 复用宿主 `contentText` 与现有 `formatModelRef`
 
 直接导入：
 
@@ -292,6 +293,14 @@ import { contentText } from "@earendil-works/pi-ai";
 调用方继续选择分隔符和 trim/回落策略。必要的窄类型适配留在消费方，不在 `pi-shared` 建 wrapper。
 
 `pi-notify` 的空格拼接、`pi-context-insight` 的 type-agnostic 工具结果和 image 占位不变。
+
+同时采用已有 `formatModelRef`，不新增模型 API：
+
+- `pi-vision-tools/index.ts` 的鉴权错误、result details、状态/配置通知，以及 `src/state.ts` 的 footer。
+- `pi-subagents/src/session/session-config.ts` 的可用性键、`src/tools/spawn-config.ts` 的完整 provider/id 分支、`src/session/conversation.ts` 的完整 attribution 分支。
+- `pi-context-insight/src/report.ts`、`session/events.ts`、`session/usage.ts`、`render/overview.ts` 中 provider 与 id/model/modelId 都已确定存在的拼接。
+
+调用方保留缺字段回落、条件 guard、大小写和展示文案；`responseModel ?? model`、`name ?? id` 等优先级不变。`pi-context-insight` 在 Task 4 成为共享消费方后再采用，不为此单独增加 manifest 依赖。
 
 ### 8. 发布物与真实加载验收
 
@@ -334,6 +343,7 @@ type Consumer = { dir: string } & (
 - 需要本地 deadline/abort 结算的 dialog 使用 `./dialog`；调用方仍必须选择非 TUI timeout，并遵守现有 UI 能力矩阵。
 - PATH 命令发现通过 `./path-exec` 生成候选，不以新的平台分支复制环境变量和 PATHEXT 规则；文件验收谓词留在调用方。
 - 与宿主公开 helper 语义一致时直接复用宿主，例如从 `pi-ai` 包根导入 `contentText`，不再复制到共享包。
+- 完整模型引用使用现有 `./model` 的 `formatModelRef`；字段适配和缺字段回落留在调用方，不再内联另一份 `${provider}/${id}`。
 - 发布验收必须覆盖所有共享 exports 和每个命令/工具消费方。
 
 同步更新：
@@ -362,7 +372,7 @@ type Consumer = { dir: string } & (
 3. **子代理契约**：四个通道字面值、有效/无效 guard、记录默认值、可选字段、有限 lifetime usage、恢复与报告有效数据不变。
 4. **dialog**：永不 settle、deadline、预先/中途 abort、首原因优先、同步抛错、abort listener 内同步 reject、迟到 resolve/reject、正常 undefined、每步 timeout/signal、listener/timer 清理、unref 两态。
 5. **PATH**：混合大小写 Path/PATHEXT、自定义与缺省扩展名、命令已有扩展名、空/相对条目、去重、POSIX 分支；四个消费方保留各自验收谓词，并覆盖新的 Windows 候选行为。
-6. **宿主复用**：现有 subagents/vision 文本行为测试不改期望，覆盖 string、多个 text block、非 text block 和分隔符。
+6. **现有 helper 复用**：现有 subagents/vision 文本行为测试不改期望，覆盖 string、多个 text block、非 text block 和分隔符；formatModelRef 的调用测试覆盖完整引用，spawn/attribution/usage/overview 测试固定缺字段回落和展示输出不变。
 7. **发布物**：exports 派生、缺任一导出、工具 probe 数据解析与来源判断；随后对全部八个消费方运行真实 pack/install/Pi 加载。
 8. **全仓**：`pnpm test`、`pnpm typecheck`、`pnpm lint`、`pnpm run check:shared-deps`、`pnpm run check:host-deps`、`pnpm run check:license`、`pnpm run check:packed-shared`；Windows 与 Linux 均须通过 CI。
 
@@ -373,7 +383,7 @@ type Consumer = { dir: string } & (
 3. 实现并迁移 `./notify-contract` 与 `./subagent-contract`。
 4. 实现并迁移 `./path-exec`，单列 Windows 候选行为测试。
 5. 实现并迁移 `./dialog`，单独跑竞态与完整消费方测试。
-6. 复用宿主 `contentText`。
+6. 复用宿主 `contentText`，并在语义一致站点采用现有 `formatModelRef`。
 7. 更新规范与 README，运行全量检查。
 
 每批都保持可独立审查和回退；不把格式化、UI 布局或其他包内重构混入这些批次。
