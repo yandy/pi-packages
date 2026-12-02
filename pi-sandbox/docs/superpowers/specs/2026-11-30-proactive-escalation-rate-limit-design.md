@@ -96,7 +96,7 @@ interface ProactiveEscalationLimiter {
 2. 未命中时解析一次审批通道；无通道交给 `approveEscalation` 产生既有 fail-closed 错误，不扣令牌。
 3. 有通道时同步 `tryConsume()`；失败则返回当前 effective mode 与限流状态，成功则用已解析通道审批。
 
-`ResolvedCall` 的 `ignoredEscalation` 改为 `rateLimitedEscalation: boolean`，不再保留含义已过时的名称。bash、write、edit、powershell 只在限流且成功执行后追加 `proactiveEscalationRateLimitedMarker(mode)`；原有一次性批准标记不变。bash 非零退出仍走宿主 throw 路径，这是既有结果追加边界，不另建一套错误协议。
+`ResolvedCall` 的 `ignoredEscalation` 改为 `rateLimitedEscalation: boolean`，不再保留含义已过时的名称。bash、write、edit、powershell 在限流且宿主返回结果时追加 `proactiveEscalationRateLimitedMarker(mode)`（bash 非零退出同样返回结果）；原有一次性批准标记不变。主动轨的扣款提醒见 `2026-12-02-proactive-escalation-budget-reminder-design.md`。
 
 限流标记必须明确：未显示审批、调用已按当前档执行、不得主动重试或改写绕行；若受限调用返回 denial marker，则可原样重试一次并进入快速通道。
 
