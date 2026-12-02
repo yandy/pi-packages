@@ -60,7 +60,7 @@
 const nagger = new ReminderScheduler();  // turns + interval
 ```
 
-- `onTurn()`：`turn_end` 累加（`turn_end` 在 0.80.2/1.4.0 都是**纯通知**，返回值被忽略，不能在这里注入）。
+- `onTurn()`：`turn_end` 累加。`turn_end` 的返回值是 `BoundaryResult`，只能向会话追加 entry（落盘）并要求再跑一次请求，没有「只作用于本次请求」的通道，所以不在这里注入（宿主 1.5.0 与 1.7.0 核对）。
 - `onTodoCall()`：任何 `todo` 调用（含报错）→ `turns = 0`，退避回到基线。
 - `takeDue()`：`turns >= interval` 时返回已静默轮数并重置计时，同时把 `interval` 翻倍（封顶 40）。「取走」语义是刻意的：调用方发现没什么可催时，这一次到期就作废，而不是排队等下一轮。
 
@@ -117,7 +117,7 @@ pi.on("context_with_system", async (event) => {
 | # | 问题 | 结论 |
 |---|---|---|
 | D1 | 提示词再加一轮？ | **否**。§1 已经证明同样措辞跑在 40 个真实会话上没有改变分布 |
-| D2 | 用 `turn_end` 注入？ | **否**。0.80.2/1.4.0 的 `turn_end` 返回 `void`（纯通知）；要注入得写 session entry（T3-C，已否决） |
+| D2 | 用 `turn_end` 注入？ | **否**。它的返回值只能向会话追加 entry（落盘）并要求再跑一次请求；要让提醒进入模型上下文就得写 session entry，即 T3-C，已否决 |
 | D3 | 用 `tool_result` 尾追（T3-A）？ | **否**。会持久化进 transcript，且替换 content 有丢 `structuredContent` 的陷阱 |
 | D4 | 用 `context_with_system`（请求级）？ | **是**。每次请求都触发、不落盘；返回的列表原样发出，带提醒的那次请求保得住已缓存前缀（§4.2） |
 | D5 | 阈值与退避 | 首次 5 轮，之后 ×2，封顶 40；依据是中位 7 轮的 in_progress→done 跨度 |
