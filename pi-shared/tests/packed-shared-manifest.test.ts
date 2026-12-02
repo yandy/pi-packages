@@ -5,6 +5,25 @@ import { validatePackedShared } from "../../scripts/lib/packed-shared.ts";
 const SHARED_PACKAGE = "@yandy0725/pi-shared";
 const SHARED_MANIFEST_PATH = `node_modules/${SHARED_PACKAGE}/package.json`;
 const SHARED_MODEL_PATH = `node_modules/${SHARED_PACKAGE}/src/model.ts`;
+const SHARED_CONFIG_PATH = `node_modules/${SHARED_PACKAGE}/src/config.ts`;
+
+/**
+ * 共享包源 manifest。必需的 tarball 文件由 `exports` 的字符串目标派生，不再由 checker 硬编码；
+ * 这里用两个子路径验证「每个导出目标都必须在 tarball 里」。
+ */
+function sharedManifest(): Record<string, unknown> {
+	return {
+		name: SHARED_PACKAGE,
+		version: "0.0.0",
+		private: true,
+		type: "module",
+		files: ["src/"],
+		exports: {
+			"./model": "./src/model.ts",
+			"./config": "./src/config.ts",
+		},
+	};
+}
 
 /** 消费方源 `package.json` 的运行时字段（发布时不应被 `pnpm pack` 改动）。 */
 function sourceManifest(): Record<string, unknown> {
@@ -44,6 +63,7 @@ function packResult(
 		"src/model-resolver.ts",
 		SHARED_MANIFEST_PATH,
 		SHARED_MODEL_PATH,
+		SHARED_CONFIG_PATH,
 	];
 	return {
 		name: "@yandy0725/pi-vision-tools",
@@ -61,22 +81,66 @@ function replaceFile(files: string[], from: string, to: string | undefined): str
 
 describe("validatePackedShared", () => {
 	it("accepts a tarball that bundles the shared package next to the consumer sources", () => {
-		expect(validatePackedShared(packResult(), sourceManifest())).toEqual([]);
+		expect(validatePackedShared(packResult(), sourceManifest(), sharedManifest())).toEqual([]);
+	});
+
+	it("requires every string target exported by the shared manifest", () => {
+		// 共享包新增 ./config 导出：只钉死 ./model 时，漏打包的 src/config.ts 不会被发现。
+		const files = replaceFile(
+			packResult().files.map((entry) => (entry as { path: string }).path),
+			SHARED_CONFIG_PATH,
+			undefined,
+		);
+
+		const problems = validatePackedShared(packResult({ files }), sourceManifest(), sharedManifest());
+
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain(SHARED_CONFIG_PATH);
+		expect(problems[0]).toContain('exports["./config"]');
+	});
+
+	it("rejects unsupported non-string export targets", () => {
+		// 条件对象形式无法派生出 tarball 内的具体文件，必须明确报错而不是静默跳过。
+		const manifest = sharedManifest();
+		manifest.exports = {
+			"./model": "./src/model.ts",
+			"./config": { import: "./src/config.ts" },
+		};
+
+		const problems = validatePackedShared(packResult(), sourceManifest(), manifest);
+
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain('exports["./config"]');
+		expect(problems[0]).toContain("不是字符串");
 	});
 
 	it("reports the missing bundled shared package manifest", () => {
-		const files = ["index.ts", "LICENSE", "package.json", "src/model-resolver.ts", SHARED_MODEL_PATH];
+		const files = [
+			"index.ts",
+			"LICENSE",
+			"package.json",
+			"src/model-resolver.ts",
+			SHARED_MODEL_PATH,
+			SHARED_CONFIG_PATH,
+		];
 
-		const problems = validatePackedShared(packResult({ files }), sourceManifest());
+		const problems = validatePackedShared(packResult({ files }), sourceManifest(), sharedManifest());
 
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toContain(SHARED_MANIFEST_PATH);
 	});
 
 	it("reports the missing shared model source", () => {
-		const files = ["index.ts", "LICENSE", "package.json", "src/model-resolver.ts", SHARED_MANIFEST_PATH];
+		const files = [
+			"index.ts",
+			"LICENSE",
+			"package.json",
+			"src/model-resolver.ts",
+			SHARED_MANIFEST_PATH,
+			SHARED_CONFIG_PATH,
+		];
 
-		const problems = validatePackedShared(packResult({ files }), sourceManifest());
+		const problems = validatePackedShared(packResult({ files }), sourceManifest(), sharedManifest());
 
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toContain(SHARED_MODEL_PATH);
@@ -86,7 +150,7 @@ describe("validatePackedShared", () => {
 		const manifest = packedManifest();
 		manifest.dependencies = { [SHARED_PACKAGE]: "0.0.0" };
 
-		const problems = validatePackedShared(packResult({ manifest }), sourceManifest());
+		const problems = validatePackedShared(packResult({ manifest }), sourceManifest(), sharedManifest());
 
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toContain(`dependencies["${SHARED_PACKAGE}"]`);
@@ -96,7 +160,7 @@ describe("validatePackedShared", () => {
 		const manifest = packedManifest();
 		(manifest.devDependencies as Record<string, string>)[SHARED_PACKAGE] = "workspace:*";
 
-		const problems = validatePackedShared(packResult({ manifest }), sourceManifest());
+		const problems = validatePackedShared(packResult({ manifest }), sourceManifest(), sharedManifest());
 
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toContain("workspace:");
@@ -107,7 +171,7 @@ describe("validatePackedShared", () => {
 		const manifest = packedManifest();
 		delete manifest.bundleDependencies;
 
-		const problems = validatePackedShared(packResult({ manifest }), sourceManifest());
+		const problems = validatePackedShared(packResult({ manifest }), sourceManifest(), sharedManifest());
 
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toContain("bundleDependencies");
@@ -119,6 +183,7 @@ describe("validatePackedShared", () => {
 			const problems = validatePackedShared(
 				packResult({ files: [...packResult().files.map((entry) => (entry as { path: string }).path), bundled] }),
 				sourceManifest(),
+				sharedManifest(),
 			);
 
 			expect(problems).toHaveLength(1);
@@ -134,7 +199,7 @@ describe("validatePackedShared", () => {
 			[SHARED_PACKAGE]: "0.0.0",
 		};
 
-		const problems = validatePackedShared(packResult({ manifest }), sourceManifest());
+		const problems = validatePackedShared(packResult({ manifest }), sourceManifest(), sharedManifest());
 
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toContain(`optionalDependencies["${SHARED_PACKAGE}"]`);
@@ -147,7 +212,7 @@ describe("validatePackedShared", () => {
 			[SHARED_PACKAGE]: "0.0.0",
 		};
 
-		const problems = validatePackedShared(packResult({ manifest }), sourceManifest());
+		const problems = validatePackedShared(packResult({ manifest }), sourceManifest(), sharedManifest());
 
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toContain(`peerDependencies["${SHARED_PACKAGE}"]`);
@@ -165,6 +230,7 @@ describe("validatePackedShared", () => {
 			const problems = validatePackedShared(
 				packResult({ files: [...baseFiles, path] }),
 				sourceManifest(),
+				sharedManifest(),
 			);
 
 			expect(problems).toHaveLength(1);
@@ -177,7 +243,7 @@ describe("validatePackedShared", () => {
 		const manifest = packedManifest();
 		delete manifest.optionalDependencies;
 
-		const problems = validatePackedShared(packResult({ manifest }), sourceManifest());
+		const problems = validatePackedShared(packResult({ manifest }), sourceManifest(), sharedManifest());
 
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toContain("optionalDependencies");
@@ -193,7 +259,7 @@ describe("validatePackedShared", () => {
 		const manifest = packedManifest();
 		delete manifest.bundleDependencies;
 
-		const problems = validatePackedShared(packResult({ files, manifest }), sourceManifest());
+		const problems = validatePackedShared(packResult({ files, manifest }), sourceManifest(), sharedManifest());
 
 		expect(problems).toHaveLength(2);
 		expect(problems.join("\n")).toContain(SHARED_MODEL_PATH);

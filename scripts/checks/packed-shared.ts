@@ -5,7 +5,11 @@
  *
  * 为什么不能只跑单测：workspace 链接让 `import "@yandy0725/pi-shared/model"` 在开发树里永远解析
  * 得到，缺 `bundleDependencies`、漏打包源码、宿主副本混进 tarball 这些问题只有装出来的包才会
- * 暴露；而 `pnpm pack` 成功本身也不证明扩展能加载——所以最后一步必须让 pi 自己报告命令。
+ * 暴露；而 `pnpm pack` 成功本身也不证明扩展能加载——所以最后一步必须让 pi 自己报告命令/工具。
+ *
+ * 两类探针：有 slash command 的扩展用 RPC 的 `get_commands`；纯工具包用临时 probe 扩展在同一
+ * 真实 pi 进程里读 `pi.getAllTools()`（Pi 1.5.0 RPC 没有 `get_tools`）。两者都要求来源路径
+ * 位于隔离的安装目录内。
  *
  * 用法：
  *   node scripts/check.ts packed-shared               # 依次检查全部消费方
@@ -14,13 +18,13 @@
  * 全程不写包目录、不碰真实 agent 配置：tarball 与 `PI_CODING_AGENT_DIR` 都在 mkdtemp 目录里，
  * 结束（含失败）后删除；不调用模型，也从不读取凭据或会话文件。
  */
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { buildPackedInstallSpec, validatePackedShared } from "../lib/packed-shared.ts";
 import type { PackResult } from "../lib/packed-shared.ts";
+import { buildPackedInstallSpec, validatePackedShared, validateToolProbe } from "../lib/packed-shared.ts";
+import type { RunTrackedOptions, TrackedChildProcess, TrackedResult } from "../lib/process-tree.ts";
 import {
 	DEFAULT_KILL_GRACE_MS,
 	reapTree,
@@ -29,27 +33,31 @@ import {
 	TrackedProcessError,
 	writeTrackedStdin,
 } from "../lib/process-tree.ts";
-import type { RunTrackedOptions, TrackedResult } from "../lib/process-tree.ts";
 import { SHARED_PACKAGE } from "../lib/shared-deps.ts";
-import { readWorkspaceDirs } from "../lib/workspaces.ts";
 import type { PackageManifest } from "../lib/workspaces.ts";
+import { readWorkspaceDirs } from "../lib/workspaces.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 interface Consumer {
 	dir: string;
-	command: string;
+	/** 扩展自己 `pi.registerCommand()` 注册的命令；纯工具包没有。 */
+	command?: string;
+	/** 扩展自己 `pi.registerTool()` 注册的工具名；命令包也可以额外带工具。 */
+	tools?: readonly string[];
 }
 
 /**
- * 消费方目录 → 该扩展注册的命令名。
+ * 消费方目录 → 验收它的探针（至少一项）。
  *
- * 命令必须由扩展自己 `pi.registerCommand()` 注册：只有它出现在 `get_commands` 里，才能证明
- * tarball 里的入口被 jiti 真正执行过（模块解析失败时进程不会注册任何命令）。
+ * 命令必须由扩展自己注册：只有它出现在 `get_commands` 里，才能证明 tarball 里的入口被 jiti 真正
+ * 执行过（模块解析失败时进程不会注册任何命令）。工具同理，由临时 probe 扩展在同一真实进程里
+ * 读 `pi.getAllTools()` 比对；纯工具包没有命令可查，工具探针是它唯一的真实加载证据。
  */
 const CONSUMERS: Consumer[] = [
 	{ dir: "pi-subagents", command: "subagents:settings" },
-	{ dir: "pi-vision-tools", command: "vision" },
+	// vision 同时登记 describe_image：第一批基础设施改动就要真实跑通工具探针。
+	{ dir: "pi-vision-tools", command: "vision", tools: ["describe_image"] },
 ];
 
 const PACK_TIMEOUT_MS = 5 * 60_000;
@@ -57,6 +65,8 @@ const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const RPC_DEADLINE_MS = 2 * 60_000;
 const EXIT_GRACE_MS = 15_000;
 const KILL_GRACE_MS = DEFAULT_KILL_GRACE_MS;
+/** 等 probe 输出文件时的轮询间隔：条件轮询，不猜「应该够了」的固定 sleep。 */
+const PROBE_POLL_INTERVAL_MS = 10;
 
 /** 子步骤失败的统一错误类型：带命令与输出，错误信息直接进报告。 */
 class StepError extends Error {}
@@ -258,8 +268,139 @@ async function assertExtensionLoaded({
 	}
 }
 
+function delay(ms: number): Promise<void> {
+	return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+}
+
+/**
+ * 生成临时 probe 扩展的源码。
+ *
+ * 只写工具名与 `sourceInfo.path`：不读产品包、不调模型、不碰真实 agent 配置。Pi 1.5.0 RPC
+ * 没有 `get_tools`，工具包的真实加载证据只能由扩展在 `session_start` 里自己写出来。
+ */
+function probeExtensionSource(outputPath: string): string {
+	return `import { writeFileSync } from "node:fs";
+
+const OUTPUT = ${JSON.stringify(outputPath)};
+
+export default function (pi) {
+	pi.on("session_start", () => {
+		const tools = pi.getAllTools().map((tool) => ({ name: tool.name, path: tool.sourceInfo?.path }));
+		writeFileSync(OUTPUT, JSON.stringify({ tools }), "utf8");
+	});
+}
+`;
+}
+
+/** 读一次 probe 输出；文件尚未生成或只写了一半时返回 `undefined`，由轮询重试。 */
+function readProbeOutput(path: string): unknown {
+	try {
+		return JSON.parse(readFileSync(path, "utf8")) as unknown;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * 等 probe 写出工具清单：每 `PROBE_POLL_INTERVAL_MS` 重读一次，不猜固定 sleep。
+ *
+ * 进程提前退出（扩展加载失败）与超时都算失败；判定退出前会再读一次文件，避开「写盘后立即
+ * 退出」被当成没写出。
+ */
+async function waitForProbeOutput(
+	child: TrackedChildProcess,
+	probeOutput: string,
+	output: () => { stdout: string; stderr: string },
+): Promise<unknown> {
+	let exited = false;
+	const onExit = (): void => {
+		exited = true;
+	};
+	child.once("exit", onExit);
+	const deadline = Date.now() + RPC_DEADLINE_MS;
+	try {
+		for (;;) {
+			const ready = readProbeOutput(probeOutput);
+			if (ready !== undefined) return ready;
+			const stderr = output().stderr.trim() || "(stderr 为空)";
+			if (exited || child.exitCode !== null) {
+				const late = readProbeOutput(probeOutput);
+				if (late !== undefined) return late;
+				throw new StepError(`pi 探针进程在写出工具清单前退出（code ${child.exitCode}）：\n${stderr}`);
+			}
+			if (Date.now() >= deadline) {
+				throw new StepError(`pi 探针在 ${RPC_DEADLINE_MS / 1000}s 内没有写出工具清单：\n${stderr}`);
+			}
+			await delay(PROBE_POLL_INTERVAL_MS);
+		}
+	} finally {
+		child.off("exit", onExit);
+	}
+}
+
+interface ToolProbeOptions {
+	filterDir: string;
+	packageName: string;
+	agentDir: string;
+	tools: readonly string[];
+	/** probe 脚本与输出文件的落点：临时目录，验收结束随临时安装树一起删除。 */
+	probeDir: string;
+	log: (message: string) => void;
+}
+
+/**
+ * 用临时 probe 扩展验收工具：与目标扩展在同一真实 Pi RPC 进程中加载，读 `pi.getAllTools()`。
+ *
+ * 成功判据同样是正向的：输出文件可解析、每个目标工具存在、`sourceInfo.path` 位于隔离安装的包
+ * 目录内；「进程没报错」不能证明工具真的注册了。
+ */
+async function assertToolsLoaded({
+	filterDir,
+	packageName,
+	agentDir,
+	tools,
+	probeDir,
+	log,
+}: ToolProbeOptions): Promise<void> {
+	const probeScript = join(probeDir, "tool-probe-extension.ts");
+	const probeOutput = join(probeDir, "tool-probe.json");
+	writeFileSync(probeScript, probeExtensionSource(probeOutput), "utf8");
+
+	const env = { ...process.env, PI_CODING_AGENT_DIR: agentDir };
+	const { child, output } = spawnPi(filterDir, ["--extension", probeScript, "--mode", "rpc", "--no-session"], env);
+	try {
+		const payload = await waitForProbeOutput(child, probeOutput, output);
+		const installDir = join(agentDir, "npm", "node_modules", packageName);
+		const problems = validateToolProbe(payload, tools, installDir);
+		if (problems.length > 0) throw new StepError(problems.join("；"));
+		log(`RPC 加载通过：工具 ${tools.map((tool) => `"${tool}"`).join("、")} 由安装目录 ${installDir} 中的扩展注册`);
+	} finally {
+		if (child.stdin?.writable) child.stdin.end();
+		const reaped = await reapTree(child, { exitGraceMs: EXIT_GRACE_MS, killGraceMs: KILL_GRACE_MS });
+		if (!reaped) {
+			console.error(`警告：pi 探针进程树（pid ${child.pid}）在 ${KILL_GRACE_MS / 1000}s 内未确认退出`);
+		}
+	}
+}
+
+/** 消费方的探针描述，用于日志与最终摘要（不假设每个消费方都有 command）。 */
+function probeLabel(consumer: Consumer): string {
+	const parts: string[] = [];
+	if (consumer.command !== undefined) parts.push(`命令 "${consumer.command}"`);
+	for (const tool of consumer.tools ?? []) parts.push(`工具 "${tool}"`);
+	return parts.join(" + ");
+}
+
 /** 单个消费方的完整验收；返回问题列表（空数组表示通过）。 */
-async function checkConsumer({ dir, command }: Consumer, log: (message: string) => void): Promise<string[]> {
+async function checkConsumer(
+	consumer: Consumer,
+	sharedManifest: PackageManifest,
+	log: (message: string) => void,
+): Promise<string[]> {
+	const { dir, command, tools } = consumer;
+	if (command === undefined && (tools ?? []).length === 0) {
+		return [`${dir}: 消费方登记既没有 command 也没有非空 tools，无法验收发布物`];
+	}
 	const packageDir = join(repoRoot, dir);
 	const problems: string[] = [];
 	let sourceManifest: PackageManifest;
@@ -293,7 +434,7 @@ async function checkConsumer({ dir, command }: Consumer, log: (message: string) 
 		}
 		const tarballPath = realpathSync.native(packedTarballPath);
 
-		const manifestProblems = validatePackedShared(packResult, sourceManifest);
+		const manifestProblems = validatePackedShared(packResult, sourceManifest, sharedManifest);
 		problems.push(...manifestProblems.map((problem) => `${dir}: ${problem}`));
 		if (manifestProblems.length > 0) return problems;
 
@@ -321,7 +462,12 @@ async function checkConsumer({ dir, command }: Consumer, log: (message: string) 
 		}
 		log(`安装通过：${packageName} 装入隔离 agent 目录 ${join(agentDir, "npm", "node_modules", packageName)}`);
 
-		await assertExtensionLoaded({ filterDir: dir, packageName, agentDir, command, log });
+		if (command !== undefined) {
+			await assertExtensionLoaded({ filterDir: dir, packageName, agentDir, command, log });
+		}
+		if (tools !== undefined && tools.length > 0) {
+			await assertToolsLoaded({ filterDir: dir, packageName, agentDir, tools, probeDir: tempRoot, log });
+		}
 		return [];
 	} catch (error) {
 		problems.push(`${dir}: ${error instanceof Error ? error.message : String(error)}`);
@@ -349,8 +495,8 @@ function unregisteredConsumers(): string[] {
 		const bundled = manifest.bundleDependencies ?? manifest.bundledDependencies;
 		if (Array.isArray(bundled) && bundled.includes(SHARED_PACKAGE)) {
 			problems.push(
-				`${dir}: 声明了 bundleDependencies "${SHARED_PACKAGE}"，但 scripts/check-packed-shared.mjs ` +
-					"没有登记它的命令映射，发布物不会被验收",
+				`${dir}: 声明了 bundleDependencies "${SHARED_PACKAGE}"，但 scripts/checks/packed-shared.ts ` +
+					"没有登记它的命令/工具探针，发布物不会被验收",
 			);
 		}
 	}
@@ -374,8 +520,21 @@ export async function runPackedShared(args: string[]): Promise<number> {
 	const consumers = selectConsumers(args);
 	const log = (message: string): void => console.log(message);
 
-	for (const consumer of consumers) {
-		problems.push(...(await checkConsumer(consumer, log)));
+	// 必需文件由共享包自己的 exports 派生，checker 不再维护导出清单。
+	// 只检查真的选到消费方时才读：非消费方的 skip 调用保持 no-op。
+	let sharedManifest: PackageManifest | undefined;
+	if (consumers.length > 0) {
+		try {
+			sharedManifest = readJson(join(repoRoot, "pi-shared", "package.json"));
+		} catch (error) {
+			problems.push(`pi-shared: 无法读取或解析 package.json：${(error as Error).message}`);
+		}
+	}
+
+	if (sharedManifest !== undefined) {
+		for (const consumer of consumers) {
+			problems.push(...(await checkConsumer(consumer, sharedManifest, log)));
+		}
 	}
 
 	if (problems.length > 0) {
@@ -385,8 +544,8 @@ export async function runPackedShared(args: string[]): Promise<number> {
 	}
 	if (consumers.length > 0) {
 		console.log(
-			`打包发布物检查通过：${consumers.map((entry) => `${entry.dir} → ${entry.command}`).join("、")} ` +
-				"的 tarball 都带上了共享包，并由真实 pi 进程从安装目录加载到目标命令。",
+			`打包发布物检查通过：${consumers.map((entry) => `${entry.dir} → ${probeLabel(entry)}`).join("、")} ` +
+				"的 tarball 都带上了共享包与全部导出目标，并由真实 pi 进程从安装目录加载。",
 		);
 	}
 	return 0;

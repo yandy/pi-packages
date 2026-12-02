@@ -3,9 +3,9 @@
  * 把运行期依赖改坏。规则来自 docs/guides/pi-package-spec.md 的「Internal Library」与
  * docs/superpowers/specs/2026-12-01-private-workspace-shared-package-design.md §4。
  *
- * 这里只做纯数据校验（pack JSON + 源 manifest），不读文件系统、不启动进程：`pnpm pack` 成功、
- * 共享包被写进 tarball 是两个不同的事实，前者不蕴含后者，只有逐条检查 files 才能挡住
- * 「workspace 链接让开发树全绿、装出来的扩展 Cannot find module」。
+ * 这里只做纯数据校验（pack JSON + 源 manifest + 安装探针输出），不读文件系统、不启动进程：
+ * `pnpm pack` 成功、共享包被写进 tarball 是两个不同的事实，前者不蕴含后者，只有逐条检查 files
+ * 才能挡住「workspace 链接让开发树全绿、装出来的扩展 Cannot find module」。
  *
  * 为什么还要对照源 manifest 的运行时字段：接入共享包时最容易连带删掉 `optionalDependencies`
  * 或宿主 `peerDependencies`，而单测跑在 workspace 里，看不到发布 manifest 的变化。
@@ -20,11 +20,65 @@ export interface PackResult {
 	[key: string]: unknown;
 }
 
-/** 共享包随 tarball 必须带上的两个文件：可解析的 manifest 与 `./model` 导出的实现。 */
-const REQUIRED_SHARED_FILES = [
-	`node_modules/${SHARED_PACKAGE}/package.json`,
-	`node_modules/${SHARED_PACKAGE}/src/model.ts`,
-];
+/** 共享包随 tarball 必须带上的 manifest：`exports` 派生的文件都相对它解析。 */
+const SHARED_MANIFEST_FILE = `node_modules/${SHARED_PACKAGE}/package.json`;
+
+/** 一条 `exports` 子路径：键用于错误信息，目标用于定位 tarball 内的文件。 */
+interface SharedExport {
+	key: string;
+	/** 相对共享包根的正斜杠路径（已去掉 `./` 前缀）。 */
+	file: string;
+}
+
+/** 把一个导出目标标准化为包内相对路径；越出包根的写法返回 `undefined`。 */
+function exportFilePath(target: string): string | undefined {
+	if (!target.startsWith("./")) return undefined;
+	const file = target.slice(2);
+	if (file === "" || file.startsWith("/") || file.split("/").includes("..")) return undefined;
+	return file;
+}
+
+/**
+ * 从共享 manifest 的 `exports` 派生 tarball 里必须存在的文件。
+ *
+ * 硬编码导出清单会在新增子路径时失效：漏打包的文件只有装出来的包才会暴露，所以必需文件必须由
+ * `exports` 派生。非字符串目标（条件对象/数组）无法派生出具体文件，一律作为问题报出，不静默跳过。
+ */
+function sharedExports(sharedManifest: unknown): { exports: SharedExport[]; problems: string[] } {
+	const problems: string[] = [];
+	const exportsList: SharedExport[] = [];
+	const exportsMap = (sharedManifest as { exports?: unknown } | null | undefined)?.exports;
+
+	if (exportsMap === undefined) {
+		problems.push("共享 manifest 缺少 exports：无法校验 tarball 里的共享导出文件");
+		return { exports: exportsList, problems };
+	}
+	if (exportsMap === null || typeof exportsMap !== "object" || Array.isArray(exportsMap)) {
+		problems.push(`共享 manifest 的 exports 不是子路径映射对象（${JSON.stringify(exportsMap)}）：无法校验导出目标`);
+		return { exports: exportsList, problems };
+	}
+
+	for (const [key, target] of Object.entries(exportsMap as Record<string, unknown>)) {
+		if (typeof target !== "string") {
+			problems.push(
+				`共享 manifest 的 exports["${key}"] 不是字符串目标（${JSON.stringify(target)}）：` +
+					"条件/数组形式不受支持，无法据此校验 tarball 里的导出文件",
+			);
+			continue;
+		}
+		const file = exportFilePath(target);
+		if (file === undefined) {
+			problems.push(`共享 manifest 的 exports["${key}"] = "${target}" 不是包内相对路径（须以 "./" 开头且不越出包根）`);
+			continue;
+		}
+		exportsList.push({ key, file });
+	}
+
+	if (exportsList.length === 0 && problems.length === 0) {
+		problems.push("共享 manifest 的 exports 没有任何字符串目标：无法校验 tarball 里的共享导出文件");
+	}
+	return { exports: exportsList, problems };
+}
 
 /**
  * 运行期依赖字段：pack 后必须与源 manifest 逐项一致，且都不得出现共享包。
@@ -103,15 +157,26 @@ function formatDependencies(map: Record<string, unknown>): string {
 }
 
 /** 返回 pack 结果的全部问题（空数组表示合规）。保持只读：不打印、不退出，便于测试与 CI 复用。 */
-export function validatePackedShared(packResult: unknown, sourceManifest: unknown): string[] {
+export function validatePackedShared(packResult: unknown, sourceManifest: unknown, sharedManifest: unknown): string[] {
 	const problems: string[] = [];
 	const manifest = (packResult as PackResult | null | undefined)?.manifest ?? {};
 	const files = packedFilePaths(packResult);
 
-	for (const required of REQUIRED_SHARED_FILES) {
-		if (!files.includes(required)) {
-			problems.push(`pack files 缺少 "${required}"：共享包没有随 tarball 分发，安装后的扩展会报 Cannot find module`);
-		}
+	const { exports: sharedExportsList, problems: exportProblems } = sharedExports(sharedManifest);
+	problems.push(...exportProblems);
+
+	if (!files.includes(SHARED_MANIFEST_FILE)) {
+		problems.push(
+			`pack files 缺少 "${SHARED_MANIFEST_FILE}"：共享包没有随 tarball 分发，安装后的扩展会报 Cannot find module`,
+		);
+	}
+	for (const entry of sharedExportsList) {
+		const required = `node_modules/${SHARED_PACKAGE}/${entry.file}`;
+		if (files.includes(required)) continue;
+		problems.push(
+			`pack files 缺少 "${required}"：共享包 exports["${entry.key}"] 指向的文件没有随 tarball 分发，` +
+				"安装后的扩展会报 Cannot find module",
+		);
 	}
 
 	// 三个运行期依赖字段都只允许出现在 bundleDependencies 里。
@@ -165,5 +230,85 @@ export function validatePackedShared(packResult: unknown, sourceManifest: unknow
 		}
 	}
 
+	return problems;
+}
+
+/** 把路径统一成可比较形式：Windows 同时归一化反斜杠与大小写。 */
+function comparablePath(path: string, platform: NodeJS.Platform): string {
+	const slashed = path.replace(/\\/g, "/");
+	return platform === "win32" ? slashed.toLowerCase() : slashed;
+}
+
+/**
+ * `child` 是否位于 `parent` 目录内（含 `parent` 自身）。
+ *
+ * 不能直接用 `startsWith(parent)`：`…/pi-vision-tools-evil` 也会命中 `…/pi-vision-tools`，
+ * 而工具来源正是靠这个前缀判断来证明它来自隔离安装。
+ */
+function isInsideDir(parent: string, child: string, platform: NodeJS.Platform): boolean {
+	const normalizedParent = comparablePath(parent, platform).replace(/\/+$/, "");
+	const normalizedChild = comparablePath(child, platform);
+	return normalizedChild === normalizedParent || normalizedChild.startsWith(`${normalizedParent}/`);
+}
+
+/** 一条工具探针记录：工具名 + 注册该工具的扩展文件路径。 */
+interface ProbedTool {
+	name: string;
+	path: string;
+}
+
+/** 从工具探针输出里取出 `tools`：不是对象、不是数组、条目字段不合法都返回问题。 */
+function probedTools(payload: unknown): { tools: ProbedTool[]; problems: string[] } {
+	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+		return { tools: [], problems: [`工具探针输出不是对象：${JSON.stringify(payload)}`] };
+	}
+	const raw = (payload as { tools?: unknown }).tools;
+	if (!Array.isArray(raw)) {
+		return { tools: [], problems: [`工具探针输出缺少 tools 数组：${JSON.stringify(payload)}`] };
+	}
+
+	const tools: ProbedTool[] = [];
+	const problems: string[] = [];
+	raw.forEach((entry: unknown, index: number) => {
+		const name = (entry as { name?: unknown } | null | undefined)?.name;
+		const path = (entry as { path?: unknown } | null | undefined)?.path;
+		if (typeof name !== "string" || name === "" || typeof path !== "string" || path === "") {
+			problems.push(`工具探针输出的第 ${index + 1} 项不是 { name, path } 字符串对：${JSON.stringify(entry)}`);
+			return;
+		}
+		tools.push({ name, path });
+	});
+	return { tools, problems };
+}
+
+/**
+ * 校验工具探针输出：每个期望工具都被注册，且来自隔离安装目录。
+ *
+ * Pi 1.5.0 RPC 没有 `get_tools`，纯工具包只能靠临时 probe 扩展在 `session_start` 里读
+ * `pi.getAllTools()` 写盘；哪些工具算目标、安装目录在哪由调用方给定，本函数只做纯数据判定。
+ * `platform` 显式传入才能在其他平台上单测 Windows 的大小写不敏感比较。
+ */
+export function validateToolProbe(
+	payload: unknown,
+	expectedTools: readonly string[],
+	installDir: string,
+	platform: NodeJS.Platform = process.platform,
+): string[] {
+	const { tools, problems } = probedTools(payload);
+	if (problems.length > 0) return problems;
+
+	const names = tools.map((tool) => tool.name).join(", ");
+	for (const expected of expectedTools) {
+		const found = tools.find((tool) => tool.name === expected);
+		if (found === undefined) {
+			problems.push(
+				`安装后的扩展没有注册工具 "${expected}"：tarball 里的工具实现没有被加载（当前工具：${names || "无"}）`,
+			);
+			continue;
+		}
+		if (!isInsideDir(installDir, found.path, platform)) {
+			problems.push(`工具 "${expected}" 来自安装包之外：${found.path}（期望位于 ${installDir}）`);
+		}
+	}
 	return problems;
 }
