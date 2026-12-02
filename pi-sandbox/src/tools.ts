@@ -87,6 +87,11 @@ export interface SandboxToolDeps {
 	_extraRoots?: readonly string[];
 	/** Test-only replacement for detected/materialized built-in storage roots; [] disables production detection. */
 	_toolStorageRoots?: readonly string[];
+	/**
+	 * 主动轨令牌扣除成功的同步通知（spec 2026-12-02 §5.1）：在 `await` 审批之前调用，
+	 * 所以审批无论怎么结算，登记都已发生。缺省不通知；生产由 index.ts 传入以驱动扣款提醒。
+	 */
+	onProactiveTokenConsumed?: () => void;
 }
 
 const workspaceRootCache = new Map<string, string>();
@@ -271,6 +276,7 @@ export async function resolveCall(
 				if (!getProactiveEscalationLimiter().tryConsume()) {
 					return { mode: effective, escalated: false, rateLimitedEscalation: true };
 				}
+				deps.onProactiveTokenConsumed?.();
 			}
 		}
 	}

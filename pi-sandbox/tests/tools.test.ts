@@ -1077,6 +1077,72 @@ describe("双轨准入（denial 快速通道 + 主动提权令牌桶）", () => 
 	});
 });
 
+describe("主动轨扣款登记（onProactiveTokenConsumed）", () => {
+	const proactive = { sandbox_permissions: "danger-full-access", justification: "the task needs /etc write access" };
+
+	function makeDepsWithLedger() {
+		const made = makeDeps();
+		const onProactiveTokenConsumed = vi.fn();
+		return { ...made, deps: { ...made.deps, onProactiveTokenConsumed }, onProactiveTokenConsumed };
+	}
+
+	it.each([
+		{ label: "Allow once", pattern: null, ctx: () => toolCtx(true, "Allow once") },
+		{ label: "Deny", pattern: /the user rejected escalating this command/, ctx: () => toolCtx(true, "Deny") },
+		{
+			label: "取消",
+			pattern: /cancelled/,
+			ctx: () => {
+				const ctx = toolCtx(true, "Allow once") as ToolCtxTestDouble;
+				ctx.ui.select.mockResolvedValue(undefined);
+				return ctx as never;
+			},
+		},
+		{ label: '非法应答 "Allow"', pattern: /not one of the offered options/, ctx: () => toolCtx(true, "Allow") },
+	])("主动轨 $label：登记发生在审批之前，恰好一次", async ({ ctx, pattern }) => {
+		const { deps, onProactiveTokenConsumed } = makeDepsWithLedger();
+		const call = resolveCall(proactive, ctx(), deps, "command", () => "x");
+		if (pattern === null) await call;
+		else await expect(call).rejects.toThrow(pattern);
+		expect(onProactiveTokenConsumed).toHaveBeenCalledTimes(1);
+	});
+
+	it("denial 快速通道：不登记", async () => {
+		const { deps, onProactiveTokenConsumed } = makeDepsWithLedger();
+		seedDenial("command");
+		await resolveCall(proactive, toolCtx(true, "Allow once"), deps, "command", () => "x");
+		expect(onProactiveTokenConsumed).not.toHaveBeenCalled();
+	});
+
+	it("空桶被限流：不登记", async () => {
+		const { deps, onProactiveTokenConsumed } = makeDepsWithLedger();
+		drainProactiveEscalationBudget();
+		await resolveCall(proactive, toolCtx(true, "Allow once"), deps, "command", () => "x");
+		expect(onProactiveTokenConsumed).not.toHaveBeenCalled();
+	});
+
+	it("无审批通道：不登记", async () => {
+		const { deps, onProactiveTokenConsumed } = makeDepsWithLedger();
+		const headless = { hasUI: false, sessionManager: { getSessionId: () => TEST_SESSION }, ui: { select: vi.fn() } } as never;
+		await expect(resolveCall(proactive, headless, deps, "command", () => "x")).rejects.toThrow(/no approval channel/);
+		expect(onProactiveTokenConsumed).not.toHaveBeenCalled();
+	});
+
+	it("同档请求与非法目标：不登记", async () => {
+		const { deps, onProactiveTokenConsumed } = makeDepsWithLedger();
+		await resolveCall(
+			{ sandbox_permissions: "workspace-write", justification: "same as effective" },
+			toolCtx(true, "Allow once"), deps, "command", () => "x",
+		);
+		deps.permission.override = "danger-full-access";
+		await expect(resolveCall(
+			{ sandbox_permissions: "workspace-write", justification: "narrower" },
+			toolCtx(true, "Allow once"), deps, "command", () => "x",
+		)).rejects.toThrow(/not strictly wider/);
+		expect(onProactiveTokenConsumed).not.toHaveBeenCalled();
+	});
+});
+
 describe("windows tool wiring", () => {
 	/** 测试用 pwsh 工具工厂：记录调用（base 元数据一次 + execute 时带 ops 一次），execute 直接回显。 */
 	function fakePowerShellBuilder(calls: { cwd: string; opts?: unknown }[] = []) {
