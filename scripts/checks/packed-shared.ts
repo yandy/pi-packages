@@ -64,6 +64,9 @@ const CONSUMERS: Consumer[] = [
 		tools: ["ast_grep_search", "ast_grep_replace", "lsp_symbols", "lsp_hover", "lsp_navigate"],
 	},
 	{ dir: "pi-web-tools", tools: ["websearch", "webfetch"] },
+	// 显式通知协议的两个端点：pi-notify 消费、pi-sandbox 生产；命令探针证明 tarball 入口真的执行过。
+	{ dir: "pi-notify", command: "notify" },
+	{ dir: "pi-sandbox", command: "permission" },
 ];
 
 const PACK_TIMEOUT_MS = 5 * 60_000;

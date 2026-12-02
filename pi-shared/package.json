@@ -15,7 +15,8 @@
 	],
 	"exports": {
 		"./model": "./src/model.ts",
-		"./config": "./src/config.ts"
+		"./config": "./src/config.ts",
+		"./notify-contract": "./src/notify-contract.ts"
 	},
 	"scripts": {
 		"test": "vitest run",

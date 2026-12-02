@@ -20,6 +20,9 @@
 		"src/",
 		"resources/"
 	],
+	"bundleDependencies": [
+		"@yandy0725/pi-shared"
+	],
 	"scripts": {
 		"test": "vitest run",
 		"test:watch": "vitest",
@@ -41,6 +44,7 @@
 		"@biomejs/biome": "catalog:",
 		"@earendil-works/pi-coding-agent": "catalog:",
 		"@types/node": "catalog:",
+		"@yandy0725/pi-shared": "workspace:*",
 		"typebox": "catalog:",
 		"typescript": "catalog:",
 		"vitest": "catalog:"

@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { NOTIFY_REQUEST, type NotifyRequest, parseNotifyRequest } from "@yandy0725/pi-shared/notify-contract";
 import { loadConfig, type NotifyConfig } from "./config.js";
-import { NOTIFY_REQUEST, type NotifyRequest, parseNotifyRequest } from "./contract.js";
 import { createNotifier, type Notifier } from "./notifier.js";
 import { extractSummary, formatDuration, instanceContext, instanceName, withContext } from "./summary.js";
 

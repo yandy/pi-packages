@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { NOTIFY_REQUEST } from "@yandy0725/pi-shared/notify-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const RELEASE_SUFFIX = ":release";
@@ -3751,7 +3752,7 @@ describe("ask_user", () => {
 });
 
 describe("desktop notification requests", () => {
-	const requests = () => emittedEvents.filter((event) => event.name === "notify:request");
+	const requests = () => emittedEvents.filter((event) => event.name === NOTIFY_REQUEST);
 
 	it("emits one critical request before TUI custom UI completes", async () => {
 		const tool = await setupTool();
@@ -3768,7 +3769,7 @@ describe("desktop notification requests", () => {
 					custom: async () => {
 						expect(requests()).toEqual([
 							{
-								name: "notify:request",
+								name: NOTIFY_REQUEST,
 								payload: { title: "Waiting for input", body: "Which option?", urgency: "critical" },
 							},
 						]);
@@ -3815,7 +3816,7 @@ describe("desktop notification requests", () => {
 			ui: makeUI({
 				input: async () => {
 					expect(requests()).toEqual([
-						{ name: "notify:request", payload: { title: "Waiting for input", body: "Why?", urgency: "critical" } },
+						{ name: NOTIFY_REQUEST, payload: { title: "Waiting for input", body: "Why?", urgency: "critical" } },
 					]);
 					return "because";
 				},

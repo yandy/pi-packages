@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { parseNotifyRequest } from "../src/contract.js";
+import { NOTIFY_REQUEST, parseNotifyRequest } from "../src/notify-contract.js";
+
+describe("NOTIFY_REQUEST", () => {
+	/**
+	 * 生产者与消费者都 import 同一个常量，若常量本身被改错，两侧会一起错。
+	 * 这里钉死对外公布的字面值，让通道名的改动必须先改这条断言。
+	 */
+	it("pins the published wire channel name", () => {
+		expect(NOTIFY_REQUEST).toBe("notify:request");
+	});
+});
 
 describe("parseNotifyRequest", () => {
 	it("accepts a full request and trims its title", () => {

@@ -30,6 +30,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { loadLayeredConfig } from "@yandy0725/pi-shared/config";
+import { NOTIFY_REQUEST, type NotifyRequest } from "@yandy0725/pi-shared/notify-contract";
 import { Type } from "typebox";
 import {
 	type QuestionOption,
@@ -1946,7 +1947,8 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (signal?.aborted !== true) {
-				pi.events.emit("notify:request", { title: "Waiting for input", body: question, urgency: "critical" });
+				const request: NotifyRequest = { title: "Waiting for input", body: question, urgency: "critical" };
+				pi.events.emit(NOTIFY_REQUEST, request);
 			}
 
 			if (options.length === 0) {
