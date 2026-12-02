@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	parseChildDisposedEvent,
@@ -14,6 +15,7 @@ import { announceApproval } from "./src/notification";
 import { createPermissionCommand, processPermissionState } from "./src/permission";
 import { canonicalPath } from "./src/policy";
 import { selectRunner } from "./src/runners";
+import { createSessionTemp } from "./src/session-temp";
 import { detectedToolStorageProfiles } from "./src/tool-storage/index";
 import { createSandboxTools } from "./src/tools";
 import { aclSkillPaths } from "./src/win32/skill-paths";
@@ -110,10 +112,14 @@ export default function (pi: ExtensionAPI) {
 	// 各一份，父子会话互不可见，随闭包回收，不需要清理钩子。两个 handler 都不读 ctx（会话替换或
 	// reload 后取值器会抛 stale 错误）。
 	let proactiveReminderPending = false;
+	// 会话 temp 根（spec 2026-12-02）：每个会话（扩展实例）一个服务对象——工具调用时按需创建，
+	// session_shutdown 时由本实例删除自己创建过的目录；不跨实例共享状态。
+	const sessionTemp = createSessionTemp();
 	const tools = createSandboxTools({
 		cwd,
 		permission: processPermissionState,
 		emitEvent,
+		sessionTemp,
 		onProactiveTokenConsumed: () => {
 			proactiveReminderPending = true;
 		},
@@ -152,7 +158,8 @@ export default function (pi: ExtensionAPI) {
 		createPermissionCommand({
 			state: processPermissionState,
 			// C2：pi 从不 chdir，会话 cwd 只经命令 ctx.cwd 可达；空串回落 activate 时 cwd。
-			describeStatus: (statusCwd) => {
+			// 会话 id 只用来显示路径：/permission 查询不创建会话 temp 目录（spec 2026-12-02 §6）。
+			describeStatus: (statusCwd, sessionId) => {
 				const effectiveCwd = statusCwd || cwd;
 				const cfg = getSandboxConfig();
 				const effective = processPermissionState.override ?? cfg.mode;
@@ -177,6 +184,8 @@ export default function (pi: ExtensionAPI) {
 					`runner: ${runnerText}`,
 					`workspace: ${canonicalWorkspace}`,
 				];
+				const tempPath = sessionTemp.path(sessionId);
+				lines.push(`temp: ${tempPath}${existsSync(tempPath) ? "" : " (created on first use)"}`);
 				const suffix = effective === "workspace-write" ? "" : ` (inactive: ${effective})`;
 				if (cfg.extraWritableDirs.length > 0) {
 					lines.push(`extra writable: ${cfg.extraWritableDirs.join(", ")}${suffix}`);
@@ -248,8 +257,10 @@ export default function (pi: ExtensionAPI) {
 			input: (title, placeholder, opts) => ctx.ui.input(title, placeholder, opts),
 		});
 	});
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", (event) => {
 		setConfigWarningSink(null); // 会话结束/ctx 即将失效：后续告警重新入缓冲
+		// 会话 temp 根随会话删除（spec 2026-12-02 §6）；reload 不删——同一会话继续使用同一目录。
+		if ((event as { reason?: string } | undefined)?.reason !== "reload") sessionTemp.dispose();
 		unsubscribeCreated();
 		unsubscribeDisposed();
 		if (registeredSessionId === null) return;

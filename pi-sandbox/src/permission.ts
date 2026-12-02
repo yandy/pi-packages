@@ -56,9 +56,10 @@ export function readSessionId(ctx: { sessionManager?: { getSessionId(): string }
 
 export interface PermissionCommandDeps {
 	state: PermissionState;
-	/** 生成状态块：effective mode 及来源、选中 runner 与 enforcement、workspace root。
-	 *  cwd 为发起命令的会话 cwd（C2：pi 从不 chdir，只经 ctx.cwd 可达）；空串表示未知。 */
-	describeStatus: (cwd: string) => string;
+	/** 生成状态块：effective mode 及来源、选中 runner 与 enforcement、workspace root、会话 temp 根。
+	 *  cwd 为发起命令的会话 cwd（C2：pi 从不 chdir，只经 ctx.cwd 可达）；空串表示未知。
+	 *  sessionId 为同一命令会话的 id（spec 2026-12-02 §7）；读不到（异常宿主）时为 null。 */
+	describeStatus: (cwd: string, sessionId: string | null) => string;
 }
 
 interface NotifyUI {
@@ -73,10 +74,10 @@ export function createPermissionCommand(deps: PermissionCommandDeps) {
 			const prefix = argumentPrefix.trim();
 			return SANDBOX_MODES.filter((m) => m.startsWith(prefix)).map((m) => ({ value: m, label: m }));
 		},
-		handler: async (args: string, ctx: { ui: NotifyUI; cwd?: string }) => {
+		handler: async (args: string, ctx: { ui: NotifyUI; cwd?: string; sessionManager?: { getSessionId(): string } }) => {
 			const arg = args.trim();
 			if (!arg) {
-				ctx.ui.notify(deps.describeStatus(ctx.cwd ?? ""), "info");
+				ctx.ui.notify(deps.describeStatus(ctx.cwd ?? "", readSessionId(ctx)), "info");
 				return;
 			}
 			if (!isSandboxMode(arg)) {
