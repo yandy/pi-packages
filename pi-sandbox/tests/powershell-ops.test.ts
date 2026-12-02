@@ -28,6 +28,8 @@ function closeLater(child: FakeChild, code: number): void {
 
 /** M4：exec 会先预检 cwd 存在性——测试用的 cwd 必须是真实目录（workspaceRoot 仍可用虚构路径）。 */
 const cwd = mkdtempSync(join(tmpdir(), "powershell-ops-cwd-"));
+/** 会话 temp 根（spec 2026-12-02 §5）：--temp 与子进程 env 的 TMPDIR/TMP/TEMP 都指向它。 */
+const WIN_TEMP = "C:\\session\\temp";
 const missingCwd = join(tmpdir(), "pi-sandbox-powershell-missing-dir");
 
 afterAll(() => {
@@ -49,6 +51,7 @@ describe("powershell sandbox ops", () => {
 		const ops = createSandboxPowerShellOps({
 			mode: "danger-full-access",
 			workspaceRoot: "C:\\ws",
+			tempRoot: WIN_TEMP,
 			platform: "win32",
 			spawnFn: spawnFn as never,
 			powerShellConfig: () => ({
@@ -65,6 +68,28 @@ describe("powershell sandbox ops", () => {
 		expect(POWERSHELL_UTF8_PREFIX).toContain("[Console]::OutputEncoding");
 	});
 
+	// spec 2026-12-02 §5：pwsh 与 bash 同路径，三档模式一致。
+	it("points TMPDIR/TMP/TEMP at the session temp root under danger-full-access", async () => {
+		vi.stubEnv("TEMP", "C:\\host\\temp");
+		vi.stubEnv("TMP", "C:\\host\\tmp");
+		const spawnFn = vi.fn(() => {
+			const child = fakeChild();
+			closeLater(child, 0);
+			return child as unknown as ChildProcess;
+		});
+		const ops = createSandboxPowerShellOps({
+			mode: "danger-full-access",
+			workspaceRoot: "C:\\ws",
+			tempRoot: WIN_TEMP,
+			platform: "win32",
+			spawnFn: spawnFn as never,
+			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
+		});
+		await ops.exec("Write-Output 'hi'", cwd, { onData: () => {} });
+		const options = (spawnFn.mock.calls[0] as unknown as [string, string[], { env: NodeJS.ProcessEnv }])[2];
+		expect(options.env).toMatchObject({ TMPDIR: WIN_TEMP, TMP: WIN_TEMP, TEMP: WIN_TEMP });
+	});
+
 	it("confines the command under the win32 rung in workspace-write", async () => {
 		const spawnFn = vi.fn(() => {
 			const child = fakeChild();
@@ -74,6 +99,7 @@ describe("powershell sandbox ops", () => {
 		const ops = createSandboxPowerShellOps({
 			mode: "workspace-write",
 			workspaceRoot: "C:\\ws",
+			tempRoot: WIN_TEMP,
 			platform: "win32",
 			spawnFn: spawnFn as never,
 			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
@@ -83,6 +109,8 @@ describe("powershell sandbox ops", () => {
 		const [program, argv] = spawnFn.mock.calls[0] as unknown as [string, string[]];
 		expect(program).toBe("C:\\node.exe");
 		expect(argv.slice(0, 2)).toEqual(["runner.js", "--workspace"]);
+		expect(argv[argv.indexOf("--temp") + 1]).toBe(WIN_TEMP);
+		expect(argv).not.toContain("os.tmpdir()");
 		// UTF-8 前缀必须落在命令串上（`--` 之后的最后一个 pwsh argv），而不是可执行文件上
 		expect(argv.at(-1)).toBe(`${POWERSHELL_UTF8_PREFIX}echo hi`);
 		expect(argv.at(-2)).toBe("-Command");
@@ -101,6 +129,7 @@ describe("powershell sandbox ops", () => {
 		const ops = createSandboxPowerShellOps({
 			mode: "workspace-write",
 			workspaceRoot: "C:\\ws",
+			tempRoot: WIN_TEMP,
 			platform: "win32",
 			spawnFn: spawnFn as never,
 			onDenial,
@@ -122,6 +151,7 @@ describe("powershell sandbox ops", () => {
 		const ops = createSandboxPowerShellOps({
 			mode: "danger-full-access",
 			workspaceRoot: "C:\\ws",
+			tempRoot: WIN_TEMP,
 			platform: "win32",
 			spawnFn: spawnFn as never,
 			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
@@ -144,6 +174,7 @@ describe("powershell sandbox ops", () => {
 		const ops = createSandboxPowerShellOps({
 			mode: "danger-full-access",
 			workspaceRoot: "C:\\ws",
+			tempRoot: WIN_TEMP,
 			platform: "win32",
 			spawnFn: spawnFn as never,
 			powerShellConfig,
@@ -170,6 +201,7 @@ describe("powershell sandbox ops", () => {
 		const ops = fresh.createSandboxPowerShellOps({
 			mode: "danger-full-access",
 			workspaceRoot: "C:\\ws",
+			tempRoot: WIN_TEMP,
 			platform: "win32",
 			spawnFn: spawnFn as never,
 		});

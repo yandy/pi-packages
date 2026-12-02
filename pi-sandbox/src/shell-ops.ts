@@ -11,6 +11,7 @@ import {
 } from "./confine";
 import { escalationHintMarker, sandboxDenialMarker } from "./escalation";
 import type { ConfinedSandboxMode, SandboxMode } from "./policy";
+import { sessionTempEnv } from "./session-temp";
 
 export type SpawnFn = (program: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
@@ -56,6 +57,10 @@ const STDERR_TAIL_BYTES = 8192;
  * 受限 shell 的公共执行路径（spec §2）：shell 翻译 argv → guard（受限模式）→ confine →
  * 本地 spawn，路径透明（cwd 用宿主路径原样）；流式输出并分类 runner failure / denial，
  * 守住 timeout/abort 契约。timeout 单位为秒（pi 约定）。bash 与 pwsh 共用本工厂。
+ *
+ * 子进程 env 在三档模式下都把 TMPDIR / TMP / TEMP 指向会话 temp 根（spec 2026-12-02 §5）：
+ * 受限命令的临时文件落到每会话一个的私有目录而不是宿主 temp；`danger-full-access`（含提权重试）
+ * 同样设置，于是非受限调用对 `$TMPDIR/x` 解析到与受限调用相同的文件。
  */
 export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 	return {
@@ -81,6 +86,8 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 				// 保留会使中文环境下 denial 签名全 miss）；不动 LANG/LC_CTYPE（编码/排序行为不变）
 				const env: NodeJS.ProcessEnv = { ...process.env, ...execOpts.env, LC_MESSAGES: "C" };
 				delete env.LC_ALL;
+				// 排在最后：覆盖 pi 的 shell env 与用户原有的 temp 变量。
+				Object.assign(env, sessionTempEnv(opts.tempRoot));
 
 				let argv: readonly string[];
 				let confined: ConfinedArgv | undefined;
@@ -147,7 +154,9 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 						}
 						if (classifyDenial(code, stderrTail, confined.denialSignatures)) {
 							opts.onDenial?.();
-							execOpts.onData(Buffer.from(`\n${sandboxDenialMarker(opts.mode)}\n${escalationHintMarker("command")}\n`));
+							execOpts.onData(
+								Buffer.from(`\n${sandboxDenialMarker(opts.mode)}\n${escalationHintMarker("command", opts.tempRoot)}\n`),
+							);
 						}
 					}
 					// I1：对齐 pi 本地 ops 契约（dist bash.js：throw Error("aborted") / throw Error(`timeout:${timeout}`)）——
