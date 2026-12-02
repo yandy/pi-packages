@@ -56,14 +56,18 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => reconstructState(ctx));
 	pi.on("session_tree", async (_event, ctx) => reconstructState(ctx));
 
-	// 计数只在这里累加：turn_end 自 pi 0.87.0 起可返回结果，但本包的注入点是 context（见下），计数与注入分离。
+	// 计数只在这里累加：turn_end 自 pi 0.87.0 起可返回结果，但本包的注入点是 context_with_system（见下），计数与注入分离。
 	pi.on("turn_end", async () => {
 		nagger.onTurn();
 	});
 
-	// 注入点必须用 context：它每次 provider 请求都会跑，且结果只作用于本次请求（不落 session），
+	// 注入点用 context_with_system：它每次 provider 请求都会跑，且结果只作用于本次请求（不落 session），
 	// 所以不会像 T3-B 的 before_agent_start 快照那样在长 run 里累积出多份互相矛盾的「当下状态」。
-	pi.on("context", async (event) => {
+	// 不能用 context：它的 handler 只看到不含 system 消息的会话，一旦返回改动后的列表，宿主就把所有
+	// system 消息（含工具集中途变更时插入的更新）回放成一条头部消息，带提醒的那次请求因此丢失已缓存的前缀。
+	// context_with_system 收到含 system 消息的完整会话且原样发出：只在末尾追加一条，既有消息的位置与内容不动。
+	// 返回新数组而不原地改 event.messages：宿主发出的是返回值；传入的数组是不是会话的克隆属于宿主实现细节，本包不依赖它。
+	pi.on("context_with_system", async (event) => {
 		const staleTurns = nagger.takeDue();
 		if (staleTurns === undefined) return;
 		const text = formatReminder(todos, staleTurns);
