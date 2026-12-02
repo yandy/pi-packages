@@ -2,6 +2,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
 import { canonicalPath } from "../policy";
 import {
 	TOOL_STORAGE_PROFILES,
@@ -70,22 +71,11 @@ function commandExists(
 	env: NodeJS.ProcessEnv,
 	isExecutable: (path: string) => boolean,
 ): boolean {
-	const path = pathApi(platform);
-	const separator = platform === "win32" ? ";" : ":";
-	const pathValue = envValue(env, platform, "PATH") ?? "";
-	const extensions =
-		platform === "win32"
-			? (envValue(env, platform, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((entry) => entry.length > 0)
-			: [];
-	for (const entry of pathValue.split(separator)) {
-		const directory = path.resolve(workspaceRoot, entry.length === 0 ? "." : entry);
-		const candidates =
-			platform === "win32" ? [command, ...extensions.map((extension) => `${command}${extension}`)] : [command];
-		for (const candidate of candidates) {
-			if (isExecutable(path.join(directory, candidate))) return true;
-		}
-	}
-	return false;
+	// 候选枚举走共享规则（Windows 大小写无关的 PATH/PATHEXT、空/相对条目基准）；
+	// 这里只保留 tool-storage 自己的验收谓词与 canonical workspace 作为基准。
+	return enumeratePathCandidates(command, { env, platform, cwd: workspaceRoot }).some((candidate) =>
+		isExecutable(candidate),
+	);
 }
 
 /**

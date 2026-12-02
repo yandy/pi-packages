@@ -17,7 +17,8 @@
 		"./model": "./src/model.ts",
 		"./config": "./src/config.ts",
 		"./notify-contract": "./src/notify-contract.ts",
-		"./subagent-contract": "./src/subagent-contract.ts"
+		"./subagent-contract": "./src/subagent-contract.ts",
+		"./path-exec": "./src/path-exec.ts"
 	},
 	"scripts": {
 		"test": "vitest run",

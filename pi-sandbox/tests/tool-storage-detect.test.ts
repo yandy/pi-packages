@@ -157,6 +157,30 @@ describe("tool storage detection", () => {
 		expect(plan.profiles).toEqual(["corepack", "pnpm"]);
 		expect(plan.roots.every((root) => win32.isAbsolute(root.path))).toBe(true);
 	});
+
+	it("reads a mixed-case Windows environment and probes each candidate once", () => {
+		const seen: string[] = [];
+		detect(
+			// 同一个目录写成两种大小写：Windows 候选按大小写无关去重，每个候选只验收一次。
+			{ pAtH: ["C:\\tools", "c:\\TOOLS"].join(";"), pAtHeXt: ".CMD" },
+			{
+				platform: "win32",
+				home: "C:\\Users\\Alice",
+				agentDir: "C:\\Users\\Alice\\.pi\\agent",
+				isExecutable: (path) => {
+					seen.push(path);
+					return false;
+				},
+				isFile: () => false,
+			},
+		);
+		expect(seen).toContain(win32.join("C:\\tools", "pnpm"));
+		expect(seen).toContain(win32.join("C:\\tools", "pnpm.CMD"));
+		// uv 只在一个 profile 里，整个探测过程只该看到它两次（裸命令 + PATHEXT）。
+		expect(seen.filter((path) => win32.basename(path).toLowerCase().startsWith("uv"))).toEqual(
+			[win32.join("C:\\tools", "uv"), win32.join("C:\\tools", "uv.CMD")],
+		);
+	});
 });
 
 describe("usablePnpmRuntimeRoot", () => {

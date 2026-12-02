@@ -2,8 +2,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
 import {
 	grantArgs,
 	LAUNCHER_BIN,
@@ -130,9 +130,8 @@ function defaultWindowsRunnerPath(): string {
 /** win32 的 node 可执行文件：Node 运行时用 execPath；bun 或打包运行时回退 PATH 上的 node.exe。 */
 function defaultNodeExecutable(): string | undefined {
 	if (process.versions.node !== undefined && process.versions.bun === undefined) return process.execPath;
-	for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-		if (dir.length === 0) continue;
-		const candidate = join(dir, "node.exe");
+	// node.exe 已带扩展名，共享枚举器不会再叠 PATHEXT；验收仍只有 existsSync。
+	for (const candidate of enumeratePathCandidates("node.exe", { platform: "win32" })) {
 		if (existsSync(candidate)) return candidate;
 	}
 	return undefined;
