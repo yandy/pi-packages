@@ -1075,7 +1075,7 @@ describe("双轨准入（denial 快速通道 + 主动提权令牌桶）", () => 
 		}
 		expect(
 			verdict,
-			`fence self-check: target=${canonical} verdict=${verdict} roots=${JSON.stringify(roots.map((r) => `${r} [${statId(r)}]`))} ancestors=${JSON.stringify(ancestorIds)} _tmpRoots=${JSON.stringify(deps._tmpRoots)} tmpdir=${tmpdir()} platform=${process.platform}`,
+			`fence self-check: target=${canonical} verdict=${verdict} roots=${JSON.stringify(roots.map((r) => `${r} [${statId(r)}]`))} ancestors=${JSON.stringify(ancestorIds)} tempRoot=${join(fakeTmpDir, TEST_SESSION)} tmpdir=${tmpdir()} platform=${process.platform}`,
 		).toBe(false);
 		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
 		// 空桶：主动提权无法弹窗，但下面的真实拒绝仍能开出快速通道。
