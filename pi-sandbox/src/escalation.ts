@@ -154,6 +154,19 @@ export function proactiveEscalationRateLimitedMarker(mode: SandboxMode): string 
 	return `[sandbox: proactive escalation was rate-limited — no approval prompt was shown; the call ran under "${mode}" mode. Do not retry it proactively or rewrite it to bypass the sandbox. If a confined call returns a denial marker, retry that exact call once with escalation.]`;
 }
 
+/**
+ * 主动轨扣款后的提醒（spec 2026-12-02 §6）：经 `context_with_system` 事件注入下一次 provider 请求，不写入会话。
+ * 注入的角色是 user，所以必须自带「不是用户消息」的框定语；与常驻规则有意重叠——常驻规则声明政策，
+ * 这条把政策绑定到刚发生的那次扣款。不出现容量、补充周期与剩余额度。
+ */
+export function proactiveTokenConsumedReminder(): string {
+	return [
+		"<sandbox-escalation-budget>",
+		"Automatic note from pi-sandbox, not a user message. Each proactive escalation request that entered approval spent one token from the process-wide proactive-approval budget (rate-limited ones spent none). Tokens are never refunded, whatever the user answered, and the budget is rate-limited: once it is empty, proactive requests show no prompt and run under the current mode. Retrying after a real denial marker spends none of it.",
+		"</sandbox-escalation-budget>",
+	].join("\n");
+}
+
 /** Deny 后的可选理由追问（两步式的第二步：select → input）。 */
 export interface DenialReasonPrompt {
 	title: string;

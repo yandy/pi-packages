@@ -76,16 +76,19 @@ type HookHandler = (event: unknown, ctx: unknown) => void;
  * 造假 pi：记录注册的工具/命令/hook 与事件订阅。
  * 2026-09-30 起 index.ts 会注册生命周期 hook 与两个子会话事件订阅，
  * 所以旧版的「pi.on 一被调用就抛错」断言已作废（registerFlag 的禁令保留）。
+ * definitions 保留工具定义本体：经扩展工厂走真实工具链的用例直接调它们的 execute。
  */
 function makeFakePi() {
 	const tools: string[] = [];
+	const definitions: Record<string, { name: string; execute: (...args: unknown[]) => Promise<unknown> }> = {};
 	const commands: string[] = [];
 	const commandHandlers: Record<string, { handler: CommandHandler }> = {};
 	const hooks: Record<string, HookHandler> = {};
 	const channels: Record<string, (data: unknown) => void> = {};
 	const fakePi = {
-		registerTool: (t: { name: string }) => {
+		registerTool: (t: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) => {
 			tools.push(t.name);
+			definitions[t.name] = t;
 		},
 		registerCommand: (name: string, cmd: { handler: CommandHandler }) => {
 			commands.push(name);
@@ -107,7 +110,7 @@ function makeFakePi() {
 			emit: vi.fn(),
 		},
 	};
-	return { fakePi, tools, commands, commandHandlers, hooks, channels };
+	return { fakePi, tools, definitions, commands, commandHandlers, hooks, channels };
 }
 
 async function readPermissionStatus(cwd: string): Promise<string> {
@@ -130,8 +133,8 @@ describe("extension activate", () => {
 		activate(fakePi as never);
 		expect(tools.sort()).toEqual(registeredToolNames());
 		expect(commands).toEqual(["permission"]);
-		// T15 起多一个 resources_discover（技能平台门控）；其余注册面不变。
-		expect(Object.keys(hooks).sort()).toEqual(["resources_discover", "session_shutdown", "session_start"]);
+		// T15 起多一个 resources_discover（技能平台门控）；扣款提醒起多 context_with_system / message_end；其余注册面不变。
+		expect(Object.keys(hooks).sort()).toEqual(["context_with_system", "message_end", "resources_discover", "session_shutdown", "session_start"]);
 		expect(Object.keys(channels).sort()).toEqual(["subagents:child:disposed", "subagents:child:session-created"]);
 	});
 
@@ -791,5 +794,137 @@ describe("父通道 approval deadline 按父会话 ctx.mode 判定（issue #253�
 		if (release === undefined) throw new Error("TUI approval must be pending");
 		release("Allow once");
 		await expect(tracked).resolves.toEqual({ mode: "danger-full-access", escalated: true, rateLimitedEscalation: false });
+	});
+});
+
+describe("主动轨扣款提醒（context_with_system 注入，spec 2026-12-02）", () => {
+	type ToolDefinitionLike = { execute: (...args: unknown[]) => Promise<unknown> };
+	type Injected = { messages: unknown[] };
+	type InjectHook = (
+		event: { type: "context_with_system"; messages: unknown[] },
+		ctx: unknown,
+	) => Promise<Injected | undefined>;
+
+	const systemPrompt = { role: "system", content: "You are pi.", timestamp: 0 };
+	/** 工具中途加入会话时宿主插入的 system 更新：提醒不得让它被改写或挪位。 */
+	const toolUpdate = { role: "system", content: "", toolsAdded: [{ name: "lsp" }], timestamp: 3 };
+
+	/** 一笔无前置拒绝的主动提权写请求，落点在测试临时目录内（workspace-write 下本就放行）。 */
+	const proactiveWrite = (name: string) => ({
+		path: join(dir, name),
+		content: "ok",
+		sandbox_permissions: "danger-full-access",
+		justification: "preemptive",
+	});
+
+	function toolCtxFor(sessionId: string, choice: string | undefined = "Allow once") {
+		return {
+			hasUI: true,
+			mode: "tui",
+			cwd: dir,
+			sessionManager: { getSessionId: () => sessionId, getSessionFile: () => join(dir, `${sessionId}.jsonl`) },
+			ui: { select: vi.fn(async () => choice), input: vi.fn(async () => undefined) },
+		};
+	}
+
+	const assistant = (stopReason: string) => ({ role: "assistant", content: [], stopReason, timestamp: 1 });
+	const user = () => ({ role: "user", content: "hi", timestamp: 0.5 });
+	const toolResult = () => ({
+		role: "toolResult",
+		content: [{ type: "text", text: "ok" }],
+		toolCallId: "c-1",
+		toolName: "write",
+		isError: false,
+		timestamp: 2,
+	});
+	/** 一次工具回合之后、下一次 provider 请求之前的完整会话（含中途的 system 更新）。 */
+	const transcript = () => [systemPrompt, user(), toolUpdate, assistant("toolUse"), toolResult()];
+
+	async function activate() {
+		const made = makeFakePi();
+		(await import("../index")).default(made.fakePi as never);
+		const inject = (messages: unknown[] = transcript()) =>
+			(made.hooks.context_with_system as unknown as InjectHook)({ type: "context_with_system", messages }, undefined);
+		/** 注入后的列表比原会话多几条；未注入时为 undefined。 */
+		const appendedCount = async (messages?: unknown[]) => {
+			const out = await inject(messages);
+			return out === undefined ? undefined : out.messages.length - (messages ?? transcript()).length;
+		};
+		const endMessage = (message: unknown) => made.hooks.message_end({ type: "message_end", message }, undefined);
+		return { ...made, write: made.definitions.write as ToolDefinitionLike, inject, appendedCount, endMessage };
+	}
+
+	it("未扣款：不返回消息", async () => {
+		expect(await (await activate()).appendedCount()).toBeUndefined();
+	});
+
+	it("扣款后：下一次请求在末尾追加一条 user 提醒，含中途 system 更新在内的原有消息原样保留", async () => {
+		const session = await activate();
+		await session.write.execute("c-1", proactiveWrite("reminder-a.txt"), undefined, undefined, toolCtxFor("s-reminder"));
+		const messages = transcript();
+		const out = await session.inject(messages);
+		expect(out?.messages).toHaveLength(messages.length + 1);
+		// 中途的 system 更新仍在第 3 个位置：没有被折叠进头部 system 消息，前缀缓存不受影响。
+		expect(out?.messages.slice(0, messages.length)).toEqual(messages);
+		const note = out?.messages[out.messages.length - 1] as { role: string; content: { text: string }[] };
+		expect(note.role).toBe("user");
+		expect(note.content).toHaveLength(1);
+		expect(note.content[0].text).toContain("spent one token from the process-wide proactive-approval budget");
+	});
+
+	it("同一回合并发两笔扣款合并成一条提醒", async () => {
+		const session = await activate();
+		const ctx = toolCtxFor("s-merge");
+		await Promise.all([
+			session.write.execute("c-1", proactiveWrite("reminder-b1.txt"), undefined, undefined, ctx),
+			session.write.execute("c-2", proactiveWrite("reminder-b2.txt"), undefined, undefined, ctx),
+		]);
+		expect(await session.appendedCount()).toBe(1);
+	});
+
+	it("注入之后请求报错或被中断：assistant 消息没正常完成、或完成的不是 assistant 消息，提醒都不丢", async () => {
+		const session = await activate();
+		await session.write.execute("c-1", proactiveWrite("reminder-d.txt"), undefined, undefined, toolCtxFor("s-settle"));
+		expect(await session.appendedCount()).toBe(1); // 带提醒的那次请求
+		await session.endMessage(assistant("error")); // provider 报错：这次响应作废
+		expect(await session.appendedCount()).toBe(1); // 重试的请求仍带着
+		await session.endMessage(assistant("aborted")); // 用户中断
+		expect(await session.appendedCount()).toBe(1);
+		await session.endMessage(user()); // 不是 assistant 消息
+		expect(await session.appendedCount()).toBe(1);
+	});
+
+	it.each(["stop", "length"])("assistant 消息以 %s 正常完成后清除", async (stopReason) => {
+		const session = await activate();
+		await session.write.execute("c-1", proactiveWrite(`reminder-done-${stopReason}.txt`), undefined, undefined, toolCtxFor("s-done"));
+		await session.endMessage(assistant(stopReason));
+		expect(await session.appendedCount()).toBeUndefined();
+	});
+
+	it("Deny 的主动请求同样提醒", async () => {
+		const session = await activate();
+		await expect(session.write.execute("c-1", proactiveWrite("reminder-e.txt"), undefined, undefined, toolCtxFor("s-deny", "Deny")))
+			.rejects.toThrow(/the user rejected escalating/);
+		expect(await session.appendedCount()).toBe(1);
+	});
+
+	it("会话隔离：任一会话的扣款只提醒它自己", async () => {
+		const parent = await activate();
+		const child = await activate();
+		await child.write.execute("c-1", proactiveWrite("reminder-f1.txt"), undefined, undefined, toolCtxFor("s-child"));
+		expect(await parent.appendedCount()).toBeUndefined();
+		expect(await child.appendedCount()).toBe(1);
+		await parent.write.execute("c-2", proactiveWrite("reminder-f2.txt"), undefined, undefined, toolCtxFor("s-parent"));
+		expect(await parent.appendedCount()).toBe(1);
+		await child.endMessage(assistant("stop")); // 子会话自己的提醒已正常完成
+		expect(await child.appendedCount()).toBeUndefined();
+	});
+
+	it("空会话：提醒是唯一一条消息", async () => {
+		const session = await activate();
+		await session.write.execute("c-1", proactiveWrite("reminder-g.txt"), undefined, undefined, toolCtxFor("s-empty"));
+		const out = await session.inject([]);
+		expect(out?.messages).toHaveLength(1);
+		expect((out?.messages[0] as { role: string }).role).toBe("user");
 	});
 });

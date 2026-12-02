@@ -10,6 +10,7 @@ import {
 	isStrictlyWider,
 	normalizeEscalationValue,
 	proactiveEscalationRateLimitedMarker,
+	proactiveTokenConsumedReminder,
 	sandboxDenialMarker,
 	sanitizeDenialReason,
 	stripEscalationPlaceholders,
@@ -181,6 +182,17 @@ describe("markers", () => {
 		expect(proactiveEscalationRateLimitedMarker("workspace-write")).toBe(
 			'[sandbox: proactive escalation was rate-limited — no approval prompt was shown; the call ran under "workspace-write" mode. Do not retry it proactively or rewrite it to bypass the sandbox. If a confined call returns a denial marker, retry that exact call once with escalation.]',
 		);
+	});
+	it("proactiveTokenConsumedReminder: 逐字文案，标签包裹、声明非用户消息、不含任何数字", () => {
+		const text = proactiveTokenConsumedReminder();
+		expect(text).toBe(
+			[
+				"<sandbox-escalation-budget>",
+				"Automatic note from pi-sandbox, not a user message. Each proactive escalation request that entered approval spent one token from the process-wide proactive-approval budget (rate-limited ones spent none). Tokens are never refunded, whatever the user answered, and the budget is rate-limited: once it is empty, proactive requests show no prompt and run under the current mode. Retrying after a real denial marker spends none of it.",
+				"</sandbox-escalation-budget>",
+			].join("\n"),
+		);
+		expect(text).not.toMatch(/\d/);
 	});
 });
 

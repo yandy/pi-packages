@@ -507,6 +507,27 @@ describe("bash tool wiring", () => {
 			"--dev", "/dev", "--dev-bind-try", "/dev/nvidia0", "/dev/nvidia0", "--unshare-pid",
 		]);
 	});
+
+	it("非零退出 + 被限流：宿主返回 isError 结果而非 throw，限流标记与拒绝标记都随结果下发", async () => {
+		const { deps, child, spawnFn } = makeDeps();
+		const { bash } = createSandboxTools(deps);
+		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
+		drainProactiveEscalationBudget();
+		const p = bash.execute("call-rl-nonzero", {
+			command: "touch /etc/x",
+			sandbox_permissions: "danger-full-access", justification: "preemptive",
+		}, undefined, undefined, ctx as never) as Promise<{ isError?: boolean; content: { text: string }[] }>;
+		await vi.waitFor(() => { expect(spawnFn).toHaveBeenCalled(); });
+		child.stderr.write("touch: cannot touch '/etc/x': Read-only file system\n");
+		child.emit("close", 1, undefined);
+		const result = await p;
+		expect(ctx.ui.select).not.toHaveBeenCalled();
+		// 宿主对非零退出返回 isError 结果（pi ≥1.5.0），本标记才有可追加的落点。
+		expect(result.isError).toBe(true);
+		const text = result.content.map((c) => c.text).join("\n");
+		expect(text).toContain("file access denied under workspace-write mode");
+		expect(text).toContain("proactive escalation was rate-limited");
+	});
 });
 
 describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
@@ -1055,6 +1076,72 @@ describe("双轨准入（denial 快速通道 + 主动提权令牌桶）", () => 
 		expect(ctx.ui.select).toHaveBeenCalledTimes(1);
 		const { readFile } = await import("node:fs/promises");
 		expect(await readFile(outside, "utf-8")).toBe("ok");
+	});
+});
+
+describe("主动轨扣款登记（onProactiveTokenConsumed）", () => {
+	const proactive = { sandbox_permissions: "danger-full-access", justification: "the task needs /etc write access" };
+
+	function makeDepsWithLedger() {
+		const made = makeDeps();
+		const onProactiveTokenConsumed = vi.fn();
+		return { ...made, deps: { ...made.deps, onProactiveTokenConsumed }, onProactiveTokenConsumed };
+	}
+
+	it.each([
+		{ label: "Allow once", pattern: null, ctx: () => toolCtx(true, "Allow once") },
+		{ label: "Deny", pattern: /the user rejected escalating this command/, ctx: () => toolCtx(true, "Deny") },
+		{
+			label: "取消",
+			pattern: /cancelled/,
+			ctx: () => {
+				const ctx = toolCtx(true, "Allow once") as ToolCtxTestDouble;
+				ctx.ui.select.mockResolvedValue(undefined);
+				return ctx as never;
+			},
+		},
+		{ label: '非法应答 "Allow"', pattern: /not one of the offered options/, ctx: () => toolCtx(true, "Allow") },
+	])("主动轨 $label：登记发生在审批之前，恰好一次", async ({ ctx, pattern }) => {
+		const { deps, onProactiveTokenConsumed } = makeDepsWithLedger();
+		const call = resolveCall(proactive, ctx(), deps, "command", () => "x");
+		if (pattern === null) await call;
+		else await expect(call).rejects.toThrow(pattern);
+		expect(onProactiveTokenConsumed).toHaveBeenCalledTimes(1);
+	});
+
+	it("denial 快速通道：不登记", async () => {
+		const { deps, onProactiveTokenConsumed } = makeDepsWithLedger();
+		seedDenial("command");
+		await resolveCall(proactive, toolCtx(true, "Allow once"), deps, "command", () => "x");
+		expect(onProactiveTokenConsumed).not.toHaveBeenCalled();
+	});
+
+	it("空桶被限流：不登记", async () => {
+		const { deps, onProactiveTokenConsumed } = makeDepsWithLedger();
+		drainProactiveEscalationBudget();
+		await resolveCall(proactive, toolCtx(true, "Allow once"), deps, "command", () => "x");
+		expect(onProactiveTokenConsumed).not.toHaveBeenCalled();
+	});
+
+	it("无审批通道：不登记", async () => {
+		const { deps, onProactiveTokenConsumed } = makeDepsWithLedger();
+		const headless = { hasUI: false, sessionManager: { getSessionId: () => TEST_SESSION }, ui: { select: vi.fn() } } as never;
+		await expect(resolveCall(proactive, headless, deps, "command", () => "x")).rejects.toThrow(/no approval channel/);
+		expect(onProactiveTokenConsumed).not.toHaveBeenCalled();
+	});
+
+	it("同档请求与非法目标：不登记", async () => {
+		const { deps, onProactiveTokenConsumed } = makeDepsWithLedger();
+		await resolveCall(
+			{ sandbox_permissions: "workspace-write", justification: "same as effective" },
+			toolCtx(true, "Allow once"), deps, "command", () => "x",
+		);
+		deps.permission.override = "danger-full-access";
+		await expect(resolveCall(
+			{ sandbox_permissions: "workspace-write", justification: "narrower" },
+			toolCtx(true, "Allow once"), deps, "command", () => "x",
+		)).rejects.toThrow(/not strictly wider/);
+		expect(onProactiveTokenConsumed).not.toHaveBeenCalled();
 	});
 });
 

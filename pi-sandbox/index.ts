@@ -9,6 +9,7 @@ import { getSandboxConfig } from "./src/config";
 import { markProcessHasUI, processHasUI, setConfigWarningSink, takeConfigWarnings } from "./src/config-warnings";
 import { getDenialLedger } from "./src/denial-ledger";
 import { getEscalationBroker } from "./src/escalation-broker";
+import { proactiveTokenConsumedReminder } from "./src/escalation";
 import { announceApproval } from "./src/notification";
 import { createPermissionCommand, processPermissionState } from "./src/permission";
 import { canonicalPath } from "./src/policy";
@@ -103,7 +104,20 @@ export default function (pi: ExtensionAPI) {
 	// C1：/permission 覆盖用进程级模块单例（spec §9）——pi 对每个会话（含 subagent 子会话）
 	// 重新调用本 factory，activate 闭包不跨会话共享；模块单例才能覆盖父/子全部会话。
 	const emitEvent = (channel: string, data: unknown): void => pi.events.emit(channel, data);
-	const tools = createSandboxTools({ cwd, permission: processPermissionState, emitEvent });
+	// 主动轨扣款提醒（spec 2026-12-02 §5.2）：令牌一扣就置位，下一次 provider 请求把提醒作为最后一条
+	// user 消息带上去（不写 session）；直到一条 assistant 消息正常完成才清除——清除不放在注入时，
+	// 是为了 provider 报错或用户中断之后的请求仍然带着它。状态是本次 activate 的闭包变量：每个会话
+	// 各一份，父子会话互不可见，随闭包回收，不需要清理钩子。两个 handler 都不读 ctx（会话替换或
+	// reload 后取值器会抛 stale 错误）。
+	let proactiveReminderPending = false;
+	const tools = createSandboxTools({
+		cwd,
+		permission: processPermissionState,
+		emitEvent,
+		onProactiveTokenConsumed: () => {
+			proactiveReminderPending = true;
+		},
+	});
 	// win32 上 bash 是“注册但模型不可达”的覆盖（tools.ts 按平台加 exposure: "hidden"）：既不进模型
 	// 工具列表、也不可被命名激活，又保证 bash 这个名字命中的是本包的拒绝壳，而不是 pi 内置的未受限 bash。
 	pi.registerTool(tools.bash as never);
@@ -114,6 +128,24 @@ export default function (pi: ExtensionAPI) {
 	pi.on("resources_discover", () => ({ skillPaths: aclSkillPaths() }));
 	// 非 win32 平台不装配 pwsh 覆盖 → tools.powershell 为 undefined：跳过注册。
 	if (tools.powershell !== undefined) pi.registerTool(tools.powershell as never);
+	// 注入点必须是 context_with_system 而不是 context：context 的 handler 一旦改动消息列表，宿主会把
+	// 所有 system 消息（含工具中途变更时插入的更新）回放折叠成一条头部消息，带提醒的那次请求就丢了
+	// 已缓存的前缀；context_with_system 收到含 system 消息的完整会话且原样发出，只追加末尾一条。
+	pi.on("context_with_system", (event) => {
+		if (!proactiveReminderPending) return;
+		return {
+			messages: [
+				...event.messages,
+				{ role: "user", content: [{ type: "text", text: proactiveTokenConsumedReminder() }], timestamp: Date.now() },
+			],
+		};
+	});
+	pi.on("message_end", (event) => {
+		if (event.message.role !== "assistant") return;
+		// error / aborted：这次响应没有正常完成，模型还没带着提醒继续过，保留到下一次请求。
+		if (event.message.stopReason === "error" || event.message.stopReason === "aborted") return;
+		proactiveReminderPending = false;
+	});
 
 	pi.registerCommand(
 		"permission",

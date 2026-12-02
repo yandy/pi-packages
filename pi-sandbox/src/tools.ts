@@ -87,6 +87,11 @@ export interface SandboxToolDeps {
 	_extraRoots?: readonly string[];
 	/** Test-only replacement for detected/materialized built-in storage roots; [] disables production detection. */
 	_toolStorageRoots?: readonly string[];
+	/**
+	 * 主动轨令牌扣除成功的同步通知（spec 2026-12-02 §5.1）：在 `await` 审批之前调用，
+	 * 所以审批无论怎么结算，登记都已发生。缺省不通知；生产由 index.ts 传入以驱动扣款提醒。
+	 */
+	onProactiveTokenConsumed?: () => void;
 }
 
 const workspaceRootCache = new Map<string, string>();
@@ -271,6 +276,7 @@ export async function resolveCall(
 				if (!getProactiveEscalationLimiter().tryConsume()) {
 					return { mode: effective, escalated: false, rateLimitedEscalation: true };
 				}
+				deps.onProactiveTokenConsumed?.();
 			}
 		}
 	}
@@ -341,8 +347,11 @@ function withEscalationNote<T>(result: AgentToolResult<T>, mode: SandboxMode): A
 }
 
 /** 主动提权限流时追加的按需反馈（其余字段原样保留）。
- *  已知边界：只随成功结果下发——bash 非零退出会 throw（pi 的错误路径不经过 execute 的返回值），
- *  那种场景下模型仍能按随错误下发的 escalation hint 正确重试（真实拒绝已记账，重试会弹窗）。 */
+ *  追加边界是「宿主返回结果」而不是「退出码为 0」：pi 1.5.0 起 bash 非零退出返回 `isError: true`
+ *  的结果而不是 throw，所以非零退出（含受限执行被真实拒绝、输出里带 denial 标记的情况）同样带本标记。
+ *  拿不到标记的只有 throw 路径：abort、timeout、SANDBOX_UNAVAILABLE、Windows 上的 bash 拒绝壳、
+ *  write/edit 的围栏拒绝（FenceDenialError 自带拒绝标记与提权提示），以及工具自身抛出的其它错误
+ *  （例如 edit 找不到 oldText）。 */
 function withProactiveEscalationRateLimitedNote<T>(result: AgentToolResult<T>, mode: SandboxMode): AgentToolResult<T> {
 	return { ...result, content: [...result.content, { type: "text", text: proactiveEscalationRateLimitedMarker(mode) }] };
 }
