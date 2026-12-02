@@ -63,7 +63,7 @@ gh release create <pkg>-v<新版本号> --target $COMMIT \
   - `pnpm run check:shared-deps`：消费方的 `devDependencies: workspace:*` 与 `bundleDependencies` 成对存在，且没有把共享包写进普通 `dependencies`。
   - `pnpm run check:packed-shared`：逐个消费方真实 `pnpm pack`、把产物装进隔离的 `PI_CODING_AGENT_DIR`，再用真实 `pi` 进程确认目标命令（`pi-subagents` → `subagents:settings`、`pi-vision-tools` → `vision`）由安装目录里的扩展注册。
 
-publish job 在 `pnpm publish` 之前自动跑 `node scripts/check-packed-shared.mjs <包目录>`（非消费方的目录会打印 skip 并成功）；本地发版前也应跑一次 `pnpm run check:shared-deps && pnpm run check:packed-shared`。
+publish job 在 `pnpm publish` 之前自动跑 `node scripts/check.ts packed-shared <包目录>`（非消费方的目录会打印 skip 并成功）；本地发版前也应跑一次 `pnpm run check:shared-deps && pnpm run check:packed-shared`。
 
 ## 注意事项
 
