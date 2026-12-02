@@ -107,12 +107,12 @@ function addPackageAce(path: string): void {
  * 制造“需要补授权”的目标：受保护的 DACL、只留当前用户一条 RX——只剩**所有者隐式 WRITE_DAC**，
  * 恰好落在脚本的 grant 分支。
  *
- * 用 .NET 直接写入整个 DACL，而不是 `icacls <dir> /inheritance:r /grant`：后者依赖父目录的安全
- * 描述符是「自动继承」形态。父目录若是旧式（非 AI）描述符——GitHub windows runner 的 %TEMP% 即是
- * ——新目录拿到的是父 ACE 的**显式副本**而非继承 ACE，于是 `/inheritance:r` 无可移除、`/grant`
- * 又把 RX 并进当前用户已有的 (F)：命令返回 0 而夹具不生效。（2026-12-02 之前该夹具能工作，是因为
- * 旧版 e2e 对真实 %TEMP% 的常驻授权顺手把它规范成了自动继承形态；会话 temp 目录改造后不再授权
- * %TEMP%，依赖随即暴露。）
+ * 用 .NET 直接写入整个 DACL，而不是 `icacls <dir> /inheritance:r /grant`。后者依赖父目录的安全
+ * 描述符是「自动继承」形态。windows-latest 上 %TEMP% 的描述符是旧式形态（`D:` 不带 `AI`）：其下新
+ * 目录的 ACE 带 ID 标志但 icacls 不显示 `(I)`；`/inheritance:r` 不删除这些 ACE、只把它们转成显式，
+ * `/grant` 又把 RX 并进当前用户（内置 Administrator，本就有 (F)）已有的 ACE——命令返回 0，夹具
+ * 不生效。2026-12-02 之前该夹具能工作，是因为旧版 e2e 对真实 %TEMP% 的常驻授权（#320 入口 3）
+ * 顺手把描述符规范成了自动继承形态；会话 temp 目录改造（#319）不再授权 %TEMP%，依赖随即暴露。
  * 不能用 `icacls /remove`：它只删显式 ACE，继承的 FullControl 仍在，目标看起来完全健康。
  */
 function needsGrant(path: string): void {
@@ -315,24 +315,6 @@ describe.skipIf(process.platform !== "win32")("diagnose-windows-sandbox-acl scri
 		expect(run.output).toContain("REPAIR_REFUSED");
 		expect(nextAction(run.output), run.output).toBe("stop");
 		expect(sddl(sub)).toBe(before);
-	});
-
-	// TEMPORARY PROBE — remove before merge. Evidence for the %TEMP% inheritance form on this host.
-	it("PROBE: how a fresh directory under %TEMP% receives its ACEs", () => {
-		const probe = join(scratch, "probe-fresh");
-		shell("cmd", ["/c", "mkdir", probe]);
-		const lines = [
-			`PROBE tmpdir=${tmpdir()}`,
-			`PROBE sddl(tmpdir)=${sddl(tmpdir())}`,
-			`PROBE icacls(tmpdir)=${shell("icacls", [tmpdir()]).output.trim()}`,
-			`PROBE sddl(fresh)=${sddl(probe)}`,
-			`PROBE icacls(fresh)=${shell("icacls", [probe]).output.trim()}`,
-		];
-		const grant = shell("icacls", [probe, "/inheritance:r", "/grant", `${currentUser()}:(OI)(CI)(RX)`]);
-		lines.push(`PROBE icacls-grant: status=${grant.status} output=${grant.output.trim()}`);
-		lines.push(`PROBE sddl(after)=${sddl(probe)}`);
-		lines.push(`PROBE icacls(after)=${shell("icacls", [probe]).output.trim()}`);
-		console.log(`\n${lines.join("\n")}\n`);
 	});
 
 	it("writes one JSONL report per run under -Out", () => {
