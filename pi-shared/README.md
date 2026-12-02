@@ -29,15 +29,25 @@ package being published. Consumers declare the pair
 and must never put it in `dependencies` (pnpm refuses a public package depending on a private
 workspace package).
 
+Every consumer ships its own copy of these sources, so there is no shared runtime instance and no
+version negotiation between extensions. The exported **types and channel names** are the contract;
+a consumer's installed version is its own.
+
 ## Modules
 
 Exports are explicit subpaths, so importing one module never eagerly loads the others. The
 published form stays TypeScript source — Pi loads it through jiti, so there is no build,
-bundler, or `dist` step anywhere in this package.
+bundler, or `dist` step anywhere in this package. No module imports a host-provided package and
+none keeps cross-call state.
 
 | Export | Contents |
 |--------|----------|
 | `@yandy0725/pi-shared/model` | `ModelDescriptor`, `formatModelRef()`, `formatModelList()`, `findBestModelMatch()` |
+| `@yandy0725/pi-shared/config` | `LayeredConfigSource<T>`, `loadLayeredConfig()` |
+| `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST`, `NotifyUrgency`, `NotifyRequest`, `parseNotifyRequest()` |
+| `@yandy0725/pi-shared/subagent-contract` | `SUBAGENT_CHILD_SPAWNING`, `SUBAGENT_CHILD_SESSION_CREATED`, `SUBAGENT_CHILD_COMPLETED`, `SUBAGENT_CHILD_DISPOSED`, `SUBAGENT_RECORD_CUSTOM_TYPE`, the event and record types, `parseChildSessionCreatedEvent()`, `parseChildDisposedEvent()`, `parseSubagentRecordData()` |
+| `@yandy0725/pi-shared/path-exec` | `PathCandidateOptions`, `enumeratePathCandidates()` |
+| `@yandy0725/pi-shared/dialog` | `DialogCancelReason`, `DialogCallOptions`, `DialogOutcome<T>`, `DialogSettlement`, `createDialogSettlement()` |
 
 ### `model`
 
@@ -54,6 +64,128 @@ Pure model-matching helpers with no host runtime imports and no cross-call state
 Provider/registry policy stays with the caller: available-model filtering, image-input
 filtering, exact `provider/id` lookups, and error wording are not part of this module.
 
+### `config`
+
+Read skeleton for the two-layer JSON config every extension keeps: a global file at
+`<agentDir>/<filename>` and a project file at `<cwd>/<configDirName>/<filename>`.
+
+- `loadLayeredConfig(source)` → merged `Partial<T>`
+- `LayeredConfigSource<T>`: `agentDir`, `cwd`, `configDirName` (required, no default), `filename`,
+  `sanitize(raw)`, optional `merge(global, project)`, optional `onInvalid({ layer, path, error })`
+
+Behaviour:
+
+- a missing layer contributes `{}` and does not call `onInvalid`;
+- a layer that exists but cannot be read, parsed or sanitized contributes `{}` and reports through
+  `onInvalid` when provided;
+- the default merge is a shallow spread with project keys winning; supply `merge` for nested,
+  field-by-field or per-field-fallback semantics;
+- never throws for file/parse/sanitize failures, and keeps no state between calls.
+
+Boundary: the host directories (`getAgentDir()`, `CONFIG_DIR_NAME`), field validation, merge
+policy, warning output and caching stay with the caller. This module does not read environment
+variables, does not write files, and does not import host packages.
+
+### `notify-contract`
+
+Wire contract for the explicit desktop-notification request published on the `pi.events` bus.
+
+- `NOTIFY_REQUEST` → `"notify:request"`
+- `NotifyRequest` → `{ title: string; body?: string; urgency?: NotifyUrgency }`
+- `NotifyUrgency` → `"low" | "normal" | "critical"`
+- `parseNotifyRequest(data)` → validated request, or `undefined`
+
+The parser returns `undefined` for anything that is not an object with a non-blank string title;
+`body` must be a string when present and `urgency` must be one of the three values, otherwise the
+payload is rejected. The title is trimmed, unknown fields are dropped, and rendering defaults
+(urgency, body) are left to the consumer.
+
+Boundary: rendering, instance decoration, backend delivery and emission timing stay with the
+consumers. Third-party extensions may emit the payload by hand; unknown fields are ignored.
+
+### `subagent-contract`
+
+Child-execution lifecycle events and the persisted completion record.
+
+- `SUBAGENT_CHILD_SPAWNING`, `SUBAGENT_CHILD_SESSION_CREATED`, `SUBAGENT_CHILD_COMPLETED`,
+  `SUBAGENT_CHILD_DISPOSED` → the four bus topics, with `ChildSpawningEvent`,
+  `ChildSessionCreatedEvent`, `ChildCompletedEvent`, `ChildDisposedEvent`
+- `SUBAGENT_RECORD_CUSTOM_TYPE` → `"subagents:record"`, with `SubagentRecordData` and
+  `SubagentLifetimeUsage`
+- `parseChildSessionCreatedEvent(data)` / `parseChildDisposedEvent(data)` → validated event, or
+  `undefined` when the payload is not an object with a non-blank string `sessionId`; a
+  `parentSessionId` that is not a non-blank string is treated as absent
+- `parseSubagentRecordData(data, fallbackStartedAt)` → validated record, or `undefined`
+
+Record parsing rules:
+
+- `id` and `status` must be non-blank strings; they are returned verbatim (no trimming, even with
+  surrounding spaces) because callers join ids into paths and compare them as keys;
+- `type` defaults to `"unknown"` and `description` to the record id, but only when the value is
+  absent or not a string — empty and whitespace-only strings are kept verbatim;
+- `startedAt` is kept whenever it is a number (including `NaN`, matching the writer's
+  `typeof === "number"` rule) and falls back to `fallbackStartedAt` otherwise; `completedAt`,
+  `toolUses` and `lifetimeCost` follow the same rule;
+- `lifetimeUsage` is kept only when `input`, `output` and `cacheWrite` are all finite numbers;
+- unknown fields are dropped.
+
+Boundary: publishing, fail-closed routing, ancestor chains, the `globalThis` broker, recovery and
+report reconstruction stay with their packages. Malformed input yields `undefined` or a documented
+default instead of a half-valid cast object.
+
+### `path-exec`
+
+Pure enumeration of the paths a `PATH` lookup would probe. No `fs` calls, no caching, no host
+imports, and no accept policy.
+
+- `enumeratePathCandidates(command, options?)` → candidate paths in probe order
+- `PathCandidateOptions`: `env`, `platform`, `cwd` (each defaults to the current process)
+
+Rules, identical on every platform:
+
+- `PATH` is split on `:` on POSIX and on `;` on Windows; Windows environment variable names are
+  matched case-insensitively (`Path` is `PATH`), POSIX names are not;
+- Windows expands each candidate with `PATHEXT` (default `.COM;.EXE;.BAT;.CMD`), putting the bare
+  command first per directory; a command that already carries an extension (`playwright.cmd`) is
+  never stacked with `PATHEXT`;
+- an empty entry means `cwd` itself and a relative entry resolves against `cwd`; an empty or absent
+  `PATH` is one empty entry;
+- candidates are deduplicated Windows-case-insensitively and POSIX-verbatim;
+- an empty `command` returns `[]`.
+
+Boundary: the caller decides whether a candidate is acceptable (`existsSync`, a minimum file size,
+an `X_OK` check, an injected predicate) and whether to fall back to a platform package. Callers
+that resolve against a root other than `process.cwd()` pass `cwd` explicitly.
+
+### `dialog`
+
+Local settlement of one logical dialog interaction: deadline, external abort, and late host
+promises.
+
+- `createDialogSettlement({ signal?, timeout?, unrefTimer? })` → `DialogSettlement`
+- `DialogSettlement`: `reason` (`"timeout" | "abort" | undefined`), `timeout`, and
+  `run(call)` → `{ status: "answered"; value } | { status: "cancelled"; reason }`
+
+Invariants:
+
+- one settlement owns one derived `AbortController`; sequential `run()` calls share its signal;
+- each run arms and cleans up its own deadline and external abort listener, and forwards the same
+  signal and `timeout` to the host;
+- the first local cancellation reason wins; it is recorded before aborting, so a host rejection
+  triggered synchronously by the abort cannot overwrite it, and local settlement becomes visible
+  only after the host has been told to close;
+- the host promise is subscribed immediately, so a late resolve/reject after local cancellation is
+  consumed instead of becoming an answer or an unhandled rejection;
+- without a local cancellation, host sync throws and promise rejections are propagated for the
+  caller to map;
+- a host return of `undefined` is still `{ status: "answered", value: undefined }` — whether that
+  means "user cancelled" stays the caller's interpretation;
+- an already-aborted external signal or a previous local cancellation skips the host call.
+
+Boundary: the `timeout` value, multi-step ordering, mode/UI guards, error mapping and `details`
+wording stay with the caller. The core does not promise ordering between concurrent dialogs of the
+same settlement.
+
 ## Development
 
 Run from this directory, or with `--filter pi-shared` from the repository root:
@@ -66,7 +198,8 @@ pnpm format      # biome format --write .
 ```
 
 `pnpm install` must be run at the repository root; this package is not supported outside the
-workspace.
+workspace. Packaging and real-load acceptance (every consumer tarball, every export target, command
+and tool probes) is covered by `pnpm run check:packed-shared` from the repository root.
 
 ## License
 

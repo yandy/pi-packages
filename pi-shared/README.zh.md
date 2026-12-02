@@ -27,14 +27,23 @@ pi-packages monorepo 内部的私有共享工具包。
 
 且不得放进普通 `dependencies`（pnpm 拒绝公开包依赖私有 workspace 包）。
 
+每个消费方各带一份源码，因此没有跨扩展共享的运行时实例，也没有版本协商：对外契约是导出的
+**类型与通道名**，实际行为以该消费方安装的那份源码为准。
+
 ## 模块
 
 导出使用显式子路径，import 一个模块不会顺带加载其它模块。发布形态仍是 TypeScript 源码：
-Pi 通过 jiti 直接加载，本包没有构建、bundler 或 `dist` 阶段。
+Pi 通过 jiti 直接加载，本包没有构建、bundler 或 `dist` 阶段。任何模块都不 import 宿主提供包，
+也不保存跨调用状态。
 
 | 导出 | 内容 |
 |------|------|
 | `@yandy0725/pi-shared/model` | `ModelDescriptor`、`formatModelRef()`、`formatModelList()`、`findBestModelMatch()` |
+| `@yandy0725/pi-shared/config` | `LayeredConfigSource<T>`、`loadLayeredConfig()` |
+| `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST`、`NotifyUrgency`、`NotifyRequest`、`parseNotifyRequest()` |
+| `@yandy0725/pi-shared/subagent-contract` | `SUBAGENT_CHILD_SPAWNING`、`SUBAGENT_CHILD_SESSION_CREATED`、`SUBAGENT_CHILD_COMPLETED`、`SUBAGENT_CHILD_DISPOSED`、`SUBAGENT_RECORD_CUSTOM_TYPE`、事件与记录类型、`parseChildSessionCreatedEvent()`、`parseChildDisposedEvent()`、`parseSubagentRecordData()` |
+| `@yandy0725/pi-shared/path-exec` | `PathCandidateOptions`、`enumeratePathCandidates()` |
+| `@yandy0725/pi-shared/dialog` | `DialogCancelReason`、`DialogCallOptions`、`DialogOutcome<T>`、`DialogSettlement`、`createDialogSettlement()` |
 
 ### `model`
 
@@ -51,6 +60,112 @@ Pi 通过 jiti 直接加载，本包没有构建、bundler 或 `dist` 阶段。
 provider / registry 相关策略留在调用方：可用模型过滤、图片输入过滤、精确 `provider/id` 回查、
 错误文案都不在本模块内。
 
+### `config`
+
+两层 JSON 配置的读取骨架：全局文件在 `<agentDir>/<filename>`，项目文件在
+`<cwd>/<configDirName>/<filename>`。
+
+- `loadLayeredConfig(source)` → 合并后的 `Partial<T>`
+- `LayeredConfigSource<T>`：`agentDir`、`cwd`、`configDirName`（必填，无默认值）、`filename`、
+  `sanitize(raw)`、可选 `merge(global, project)`、可选 `onInvalid({ layer, path, error })`
+
+行为：
+
+- 缺失的层贡献 `{}`，不调用 `onInvalid`；
+- 存在但读不出、解析不了或 `sanitize` 抛错时，该层贡献 `{}`，并在提供 `onInvalid` 时上报；
+- 默认合并是浅 spread，项目层覆盖全局层；需要嵌套 / 逐字段 / 逐字段回落语义时传 `merge`；
+- 文件与解析失败从不抛出，调用之间不留状态。
+
+边界：宿主目录（`getAgentDir()`、`CONFIG_DIR_NAME`）、字段校验、合并策略、告警出口与缓存都留在
+调用方。本模块不读环境变量、不写文件、不 import 宿主包。
+
+### `notify-contract`
+
+显式桌面通知请求在 `pi.events` 总线上的线上契约。
+
+- `NOTIFY_REQUEST` → `"notify:request"`
+- `NotifyRequest` → `{ title: string; body?: string; urgency?: NotifyUrgency }`
+- `NotifyUrgency` → `"low" | "normal" | "critical"`
+- `parseNotifyRequest(data)` → 校验后的请求，或 `undefined`
+
+parser 对「不是对象、或缺少非空白字符串 `title`」的载荷返回 `undefined`；`body` 存在时必须是字符串，
+`urgency` 存在时必须是三个值之一，否则整条载荷被拒。标题会被 trim，未知字段被丢弃，渲染默认值
+（urgency、body）留给消费方。
+
+边界：渲染、实例装饰、后端投递与发射时机留在消费方。第三方扩展可以直接手写 emit；未知字段被忽略。
+
+### `subagent-contract`
+
+子会话生命周期事件与持久化的完成记录。
+
+- `SUBAGENT_CHILD_SPAWNING`、`SUBAGENT_CHILD_SESSION_CREATED`、`SUBAGENT_CHILD_COMPLETED`、
+  `SUBAGENT_CHILD_DISPOSED` → 四个总线 topic，配套 `ChildSpawningEvent`、
+  `ChildSessionCreatedEvent`、`ChildCompletedEvent`、`ChildDisposedEvent`
+- `SUBAGENT_RECORD_CUSTOM_TYPE` → `"subagents:record"`，配套 `SubagentRecordData` 与
+  `SubagentLifetimeUsage`
+- `parseChildSessionCreatedEvent(data)` / `parseChildDisposedEvent(data)` → 校验后的事件；载荷不是
+  对象或 `sessionId` 不是非空白字符串时返回 `undefined`；`parentSessionId` 不是非空白字符串时按
+  **缺失** 处理
+- `parseSubagentRecordData(data, fallbackStartedAt)` → 校验后的记录，或 `undefined`
+
+记录解析规则：
+
+- `id` 与 `status` 必须是非空白字符串，并原样返回（含首尾空格也不 trim），因为调用方会把 id 拼进
+  路径、当作键比较；
+- `type` 缺省为 `"unknown"`，`description` 缺省为记录 id——仅当值缺失或不是字符串时；空字符串与
+  纯空白字符串原样保留；
+- `startedAt` 只要是数字就保留（含 `NaN`，与写入方的 `typeof === "number"` 规则一致），否则回落到
+  `fallbackStartedAt`；`completedAt`、`toolUses`、`lifetimeCost` 同规则；
+- `lifetimeUsage` 只在 `input`、`output`、`cacheWrite` 都是有限数字时才保留；
+- 未知字段被丢弃。
+
+边界：发布时机、fail-closed 路由、祖先链、`globalThis` broker、恢复与报告重建留在各自包内。
+畸形输入得到 `undefined` 或文档化默认值，不会变成半有效的强制类型对象。
+
+### `path-exec`
+
+纯函数：枚举一次 `PATH` 查找会探测的路径。不访问文件系统、不缓存、不 import 宿主、不判断是否可用。
+
+- `enumeratePathCandidates(command, options?)` → 按探测顺序排列的候选路径
+- `PathCandidateOptions`：`env`、`platform`、`cwd`（默认都取当前进程）
+
+各平台一致规则：
+
+- `PATH` 在 POSIX 按 `:` 分段，在 Windows 按 `;` 分段；Windows 环境变量名大小写无关（`Path` 即
+  `PATH`），POSIX 按原样；
+- Windows 用 `PATHEXT`（缺省 `.COM;.EXE;.BAT;.CMD`）扩展每个候选，每个目录先放命令本身；命令本身
+  已带扩展名（`playwright.cmd`）时不再叠加 `PATHEXT`；
+- 空条目表示 `cwd` 本身，相对条目相对 `cwd` 解析；`PATH` 为空或缺失等价于一个空条目；
+- 候选在 Windows 上按大小写无关去重，POSIX 上按原样去重；
+- `command` 为空时返回 `[]`。
+
+边界：候选是否可接受（`existsSync`、最小体积、`X_OK`、注入的谓词）以及是否回查平台包，都由调用方
+决定。需要相对 `process.cwd()` 之外的根解析时，显式传 `cwd`。
+
+### `dialog`
+
+一次逻辑对话交互的本地结算：deadline、外部 abort 与迟到的宿主 Promise。
+
+- `createDialogSettlement({ signal?, timeout?, unrefTimer? })` → `DialogSettlement`
+- `DialogSettlement`：`reason`（`"timeout" | "abort" | undefined`）、`timeout`、
+  `run(call)` → `{ status: "answered"; value } | { status: "cancelled"; reason }`
+
+不变量：
+
+- 一个 settlement 持有一个派生 `AbortController`；串行的多次 `run()` 共用它的 signal；
+- 每次 run 自己武装并清理 deadline 与外部 abort listener，并把同一个 signal 与 `timeout` 传给宿主；
+- 首个本地取消原因即最终原因：先记录原因再 abort，因此 abort 同步触发的宿主 reject 无法覆写它；
+  本地取消结果在宿主收到关闭通知之后才可见；
+- 宿主的 Promise 立即订阅，本地取消后的迟到 resolve/reject 被消费，既不会变成应答，也不会产生
+  unhandled rejection；
+- 没有本地取消时，宿主同步抛错与 Promise rejection 继续向外抛，由调用方映射；
+- 宿主返回 `undefined` 仍是 `{ status: "answered", value: undefined }`——它是否表示用户取消，由调用方
+  解释；
+- 外部 signal 已 aborted 或此前已本地取消时，不再调用宿主。
+
+边界：`timeout` 取值、多步顺序、模式 / UI 守卫、错误映射与 `details` 文案留在调用方。共享核心不承诺
+同一 settlement 上并发弹窗的排序。
+
 ## 开发
 
 在本目录执行，或在仓库根用 `--filter pi-shared`：
@@ -62,7 +177,8 @@ pnpm lint        # biome lint .
 pnpm format      # biome format --write .
 ```
 
-`pnpm install` 必须在仓库根执行；本包不支持脱离 workspace 使用。
+`pnpm install` 必须在仓库根执行；本包不支持脱离 workspace 使用。打包与真实加载验收（每个消费方
+tarball、每个导出目标、命令与工具探针）由仓库根的 `pnpm run check:packed-shared` 覆盖。
 
 ## License
 

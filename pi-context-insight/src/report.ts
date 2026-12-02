@@ -374,7 +374,8 @@ function parseSubagentRecords(entries: readonly SessionEntry[]): SubagentRecord[
 	for (const entry of entries) {
 		if (entry.type !== "custom" || entry.customType !== SUBAGENT_RECORD_CUSTOM_TYPE) continue;
 		// 共享 parser 负责脏载荷：缺 id/status 的记录被跳过，可选字段要么入表、要么用文档化默认值；
-		// `startedAt` 回落用条目自身的时间戳（报告里不允许出现 NaN）。
+		// `startedAt` 只在非数字时回落到条目自身的时间戳，数值（含 NaN）按写入方的 typeof 规则原样保留，
+		// 报告在把时间戳用于时间线前过滤非有限值。
 		const parsed = parseSubagentRecordData(entry.data, Date.parse(entry.timestamp));
 		if (parsed === undefined) continue;
 		records.push(parsed);

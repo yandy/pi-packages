@@ -64,9 +64,9 @@ export interface ChildDisposedEvent {
 }
 
 /**
- * Non-blank string kept verbatim, or `undefined`. Only `id`/`status` use it: they must be usable
- * as keys, so a whitespace-only value is treated as missing, while any other value — including
- * surrounding spaces — is returned exactly as persisted (callers compare and join these).
+ * Non-blank string kept verbatim, or `undefined`. Session ids and the record's `id`/`status` use it:
+ * they are joined into paths and compared as keys, so a whitespace-only value is treated as missing,
+ * while any other value — including surrounding spaces — is returned exactly as persisted.
  */
 function nonBlankString(value: unknown): string | undefined {
 	return typeof value === "string" && value.trim() !== "" ? value : undefined;
