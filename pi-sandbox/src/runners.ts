@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
 import {
@@ -11,7 +10,7 @@ import {
 	launcherPath,
 	probe as probeLandlockLauncher,
 } from "@deepseek-ai/node-addon-system/landlock-run";
-import { canonicalPath, writableRoots, type ConfinedSandboxMode } from "./policy";
+import { writableRoots, type ConfinedSandboxMode } from "./policy";
 
 export { LAUNCHER_BIN, LAUNCHER_FAILURE_EXIT };
 
@@ -22,6 +21,11 @@ export type SelectedRunner = { runner: RunnerKind; enforcement: SandboxEnforceme
 export interface RunnerPolicy {
 	mode: ConfinedSandboxMode;
 	workspaceRoot: string;
+	/**
+	 * 会话 temp 根（spec 2026-12-02 §2）：workspace-write 下唯一的 temp 可写根，按真实路径授予。
+	 * 宿主 /tmp、$TMPDIR、%TEMP% 一律不授予；read-only profile 不读取它。
+	 */
+	tempRoot: string;
 	/** workspace-write 下额外授予写权限的根（confine 从配置注入）；其余模式忽略。 */
 	extraRoots?: readonly string[];
 	/** GPU device paths discovered for this invocation; empty preserves the legacy profile. */
@@ -48,27 +52,27 @@ export interface RunnerHooks {
 }
 
 /**
- * bwrap mount profile（deepseek profiles.ts 语义，/tmp 一处为 2026-10-01 的有意偏离，见 spec §4）：
- * 宿主 / 全盘 ro-bind（一切可读），workspace-write 追加宿主 /tmp 与工作区的 rw bind——
- * 两者都原路径透明：沙箱内的 /tmp 就是宿主 /tmp（跨命令、跨 read/write 工具语义一致）。
+ * bwrap mount profile（deepseek profiles.ts 语义）：宿主 / 全盘 ro-bind（一切可读，宿主 temp 只读），
+ * workspace-write 追加会话 temp 根与工作区的 rw bind——两者都按真实路径挂载，不做路径映射：
+ * 沙箱内的路径与宿主侧工具（read、pi 本体）看到的是同一个文件（spec 2026-12-02 §2）。
  */
 export function bwrapProfileArgs(policy: RunnerPolicy): string[] {
 	const args = ["--ro-bind", "/", "/", "--dev", "/dev"];
 	for (const path of policy.gpuDevices ?? []) args.push("--dev-bind-try", path, path);
 	args.push("--unshare-pid", "--proc", "/proc", "--die-with-parent");
 	if (policy.mode === "workspace-write") {
-		args.push("--bind", "/tmp", "/tmp");
+		args.push("--bind", policy.tempRoot, policy.tempRoot);
 		args.push("--bind", policy.workspaceRoot, policy.workspaceRoot);
 		for (const root of policy.extraRoots ?? []) args.push("--bind", root, root);
 	}
 	return args;
 }
 
-/** Landlock 允许清单：readOnly / + readWrite /dev/null（workspace-write 追加 /tmp 与工作区）。 */
+/** Landlock 允许清单：readOnly / + readWrite /dev/null（workspace-write 追加会话 temp 根、工作区与 extraRoots）。 */
 export function landlockProfileArgs(policy: RunnerPolicy): string[] {
 	const readWrite = ["/dev/null", ...(policy.gpuDevices ?? [])];
 	if (policy.mode === "workspace-write") {
-		readWrite.push("/tmp", policy.workspaceRoot, ...(policy.extraRoots ?? []));
+		readWrite.push(policy.tempRoot, policy.workspaceRoot, ...(policy.extraRoots ?? []));
 	}
 	return grantArgs({ readOnly: ["/"], readWrite });
 }
@@ -80,7 +84,7 @@ function sbplString(path: string): string {
 
 /**
  * Seatbelt SBPL：默认允许、拒绝一切文件写，放行 /dev/null 与 writableRoots
- * （与 fs 围栏共用 policy.writableRoots 推导，防止语义漂移）。
+ * （与 fs 围栏共用 writableRoots 推导——工作区 + 会话 temp 根 + extraRoots，防止语义漂移）。
  */
 export function seatbeltProfileArgs(policy: RunnerPolicy): string[] {
 	const forms = [
@@ -89,7 +93,7 @@ export function seatbeltProfileArgs(policy: RunnerPolicy): string[] {
 		"(deny file-write*)",
 		`(allow file-write* (literal ${sbplString("/dev/null")}))`,
 	];
-	const roots = writableRoots(policy.mode, policy.workspaceRoot, undefined, policy.extraRoots);
+	const roots = writableRoots(policy.mode, policy.workspaceRoot, policy.tempRoot, policy.extraRoots);
 	if (roots.length > 0) {
 		forms.push(`(allow file-write* ${roots.map((root) => `(subpath ${sbplString(root)})`).join(" ")})`);
 	}
@@ -183,7 +187,12 @@ export function windowsAclAvailability(hooks: RunnerHooks = {}): { node: string;
 export function defaultProbeBwrap(timeoutMs: number): boolean {
 	const probe = spawnSync(
 		"bwrap",
-		[...bwrapProfileArgs({ mode: "read-only", workspaceRoot: "/", gpuDevices: ["/dev/null"] }), "--", "true"],
+		// read-only profile 不读取 tempRoot：探测只需要一个占位值。
+		[
+			...bwrapProfileArgs({ mode: "read-only", workspaceRoot: "/", tempRoot: "/", gpuDevices: ["/dev/null"] }),
+			"--",
+			"true",
+		],
 		{
 			timeout: timeoutMs,
 			stdio: "ignore",
@@ -234,16 +243,9 @@ function probeRunner(kind: RunnerKind, probeTimeoutMs: number, hooks: RunnerHook
 }
 
 /** win32 runner 的前缀：node + 包内 runner.js + 授权根/模式；'--' 与命令 argv 由 confine 拼接。
- * `--temp` 用与 fs 围栏同一个根（canonicalPath(tmpdir())，win32 的 defaultTmpRoots）。 */
+ * `--temp` 是会话 temp 根（spec 2026-12-02 §8）——与 fs 围栏同一个根，由 confine canonical 化后传入。 */
 export function windowsAclRunnerArgv(policy: RunnerPolicy, availability: { node: string; runner: string }): string[] {
-	const args = [
-		availability.node,
-		availability.runner,
-		"--workspace",
-		policy.workspaceRoot,
-		"--temp",
-		canonicalPath(tmpdir()),
-	];
+	const args = [availability.node, availability.runner, "--workspace", policy.workspaceRoot, "--temp", policy.tempRoot];
 	if (policy.mode === "workspace-write") {
 		for (const dir of policy.extraRoots ?? []) args.push("--writable", dir);
 	}

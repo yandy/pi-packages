@@ -13,7 +13,7 @@ beforeEach(() => {
 
 describe("confine production GPU discovery", () => {
 	it("uses the production GPU discoverer when no hook is provided", () => {
-		const result = confine(["true"], "read-only", "/ws", {
+		const result = confine(["true"], "read-only", "/ws", { tempRoot: "/session/temp",
 			selected: { runner: "bwrap", enforcement: "full" },
 		});
 

@@ -107,21 +107,27 @@ export interface ConfineOptions {
 	hooks?: RunnerHooks;
 	/** workspace-write 下追加的可写根（生产来自 extraWritableDirs 配置）；此处统一 canonical 化并去重。 */
 	extraRoots?: readonly string[];
+	/**
+	 * 会话 temp 根（spec 2026-12-02 §2）：workspace-write 下唯一的 temp 可写根，四个 runner 与围栏
+	 * 共用；read-only profile 不读取。由 tools.ts 在每次调用前 ensure（存在、归当前用户所有）。
+	 */
+	tempRoot: string;
 }
 
 /**
- * 把 argv 包装进选中 runner 的策略调用（spec §2）。workspaceRoot 在此统一
+ * 把 argv 包装进选中 runner 的策略调用（spec §2）。workspaceRoot 与 tempRoot 在此统一
  * canonical 化一次，profile 构造器保持纯净。
  */
 export function confine(
 	argv: readonly string[],
 	mode: ConfinedSandboxMode,
 	workspaceRoot: string,
-	opts: ConfineOptions = {},
+	opts: ConfineOptions,
 ): ConfinedArgv {
 	const policy: RunnerPolicy = {
 		mode,
 		workspaceRoot: canonicalPath(workspaceRoot),
+		tempRoot: canonicalPath(opts.tempRoot),
 		extraRoots: canonicalRoots(opts.extraRoots ?? []),
 	};
 	const discoverDevices = opts.hooks?.discoverGpuDevices ?? discoverGpuDevices;
