@@ -15,12 +15,12 @@
  * 全程不写包目录、不碰真实 agent 配置：tarball 与 `PI_CODING_AGENT_DIR` 都在 mkdtemp 目录里，
  * 结束（含失败）后删除；不调用模型，也从不读取凭据或会话文件。
  */
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
-import { validatePackedShared } from "./lib/packed-shared.mjs";
+import { buildPackedInstallSpec, validatePackedShared } from "./lib/packed-shared.mjs";
 import {
 	DEFAULT_KILL_GRACE_MS,
 	reapTree,
@@ -246,7 +246,8 @@ async function checkConsumer({ dir, command }, log) {
 		return [`${dir}: 源 package.json 缺少 name`];
 	}
 
-	const tempRoot = mkdtempSync(join(tmpdir(), `pi-packed-shared-${dir}-`));
+	// GitHub Windows runner 的 TMP 可能是 8.3 短路径；先取真实长路径，避免后续 spec 带入 `~`。
+	const tempRoot = realpathSync.native(mkdtempSync(join(tmpdir(), `pi-packed-shared-${dir}-`)));
 	const agentDir = join(tempRoot, "agent");
 	try {
 		const pack = await runPnpm(["--filter", dir, "pack", "--json", "--pack-destination", tempRoot], {
@@ -259,10 +260,11 @@ async function checkConsumer({ dir, command }, log) {
 		} catch (error) {
 			throw new StepError(`pnpm pack --json 输出无法解析：${error.message}\n${pack.stdout.trim()}`);
 		}
-		const tarballPath = packResult.filename;
-		if (typeof tarballPath !== "string" || !existsSync(tarballPath)) {
-			throw new StepError(`pnpm pack --json 没有给出存在的 tarball：${String(tarballPath)}`);
+		const packedTarballPath = packResult.filename;
+		if (typeof packedTarballPath !== "string" || !existsSync(packedTarballPath)) {
+			throw new StepError(`pnpm pack --json 没有给出存在的 tarball：${String(packedTarballPath)}`);
 		}
+		const tarballPath = realpathSync.native(packedTarballPath);
 
 		const manifestProblems = validatePackedShared(packResult, sourceManifest);
 		problems.push(...manifestProblems.map((problem) => `${dir}: ${problem}`));
@@ -276,10 +278,10 @@ async function checkConsumer({ dir, command }, log) {
 		if (problems.length > 0) return problems;
 		log(`tarball 通过：${basename(tarballPath)} 含共享包与全部消费方源码`);
 
-		// `npm:<name>@<file-url>`：pi 从 settings 重新解析包名来定位安装目录，
-		// 只写 `npm:<file-url>` 时它会把整个 file URL 当成包名，每次启动都重装且永不加载。
-		// 带上包名后安装路径与直接装 tarball 完全一致（同一份 file URL、同一个 npm 前缀）。
-		const installSpec = `npm:${packageName}@${pathToFileURL(tarballPath).href}`;
+		// `npm:<name>@file:<native-path>`：pi 从 settings 重新解析包名来定位安装目录，
+		// 只写 `npm:file:<native-path>` 时它会把整个 file spec 当成包名，每次启动都重装且永不加载。
+		// 原生路径不做 URL percent-encoding：npm 不会解码路径中的 `%7E` 等转义，会因此找不到文件。
+		const installSpec = buildPackedInstallSpec(packageName, tarballPath);
 		const install = await runPnpm(["--filter", dir, "exec", "pi", "install", installSpec], {
 			cwd: repoRoot,
 			env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },

@@ -27,6 +27,16 @@ const REQUIRED_SHARED_FILES = [
  */
 const RUNTIME_DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"];
 
+/**
+ * 构造真实 tarball 的安装 spec，同时保留 pi 定位安装目录所需的包名。
+ *
+ * 使用原生绝对路径而非 file URL：路径中的 `~`、空格与非 ASCII 字符都原样交给 npm，避免 URL
+ * percent-encoding 被 npm 当成文件名字面量。反斜杠与盘符也不改写，由 Windows 原生解析。
+ */
+export function buildPackedInstallSpec(packageName, tarballPath) {
+	return `npm:${packageName}@file:${tarballPath}`;
+}
+
 /** 扫描 `workspace:` 协议残留的字段（含 devDependencies：发布 manifest 不该带协议前缀）。 */
 const PROTOCOL_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"];
 
