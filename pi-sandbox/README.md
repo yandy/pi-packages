@@ -18,21 +18,21 @@ Hosts older than 1.5.0 are unsupported, and pi does not check or warn about this
 
 ## How it works
 
-bash commands are wrapped in a platform sandbox runner and spawned locally (**path transparent**: host paths work as-is); the write/edit tools run an in-process write fence before execution; read is unrestricted.
+bash commands are wrapped in a platform sandbox runner and spawned locally (**path transparent**: host paths work as-is); the write/edit tools run an in-process write fence before execution; read is unrestricted. Temp files go to a session-private temp dir: every model-issued command runs with `TMPDIR`, `TMP` and `TEMP` pointing at it (see [Session temp dir](#session-temp-dir)).
 
 **Scope: model-issued work only.** A `!command` / `!!command` you type yourself (also the RPC `bash` command) is executed by pi itself through the `user_bash` event, which this extension does not handle — it runs as your own shell, unconfined by the modes above. The same holds for any other process you start outside pi.
 
 | Platform | Runner | Mechanism |
 |---|---|---|
-| Linux | `bwrap` (preferred) | `--ro-bind / /` whole filesystem read-only + rw binds of the workspace and the host `/tmp` |
-| Linux | `landlock-run` (fallback, precompiled binary shipped with the package) | Landlock LSM allow list: `/` read-only, workspace + `/tmp` writable |
-| macOS | `sandbox-exec` (built in) | Seatbelt SBPL: `deny file-write*` + workspace/temp exceptions |
-| Windows | `windows-acl` (built in, `partial` enforcement) | Restricted-token sandbox: `WRITE_RESTRICTED` token + capability-SID ACL grants on the workspace and `%TEMP%` + Low mandatory integrity label; **powershell tool only** (`bash` is refused in confined modes) |
+| Linux | `bwrap` (preferred) | `--ro-bind / /` whole filesystem read-only + rw binds of the workspace and the session temp dir |
+| Linux | `landlock-run` (fallback, precompiled binary shipped with the package) | Landlock LSM allow list: `/` read-only, workspace + session temp dir writable |
+| macOS | `sandbox-exec` (built in) | Seatbelt SBPL: `deny file-write*` + workspace and session temp dir exceptions |
+| Windows | `windows-acl` (built in, `partial` enforcement) | Restricted-token sandbox: `WRITE_RESTRICTED` token + capability-SID ACL grants on the workspace and the session temp dir + Low mandatory integrity label; **powershell tool only** (`bash` is refused in confined modes) |
 | Other | none | **fail-closed**: confined commands are always refused, never silently run bare |
 
 ### Windows
 
-The `windows-acl` runner starts each confined command from a `WRITE_RESTRICTED` token whose integrity level is lowered to Low. In `workspace-write` the token also carries capability SIDs granted write access to the workspace and the host `%TEMP%`, with an inheritable `NO_WRITE_UP` label on both roots; `read-only` grants no write capability. Enforcement is **`partial`**, with three structural gaps inherited from the reference implementation:
+The `windows-acl` runner starts each confined command from a `WRITE_RESTRICTED` token whose integrity level is lowered to Low. In `workspace-write` the token also carries capability SIDs granted write access to the workspace and the session temp dir, with an inheritable `NO_WRITE_UP` label on both roots; `read-only` grants no write capability. Enforcement is **`partial`**, with three structural gaps inherited from the reference implementation:
 
 - **an NTFS hard link aliases the file object**: a hard link to an authorized file inside the workspace is equally writable from outside it
 - **reads are unconfined**: like every other runner here, a confined process can read everything you can read
@@ -44,13 +44,11 @@ Known limitation: **`defaultTools` cannot deselect an extension-registered tool*
 
 **Supported Windows range.** Same as the upstream design this backend ports (deepseek-harness): **no new OS floor** — the mechanism is a `WRITE_RESTRICTED` token plus a Low mandatory label, both legacy APIs — which is exactly why that route was chosen over `mxc` (Windows 11 24H2+). End-to-end verification in this repository ran on **Windows 10 Enterprise LTSC 2019 (build 17763.316)**: the automated e2e suite and the manual acceptance checklist are green there. Newer builds are expected to work (nothing in the backend depends on them), but have not been exercised here yet. Note the upstream *tests* run on Windows Server 2025, so its test fixtures are not portable to older builds; this package's Windows fixtures deliberately use version-independent primitives.
 
-PowerShell language mode follows startup constraints, not the ACL boundary: under `read-only` PowerShell may degrade to ConstrainedLanguage (`Add-Type`/COM/reflection fail) because `%TEMP%` is not writable; `workspace-write` keeps FullLanguage.
+PowerShell language mode follows startup constraints, not the ACL boundary: under `read-only` PowerShell may degrade to ConstrainedLanguage (`Add-Type`/COM/reflection fail) because the session temp dir is not writable; `workspace-write` keeps FullLanguage.
 
 **`NUL` is writable in both modes** — an environment property of the device (its DACL grants Everyone read/write/execute), not a capability grant, so it holds regardless of which roots the token was granted. It is reachable only through the device spellings: `cmd`'s `> NUL` and Node's `\\.\NUL`. A *relative* `NUL` is not the device: libuv builds NT paths and does not apply the Win32 device-name mapping, so `writeFileSync('NUL', …)` is an ordinary file named `NUL` in the child's cwd — allowed inside the workspace, denied outside it, exactly like any other name.
 
-**Standing security-descriptor changes.** Granting is idempotent but never revoked: after pi exits, the ACEs, the world `FILE_DELETE_CHILD` deny and the Low mandatory label on the workspace and `%TEMP%` remain. Directories listed in `~/.pi/agent/sandbox-writable.json` and detected built-in tool storage roots get the same standing changes in `workspace-write` (a per-directory capability ACE, the world `FILE_DELETE_CHILD` deny and a Low label); a directory that cannot be granted (you cannot change its ACL — no WRITE_DAC/WRITE_OWNER) makes the confined command **fail closed** — it is never run unconfined. The first grant to a large existing store recursively propagates descriptors and can lengthen that command substantially; propagation runs in the standalone runner, and later calls hit the exact-match fast path. This relaxes those trees for **any** Low-integrity process running as the same user, and clearing an inheritable label later does not walk back what already propagated to child objects. Switching back to `read-only` makes the capability ACEs inert (that token carries no capability SID) but does not remove them. The first grant eagerly propagates across the whole `%TEMP%` tree (seconds on a large tree); later calls hit the exact-match fast path. `%TEMP%` and `TMP` themselves are **not** rewritten — the sandbox's writable temp root is the host `%TEMP%`.
-
-**The `%TEMP%` cost.** `%TEMP%` is a shared user tree: its subdirectories inherit the deny ACE, so a third party that opens its own temp subdirectory with `GENERIC_ALL`/`FullControl` is refused. DELETE-based deletes, `MAXIMUM_ALLOWED` and ordinary read/write opens are unaffected.
+**Standing security-descriptor changes.** Granting is idempotent but never revoked: after pi exits, the ACEs, the world `FILE_DELETE_CHILD` deny and the Low mandatory label on the workspace remain. Directories listed in `~/.pi/agent/sandbox-writable.json` and detected built-in tool storage roots get the same standing changes in `workspace-write` (a per-directory capability ACE, the world `FILE_DELETE_CHILD` deny and a Low label); a directory that cannot be granted (you cannot change its ACL — no WRITE_DAC/WRITE_OWNER) makes the confined command **fail closed** — it is never run unconfined. The first grant to a large existing store recursively propagates descriptors and can lengthen that command substantially; propagation runs in the standalone runner, and later calls hit the exact-match fast path. This relaxes those trees for **any** Low-integrity process running as the same user, and clearing an inheritable label later does not walk back what already propagated to child objects. Switching back to `read-only` makes the capability ACEs inert (that token carries no capability SID) but does not remove them. The session temp dir receives the same grant, but it lives only as long as the session: it is deleted on session shutdown, taking its ACEs and label with it. `TMP`, `TEMP` and `TMPDIR` are rewritten to that directory for every model-issued command (see [Session temp dir](#session-temp-dir)), so the shared `%TEMP%` tree receives no standing change from this version on. Standing changes that earlier releases already left on `%TEMP%` are not revoked; the diagnostic skill below can find and repair them.
 
 **Denial classification is English-only.** The denial dialects the tool matches to inject the `[sandbox: …]` denial marker, the escalation hint and the denial ledger are English Win32/`cmd`/PowerShell message text, matched against the child's **stderr**. On a localized Windows those messages are localized: the sandbox still denies the access (enforcement is language-independent), but the tool may not annotate the denial and the denial fast path will not arm (a proactive escalation request is still possible, subject to the process-wide rate limit). Treat a missing marker as a classification gap, not as a confinement failure.
 
@@ -63,14 +61,29 @@ The bundled `diagnose-windows-sandbox-acl` skill (diagnoses and repairs cases wh
 | Mode | File effects |
 |---|---|
 | `read-only` | only `/dev/null` writable |
-| `workspace-write` (default) | working directory + `/tmp` + `os.tmpdir()` + detected built-in tool storage + the extra roots listed in `sandbox-writable.json` writable, everything else read-only |
+| `workspace-write` (default) | working directory + the session temp dir (`$TMPDIR`) + detected built-in tool storage + the extra roots listed in `sandbox-writable.json` writable, everything else read-only |
 | `danger-full-access` | sandbox bypassed entirely (explicit escape hatch) |
 
 Network is always allowed (no network isolation).
 
+### Session temp dir
+
+Every session gets one private temp directory, and it is the only temp location a confined command can write:
+
+```
+<os.tmpdir()>/pi-sandbox-<uid>/<session id>/      Linux, macOS
+<os.tmpdir()>/pi-sandbox/<session id>/            Windows
+```
+
+- **Location follows the pi process's `os.tmpdir()`**: memory-backed or on disk, and governed by the OS temp policy, like any other temp on that host; a `TMPDIR` / `TEMP` you set for pi is honoured. Each subagent session gets its own directory.
+- **How commands find it**: every model-issued command — confined or not, in all three modes — runs with `TMPDIR`, `TMP` and `TEMP` pointing at the directory. Tools that honour them (`mktemp`, Python, Node, Go, compilers, …) land there automatically and stay there for the rest of the session. The same variables are set on an escalated retry, so `$TMPDIR/x` written by a confined call is the file the unsandboxed retry reads.
+- **What is not covered**: the host temp dir (`/tmp`, `$TMPDIR`, `%TEMP%`) is read-only in confined modes. A command that hard-codes `/tmp/...` is denied and receives a hint naming the session temp dir; reading host temp files and connecting to sockets there (X11, ssh-agent) still works. On macOS, APIs that ignore `TMPDIR` (for example Java's `java.io.tmpdir`) keep using the OS temp dir and are denied.
+- **Lifecycle**: created on the first model-issued tool call of the session (`/permission` shows the path and creates nothing) and deleted on session shutdown. A `/reload` keeps it; `/new`, `/resume` and fork end it. A crashed pi leaves the directory behind with a pid marker, and the next pi process sweeps it once that pid is gone or the marker is more than 7 days old — an idle session can therefore lose its temp dir after 7 days and gets an empty one on its next call.
+- **Grant**: the same directory is the temp root of all four runners and of the write/edit fence, granted at its real path (bwrap `--bind`, Landlock `--rw`, seatbelt `subpath`, windows-acl `--temp`). Under `read-only` it exists but is not writable.
+
 ## /permission command
 
-- `/permission` — show the current status (mode/source, runner, workspace, and `tool storage: auto (...)` / `off`; custom roots appear as `extra writable:`, with `(inactive: <mode>)` when not applicable)
+- `/permission` — show the current status (mode/source, runner, workspace, the session temp dir as `temp:`, and `tool storage: auto (...)` / `off`; custom roots appear as `extra writable:`, with `(inactive: <mode>)` when not applicable)
 - `/permission <read-only|workspace-write|danger-full-access>` — switch mode, **process-wide**: the next tool call in the parent session and in every subagent child session adopts it immediately
 
 ## Escalation approval (model-initiated, dual-track)
@@ -125,7 +138,7 @@ Two files are read from the agent dir (`~/.pi/agent/`): `sandbox.json` for the s
 ["~/.cache/uv", "~/.local/share/pnpm/store", "/srv/team-data"]
 ```
 
-Extra writable roots apply in `workspace-write` mode only, beyond the workspace and tmp. Entries must be absolute paths; `~` / `~/` (Win32 `~\`) expand to your home, `~user` is unsupported. Non-absolute, missing, or non-directory entries are warned about at load and ignored one by one; a file that is not a JSON array of strings (including invalid JSON) is warned about and ignored as a whole, leaving no extra roots. A missing file means no extra roots, silently — the same as `[]`. `extraWritableDirs` inside `sandbox.json` is a leftover from 1.7.x: it is warned about and ignored — move the list to `sandbox-writable.json`.
+Extra writable roots apply in `workspace-write` mode only, beyond the workspace and the session temp dir. Entries must be absolute paths; `~` / `~/` (Win32 `~\`) expand to your home, `~user` is unsupported. Non-absolute, missing, or non-directory entries are warned about at load and ignored one by one; a file that is not a JSON array of strings (including invalid JSON) is warned about and ignored as a whole, leaving no extra roots. A missing file means no extra roots, silently — the same as `[]`. `extraWritableDirs` inside `sandbox.json` is a leftover from 1.7.x: it is warned about and ignored — move the list to `sandbox-writable.json`.
 
 Config warnings never go straight to the terminal: the config is read before any UI context exists, so warnings are buffered and then delivered by the first session with a UI — in the TUI they show up in the chat as a `Warning: …` line (rather than being painted over by the interface), while `-p` / JSON mode writes them to stderr.
 
@@ -163,8 +176,8 @@ Use `~/.pi/agent/sandbox-writable.json` for those custom paths and tools without
 - Confined processes can **read** everything you can read on the host (including `~/.ssh` and the like) — that is this sandbox's design semantics (same as the deepseek harness); root-only files stay protected by file permissions
 - Built-in stores/caches/managed runtimes are part of the same-user trust domain: content written by a confined process may be reused by later unconfined tools. pnpm store integrity checks do not make an untrusted writer safe. Set `toolStorage:false` to disable all built-in grants
 - **Do not** put your home directory, `~/.pi`, or any ancestor of pi's agent dir into `sandbox-writable.json`: the confined model could then rewrite the global sandbox config, `AGENTS.md`, or extensions — which run unconfined on the next start; such entries are warned about at load time, but still kept (warn-only)
-- Under bwrap, bash's `/tmp` **is the host `/tmp`** (rw bind, matching the write/edit fence and the landlock/macOS runners): confined commands can modify or delete the host's temporary files — including live session sockets and pi's own temp files — and the host's `/tmp` permissions apply as-is. If the host `/tmp` is not writable, neither is the sandbox's
-- On Windows the sandbox's temp root is the host `%TEMP%` (the `windows-acl` runner grants the real path and does not rewrite `TMP`/`TEMP`): confined commands can modify or delete the host's temporary files there — the same "the host tmp is the host tmp" semantics as the bwrap bind above
+- The host temp dir is read-only in confined modes: confined commands cannot write `/tmp`, `$TMPDIR` or `%TEMP%`. Their temp files go to the [session temp dir](#session-temp-dir) (`$TMPDIR`); a command that hard-codes `/tmp/...` is denied and gets a hint naming that directory
+- Temp files do not outlive the session: the session temp dir is deleted on session shutdown, so a background process that keeps running after it loses its temp dir, and a session idle for more than 7 days may have its temp dir swept by another pi process (it gets an empty one on the next call). Crash leftovers are swept the same way
 - Confined child processes force `LC_MESSAGES=C` (so denial diagnostics stay classifiable) and do not touch your `LANG`/`LC_CTYPE`
 - Confined bash runs in its own process group (detached): timeout/abort kills the whole group, but if pi itself is hard-killed (e.g. SIGKILL), background grandchildren spawned by the command may survive (pi's internal child-tracking API is not available to extensions)
 - The landlock fallback is partial enforcement on older kernel ABIs (the status output says so)

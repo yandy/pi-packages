@@ -15,9 +15,11 @@
  *  - No `AclSandbox` indirection: `main` orchestrates the Task 4/5/6 functions
  *    directly. The runner derives its own capability SIDs (no `--write-sid` /
  *    `--temp-write-sid` seam flags), and both grants are STANDING — there is no
- *    `dispose()`, no `revokeWrite`, and no owned temp directory to remove.
- *  - TMP/TEMP are never rewritten (`lpEnvironment` stays NULL in `proc.js`):
- *    the granted `--temp` root IS the host temp root.
+ *    `dispose()` and no `revokeWrite`. The session temp dir is removed by the
+ *    extension when the session ends, never by the runner.
+ *  - TMP/TEMP are not rewritten here (`lpEnvironment` stays NULL in `proc.js`):
+ *    the TypeScript seam already points them at the session temp dir, which is
+ *    the granted `--temp` root (one per session).
  *  - `fail` here only throws `RunnerFailure`; the entry branch prints exactly
  *    one `windows-acl-run: <detail>` line and owns the 127 exit.
  *

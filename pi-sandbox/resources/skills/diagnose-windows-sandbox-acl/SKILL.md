@@ -9,7 +9,7 @@ description: 'Use on Windows when a pi-sandbox confined command fails with a fil
 
 ## What this covers
 
-pi-sandbox's Windows backend grants its write capability by editing the workspace's and `%TEMP%`'s Windows file permissions. A denial is worth diagnosing only when it contradicts the mode: a workspace write or listing fails, or a path you can read outside the sandbox cannot be read inside it. Explain expected denials instead — writes outside the workspace, any write in `read-only`, piped grandchild `spawn EPERM`, and PowerShell ConstrainedLanguage errors in `read-only`.
+pi-sandbox's Windows backend grants its write capability by editing the Windows file permissions of the workspace and of the session temp dir (a per-session directory under `%TEMP%\pi-sandbox\`; earlier releases granted the whole `%TEMP%` tree instead). A denial is worth diagnosing only when it contradicts the mode: a workspace write or listing fails, or a path you can read outside the sandbox cannot be read inside it. Explain expected denials instead — writes outside the workspace, any write in `read-only`, piped grandchild `spawn EPERM`, and PowerShell ConstrainedLanguage errors in `read-only`.
 
 ## One command diagnoses and repairs
 
