@@ -129,11 +129,12 @@ describe("buildReport", () => {
 					data: {
 						id: "a1",
 						status: "completed",
-						// 下列字段全部为畸形值：读方必须用文档化的默认值，而不是把 NaN / 空串带进报告
+						// 非字符串／非数字的畸形值：读方用文档化默认值或直接丢弃，而不是把空串带进报告；
+						// `startedAt: NaN` 属于「是 number」，按既有 typeof === "number" 规则保留（见共享测试）
 						type: "",
 						description: " ",
-						startedAt: Number.NaN,
-						toolUses: Number.NaN,
+						startedAt: "1000",
+						toolUses: "7",
 						modelName: 42,
 						lifetimeUsage: { input: 1, output: 2, cacheWrite: Number.NaN },
 						outputFile: childFile,
@@ -153,6 +154,35 @@ describe("buildReport", () => {
 					outputFile: childFile,
 				},
 			]);
+		} finally {
+			rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+		}
+	});
+
+	it("keeps a numeric startedAt from a record verbatim (typeof === number)", () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-insight-record-nan-"));
+		try {
+			const child = SessionManager.create(root, join(root, "sessions"), { parentSession: "s1" });
+			child.appendMessage({ role: "user", content: "child task", timestamp: 1 });
+			const childFile = child.getSessionFile();
+
+			resetEntryIds();
+			const entries: SessionEntry[] = [
+				...session(),
+				{
+					type: "custom",
+					id: "r1",
+					parentId: null,
+					timestamp: ENTRY_TIMESTAMP,
+					customType: "subagents:record",
+					data: { id: "a1", status: "completed", startedAt: Number.NaN, outputFile: childFile },
+				} as SessionEntry,
+			];
+
+			const report = buildReport(fakeContext({ entries }), { mode: "full", lang: "en" });
+
+			// 数字就是数字：带 NaN 的记录不在读方被“修正”，与写入方的 typeof 契约一致
+			expect(Number.isNaN(report.family.members[0]?.record?.startedAt)).toBe(true);
 		} finally {
 			rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 		}

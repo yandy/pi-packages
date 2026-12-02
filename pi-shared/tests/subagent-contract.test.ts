@@ -64,11 +64,27 @@ describe("parseChildSessionCreatedEvent", () => {
 		["a missing session id", { parentSessionId: "parent-1" }],
 		["a non-string session id", { sessionId: 42 }],
 		["a blank session id", { sessionId: "  \n" }],
-		["a non-string parent session id", { sessionId: "child-1", parentSessionId: 42 }],
-		["a blank parent session id", { sessionId: "child-1", parentSessionId: " " }],
-		["a null parent session id", { sessionId: "child-1", parentSessionId: null }],
 	])("rejects %s", (_name, payload) => {
 		expect(parseChildSessionCreatedEvent(payload)).toBeUndefined();
+	});
+
+	it.each([
+		["a non-string parent session id", 42],
+		["a blank parent session id", " "],
+		["a null parent session id", null],
+		["an empty parent session id", ""],
+	])("treats %s as an absent parent instead of rejecting the event", (_name, parentSessionId) => {
+		// 缺父会话是 fail-closed 路由的既有前提：父 id 坏不该把可用的子会话 id 一起丢掉。
+		expect(parseChildSessionCreatedEvent({ sessionId: "child-1", parentSessionId })).toEqual({
+			sessionId: "child-1",
+		});
+	});
+
+	it("keeps non-blank session and parent ids verbatim", () => {
+		expect(parseChildSessionCreatedEvent({ sessionId: " child-1 ", parentSessionId: " parent-1 " })).toEqual({
+			sessionId: " child-1 ",
+			parentSessionId: " parent-1 ",
+		});
 	});
 });
 
@@ -79,6 +95,10 @@ describe("parseChildDisposedEvent", () => {
 
 	it("ignores unknown fields", () => {
 		expect(parseChildDisposedEvent({ sessionId: "child-1", reason: "dispose" })).toEqual({ sessionId: "child-1" });
+	});
+
+	it("keeps a non-blank session id verbatim", () => {
+		expect(parseChildDisposedEvent({ sessionId: " child-1 " })).toEqual({ sessionId: " child-1 " });
 	});
 
 	it.each([
@@ -187,24 +207,55 @@ describe("parseSubagentRecordData", () => {
 		});
 	});
 
-	it("falls back to the caller's timestamp when startedAt is missing or not a finite number", () => {
-		for (const startedAt of [undefined, null, "1000", Number.NaN, Number.POSITIVE_INFINITY]) {
+	it("falls back to the caller's timestamp only when startedAt is not a number", () => {
+		for (const startedAt of [undefined, null, "1000", { at: 1000 }]) {
 			expect(parseSubagentRecordData({ id: "a", status: "completed", startedAt }, 123)?.startedAt).toBe(123);
 		}
 	});
 
-	it("uses 0 when the caller's fallback is not a finite number", () => {
-		expect(parseSubagentRecordData({ id: "a", status: "completed" }, Number.NaN)?.startedAt).toBe(0);
+	it("keeps a numeric startedAt verbatim, including NaN and Infinity (typeof === \"number\")", () => {
+		for (const startedAt of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, 1000]) {
+			expect(parseSubagentRecordData({ id: "a", status: "completed", startedAt }, 123)?.startedAt).toBe(startedAt);
+		}
 	});
 
-	it("drops optional numeric fields that are not finite numbers", () => {
+	it("uses the caller's fallback verbatim without second-guessing it", () => {
+		expect(parseSubagentRecordData({ id: "a", status: "completed" }, Number.NaN)?.startedAt).toBeNaN();
+		expect(parseSubagentRecordData({ id: "a", status: "completed" }, 0)?.startedAt).toBe(0);
+	});
+
+	it("keeps numeric optional fields and drops only non-numbers", () => {
+		expect(
+			parseSubagentRecordData(
+				{
+					id: "a",
+					status: "completed",
+					completedAt: Number.NaN,
+					toolUses: 7,
+					lifetimeCost: Number.POSITIVE_INFINITY,
+				},
+				1,
+			),
+		).toEqual({
+			id: "a",
+			type: "unknown",
+			description: "a",
+			status: "completed",
+			startedAt: 1,
+			completedAt: Number.NaN,
+			toolUses: 7,
+			lifetimeCost: Number.POSITIVE_INFINITY,
+		});
+	});
+
+	it("drops optional numeric fields that are not numbers", () => {
 		const parsed = parseSubagentRecordData(
 			{
 				id: "a",
 				status: "completed",
-				completedAt: Number.NaN,
+				completedAt: "2000",
 				toolUses: "7",
-				lifetimeCost: Number.POSITIVE_INFINITY,
+				lifetimeCost: null,
 			},
 			1,
 		);
@@ -224,12 +275,12 @@ describe("parseSubagentRecordData", () => {
 		expect(parsed).toEqual({ id: "a", type: "unknown", description: "a", status: "completed", startedAt: 1 });
 	});
 
-	it("trims id and status and rejects them when blank", () => {
+	it("preserves non-blank id and status verbatim and rejects whitespace-only values", () => {
 		expect(parseSubagentRecordData({ id: " a ", status: " completed " }, 1)).toEqual({
-			id: "a",
+			id: " a ",
 			type: "unknown",
-			description: "a",
-			status: "completed",
+			description: " a ",
+			status: " completed ",
 			startedAt: 1,
 		});
 		for (const payload of [

@@ -171,8 +171,9 @@ export default function (pi: ExtensionAPI) {
 	// 宿主每次 /reload 都复用同一 event bus 并重新调用本 factory：不退订就会无上限累积监听器
 	// （超过 Node 默认 maxListeners 后打印 MaxListenersExceededWarning 污染用户终端）。
 	// 子会话生命周期通道名与载荷守卫来自共享契约模块（spec §4.1、§8）：本包不 import pi-subagents，
-	// 但通道名与字段形状不再是手抄约定。任一载荷不合约（缺 sessionId、parentSessionId 类型错、
-	// null / 数组）都按 fail-closed 处理——不建立 link，子会话的提权请求就无处可路由。
+	// 但通道名与字段形状不再是手抄约定。guard 拿不到可用的 sessionId 时不 link／不 unlink；
+	// parentSessionId 缺失或类型错按「无父会话」处理，而 broker 在没有父 id 时本来就不建 link——
+	// 两边都是 fail-closed。
 	const unsubscribeCreated = pi.events.on(SUBAGENT_CHILD_SESSION_CREATED, (data) => {
 		const event = parseChildSessionCreatedEvent(data);
 		if (event === undefined) return; // 契约漂移 → 不 link → 子会话保持 fail-closed

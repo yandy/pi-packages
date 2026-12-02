@@ -200,7 +200,7 @@ describe("recoverEvictedSubagents", () => {
 		expect(result.map((r) => r.id)).toEqual(["good"]);
 	});
 
-	it("falls back to the entry timestamp when a record has no usable startedAt", () => {
+	it("falls back to the entry timestamp only when startedAt is not a number", () => {
 		const jsonl = parentJsonl([
 			HEADER,
 			recordEntry({ id: "no-start", startedAt: undefined, outputFile: "/tasks/no-start.jsonl" }),
@@ -213,5 +213,18 @@ describe("recoverEvictedSubagents", () => {
 			["no-start", Date.parse("2026-06-23T00:00:10Z")],
 			["string-start", Date.parse("2026-06-23T00:00:10Z")],
 		]);
+	});
+
+	it("falls back for a startedAt that JSON could not carry (NaN serializes to null)", () => {
+		const jsonl = parentJsonl([
+			HEADER,
+			recordEntry({ id: "nan-start", startedAt: Number.NaN, outputFile: "/tasks/nan-start.jsonl" }),
+		]);
+
+		// 磁盘上的 JSONL 里 NaN 只能是 null（不是 number），所以恢复路径走条目时间戳回落；
+		// 内存里的数字（含 NaN）不被改写这一点由共享契约测试钉住。
+		expect(jsonl).toContain('"startedAt":null');
+		const [entry] = recoverEvictedSubagents("/parent.jsonl", () => jsonl);
+		expect(entry.startedAt).toBe(Date.parse("2026-06-23T00:00:10Z"));
 	});
 });

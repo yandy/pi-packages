@@ -63,14 +63,11 @@ export interface ChildDisposedEvent {
 	sessionId: string;
 }
 
-/** Non-blank string, trimmed; used for identifiers that must be usable as keys. */
-function identifier(value: unknown): string | undefined {
-	if (typeof value !== "string") return undefined;
-	const trimmed = value.trim();
-	return trimmed === "" ? undefined : trimmed;
-}
-
-/** Non-blank string kept verbatim; display text must not be rewritten by the parser. */
+/**
+ * Non-blank string kept verbatim, or `undefined`. `id`/`status` must be usable as keys, so a
+ * whitespace-only value is treated as missing; everything else (including surrounding spaces) is
+ * returned exactly as persisted — the parser never rewrites a value a caller may compare or join.
+ */
 function nonBlankString(value: unknown): string | undefined {
 	return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
@@ -80,31 +77,37 @@ function optionalString(value: unknown): string | undefined {
 	return typeof value === "string" ? value : undefined;
 }
 
-/** Finite number, or `undefined`; rejects `NaN` and `±Infinity` so ordering and sums stay sane. */
-function optionalFinite(value: unknown): number | undefined {
+/**
+ * Any number, or `undefined` when the value is not a number. `NaN`/`±Infinity` are kept: the
+ * writer's `typeof === "number"` rule is the contract here, and a tightener would silently change
+ * which persisted values survive a round trip.
+ */
+function optionalNumber(value: unknown): number | undefined {
+	return typeof value === "number" ? value : undefined;
+}
+
+/** Finite component, or `undefined`; used only by `lifetimeUsage`, whose sums must stay sane. */
+function finiteComponent(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 /**
  * Validate a `subagents:child:session-created` payload.
  *
- * Returns `undefined` unless the payload is an object with a non-blank string `sessionId`;
- * a `parentSessionId` that is present must also be a non-blank string — a malformed parent
- * id is not "no parent", so the whole event is rejected and the child stays unlinked
- * (fail-closed) instead of being routed to an unresolvable parent.
+ * Returns `undefined` unless the payload is an object with a non-blank string `sessionId`. A
+ * `parentSessionId` that is not a non-blank string is treated as **absent** — the same reading the
+ * permission routing always had — because a child with no resolvable parent is exactly the case
+ * fail-closed routing expects, and dropping the whole event would lose the child id as well.
  */
 export function parseChildSessionCreatedEvent(data: unknown): ChildSessionCreatedEvent | undefined {
 	if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
 	const input = data as Record<string, unknown>;
-	const sessionId = identifier(input.sessionId);
+	const sessionId = nonBlankString(input.sessionId);
 	if (sessionId === undefined) return undefined;
 
 	const event: ChildSessionCreatedEvent = { sessionId };
-	if (input.parentSessionId !== undefined) {
-		const parentSessionId = identifier(input.parentSessionId);
-		if (parentSessionId === undefined) return undefined;
-		event.parentSessionId = parentSessionId;
-	}
+	const parentSessionId = nonBlankString(input.parentSessionId);
+	if (parentSessionId !== undefined) event.parentSessionId = parentSessionId;
 	return event;
 }
 
@@ -115,7 +118,7 @@ export function parseChildSessionCreatedEvent(data: unknown): ChildSessionCreate
  */
 export function parseChildDisposedEvent(data: unknown): ChildDisposedEvent | undefined {
 	if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
-	const sessionId = identifier((data as Record<string, unknown>).sessionId);
+	const sessionId = nonBlankString((data as Record<string, unknown>).sessionId);
 	return sessionId === undefined ? undefined : { sessionId };
 }
 
@@ -155,9 +158,9 @@ export interface SubagentRecordData {
 function parseLifetimeUsage(value: unknown): SubagentLifetimeUsage | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
 	const usage = value as Record<string, unknown>;
-	const input = optionalFinite(usage.input);
-	const output = optionalFinite(usage.output);
-	const cacheWrite = optionalFinite(usage.cacheWrite);
+	const input = finiteComponent(usage.input);
+	const output = finiteComponent(usage.output);
+	const cacheWrite = finiteComponent(usage.cacheWrite);
 	if (input === undefined || output === undefined || cacheWrite === undefined) return undefined;
 	return { input, output, cacheWrite };
 }
@@ -166,21 +169,24 @@ function parseLifetimeUsage(value: unknown): SubagentLifetimeUsage | undefined {
  * Validate one persisted `subagents:record` payload.
  *
  * Returns `undefined` unless the payload is an object with non-blank `id` and `status` — the
- * two fields every reader keys on, and the writer always persists. Everything else gets a
- * documented default instead of being copied through:
+ * two fields every reader keys on, and the writer always persists. Everything else either keeps
+ * the writer's value or gets a documented default:
  *
+ * - `id`/`status` are rejected when whitespace-only but returned verbatim otherwise (no trimming:
+ *   callers join ids into file paths and compare them against session ids);
  * - `type` defaults to `"unknown"`, `description` to the record id;
- * - `startedAt` falls back to `fallbackStartedAt` (the entry timestamp at the call site),
- *   and to `0` when that fallback is not a finite number, so ordering never sees `NaN`;
- * - numeric fields are kept only when finite, `lifetimeUsage` only when all three
- *   components are finite numbers; unknown fields are dropped.
+ * - `startedAt` is kept whenever it is a number (`NaN` included, matching the writer's
+ *   `typeof === "number"` rule) and falls back to `fallbackStartedAt` only when it is not a number;
+ * - `completedAt`/`toolUses`/`lifetimeCost` follow the same `typeof === "number"` rule;
+ * - `lifetimeUsage` is kept only when `input`/`output`/`cacheWrite` are all finite numbers;
+ *   unknown fields are dropped.
  */
 export function parseSubagentRecordData(data: unknown, fallbackStartedAt: number): SubagentRecordData | undefined {
 	if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
 	const input = data as Record<string, unknown>;
-	const id = identifier(input.id);
+	const id = nonBlankString(input.id);
 	if (id === undefined) return undefined;
-	const status = identifier(input.status);
+	const status = nonBlankString(input.status);
 	if (status === undefined) return undefined;
 
 	const record: SubagentRecordData = {
@@ -188,16 +194,16 @@ export function parseSubagentRecordData(data: unknown, fallbackStartedAt: number
 		type: nonBlankString(input.type) ?? "unknown",
 		description: nonBlankString(input.description) ?? id,
 		status,
-		startedAt: optionalFinite(input.startedAt) ?? optionalFinite(fallbackStartedAt) ?? 0,
+		startedAt: optionalNumber(input.startedAt) ?? fallbackStartedAt,
 	};
 
 	const result = optionalString(input.result);
 	if (result !== undefined) record.result = result;
 	const error = optionalString(input.error);
 	if (error !== undefined) record.error = error;
-	const completedAt = optionalFinite(input.completedAt);
+	const completedAt = optionalNumber(input.completedAt);
 	if (completedAt !== undefined) record.completedAt = completedAt;
-	const toolUses = optionalFinite(input.toolUses);
+	const toolUses = optionalNumber(input.toolUses);
 	if (toolUses !== undefined) record.toolUses = toolUses;
 	const modelName = optionalString(input.modelName);
 	if (modelName !== undefined) record.modelName = modelName;
@@ -207,7 +213,7 @@ export function parseSubagentRecordData(data: unknown, fallbackStartedAt: number
 	if (outputFile !== undefined) record.outputFile = outputFile;
 	const lifetimeUsage = parseLifetimeUsage(input.lifetimeUsage);
 	if (lifetimeUsage !== undefined) record.lifetimeUsage = lifetimeUsage;
-	const lifetimeCost = optionalFinite(input.lifetimeCost);
+	const lifetimeCost = optionalNumber(input.lifetimeCost);
 	if (lifetimeCost !== undefined) record.lifetimeCost = lifetimeCost;
 	return record;
 }
