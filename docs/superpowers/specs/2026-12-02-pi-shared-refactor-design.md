@@ -309,9 +309,10 @@ import { contentText } from "@earendil-works/pi-ai";
 消费方登记从单一 `command` 扩展为两种探针：
 
 ```ts
-type Consumer =
-  | { dir: string; command: string }
-  | { dir: string; tools: string[] };
+type Consumer = { dir: string } & (
+  | { command: string; tools?: string[] }
+  | { command?: undefined; tools: string[] }
+);
 ```
 
 - 命令包继续使用 `get_commands`，要求命令来自隔离安装树。
@@ -321,7 +322,7 @@ type Consumer =
 - 未登记消费方、缺工具、错误来源、扩展加载错误和 probe 超时均失败。
 
 命令消费方：`pi-context-insight`、`pi-notify`、`pi-sandbox`、`pi-subagents`、`pi-vision-tools`。  
-工具消费方：`pi-ask-user`、`pi-coding-tools`、`pi-web-tools`。
+工具消费方：`pi-ask-user`、`pi-coding-tools`、`pi-web-tools`。`pi-vision-tools` 同时登记 `describe_image`，使第一批基础设施改动就真实覆盖工具探针。
 
 ### 9. 规范与文档更新
 
