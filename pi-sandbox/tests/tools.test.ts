@@ -507,6 +507,25 @@ describe("bash tool wiring", () => {
 			"--dev", "/dev", "--dev-bind-try", "/dev/nvidia0", "/dev/nvidia0", "--unshare-pid",
 		]);
 	});
+
+	it("非零退出 + 被限流：宿主返回 isError 结果而非 throw，限流标记与拒绝标记都随结果下发", async () => {
+		const { deps, child, spawnFn } = makeDeps();
+		const { bash } = createSandboxTools(deps);
+		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
+		drainProactiveEscalationBudget();
+		const p = bash.execute("call-rl-nonzero", {
+			command: "touch /etc/x",
+			sandbox_permissions: "danger-full-access", justification: "preemptive",
+		}, undefined, undefined, ctx as never) as Promise<{ content: { text: string }[] }>;
+		await vi.waitFor(() => { expect(spawnFn).toHaveBeenCalled(); });
+		child.stderr.write("touch: cannot touch '/etc/x': Read-only file system\n");
+		child.emit("close", 1, undefined);
+		const result = await p;
+		expect(ctx.ui.select).not.toHaveBeenCalled();
+		const text = result.content.map((c) => c.text).join("\n");
+		expect(text).toContain("file access denied under workspace-write mode");
+		expect(text).toContain("proactive escalation was rate-limited");
+	});
 });
 
 describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
