@@ -60,4 +60,8 @@ jobs:
               ;;
           esac
 
+      # 发布物检查：消费方发版前先把真实 tarball 装进隔离 agent 目录并用 pi 加载一次。
+      # 非消费方的目录会打印 skip 并成功；私有共享包 pi-shared 不参与发布，故不在此列。
+      - run: node scripts/check.ts packed-shared "${{ steps.info.outputs.dir }}"
+
       - run: pnpm --filter "${{ steps.info.outputs.dir }}" publish --provenance --no-git-checks --publish-wait-timeout 600000

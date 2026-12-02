@@ -165,10 +165,14 @@ export function windowsAclAvailability(hooks: RunnerHooks = {}): { node: string;
 }
 
 export function defaultProbeBwrap(timeoutMs: number): boolean {
-	const probe = spawnSync("bwrap", [...bwrapProfileArgs({ mode: "read-only", workspaceRoot: "/", gpuDevices: ["/dev/null"] }), "--", "true"], {
-		timeout: timeoutMs,
-		stdio: "ignore",
-	});
+	const probe = spawnSync(
+		"bwrap",
+		[...bwrapProfileArgs({ mode: "read-only", workspaceRoot: "/", gpuDevices: ["/dev/null"] }), "--", "true"],
+		{
+			timeout: timeoutMs,
+			stdio: "ignore",
+		},
+	);
 	return probe.status === 0;
 }
 

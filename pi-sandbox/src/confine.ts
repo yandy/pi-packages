@@ -55,11 +55,13 @@ export const DENIAL_SIGNATURES = {
 
 export const RUNNER_FAILURE_RULES = {
 	bwrap: [{ fatalSignatures: ["bwrap: "] }],
-	landlock: [{
-		allowedExitCodes: [LAUNCHER_FAILURE_EXIT],
-		fatalSignatures: [`${LAUNCHER_BIN}: `],
-		informationalLines: [`${LAUNCHER_BIN}: partial enforcement (older Landlock ABI)`],
-	}],
+	landlock: [
+		{
+			allowedExitCodes: [LAUNCHER_FAILURE_EXIT],
+			fatalSignatures: [`${LAUNCHER_BIN}: `],
+			informationalLines: [`${LAUNCHER_BIN}: partial enforcement (older Landlock ABI)`],
+		},
+	],
 	seatbelt: [{ fatalSignatures: ["sandbox-exec: "] }],
 	// 移植契约（Ruling 7）：exit 127 门控 + runner 前缀签名，避免把受限命令自己打印的
 	// 同名字样误判为 runner 失败（命令确实跑过时绝不判 runner 失败）。
@@ -76,9 +78,9 @@ export class UnsupportedWindowsShellError extends Error {
 	constructor(shell: string) {
 		super(
 			`[sandbox: ${shell} is not supported on Windows]\n` +
-			`pi-sandbox confines Windows commands through the powershell tool only; use the powershell tool instead of bash — the command was NOT executed.\n` +
-			`bash stays fail-closed on Windows: enabling it explicitly does not unconfine it.\n` +
-			`"danger-full-access" remains the only explicit bypass.`,
+				`pi-sandbox confines Windows commands through the powershell tool only; use the powershell tool instead of bash — the command was NOT executed.\n` +
+				`bash stays fail-closed on Windows: enabling it explicitly does not unconfine it.\n` +
+				`"danger-full-access" remains the only explicit bypass.`,
 		);
 		this.name = "UnsupportedWindowsShellError";
 	}

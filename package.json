@@ -1,6 +1,7 @@
 {
 	"name": "pi-packages",
 	"private": true,
+	"type": "module",
 	"license": "MIT",
 	"packageManager": "pnpm@12.23.0",
 	"engines": {
@@ -8,12 +9,15 @@
 	},
 	"scripts": {
 		"test": "pnpm -r --workspace-concurrency=1 --stream run test",
-		"typecheck": "pnpm -r run typecheck",
+		"typecheck": "pnpm -r run typecheck && tsc -p scripts/tsconfig.json",
 		"lint": "pnpm -r run lint",
 		"format": "pnpm -r run format",
-		"check:dev-deps": "node scripts/check-dev-deps.mjs",
-		"check:host-deps": "node scripts/check-host-deps.mjs",
-		"check:license": "node scripts/check-license.mjs"
+		"check": "node scripts/check.ts",
+		"check:dev-deps": "node scripts/check.ts dev-deps",
+		"check:host-deps": "node scripts/check.ts host-deps",
+		"check:shared-deps": "node scripts/check.ts shared-deps",
+		"check:packed-shared": "node scripts/check.ts packed-shared",
+		"check:license": "node scripts/check.ts license"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "catalog:",

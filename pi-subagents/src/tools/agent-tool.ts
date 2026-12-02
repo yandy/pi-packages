@@ -77,10 +77,7 @@ function buildTierGuidelines(tiers: ModelTierMap | undefined): string[] {
 	if (configured.length === 0) return [];
 	return [
 		"Choose a subagent's model by cost or capability when a task has a clear level: prefer a configured tier alias over a raw model name, and pass the tier name itself as model.",
-		...configured.map(
-			(tier) =>
-				`model: "${tier}" — ${MODEL_TIER_INTENTS[tier]}: ${MODEL_TIER_USE_FOR[tier]}.`,
-		),
+		...configured.map((tier) => `model: "${tier}" — ${MODEL_TIER_INTENTS[tier]}: ${MODEL_TIER_USE_FOR[tier]}.`),
 		"The model parameter description shows which real model backs each configured tier.",
 	];
 }

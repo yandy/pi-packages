@@ -74,8 +74,7 @@ export const BUILTIN_SERVERS: ServerSpec[] = [
 		resolve: resolveTypescriptNativeCommand,
 		extensions: TS_EXTENSIONS,
 		languageId: "typescript",
-		installHint:
-			"TypeScript 7+ in the project provides it (npm i -D typescript); the native LSP needs 'node' on PATH",
+		installHint: "TypeScript 7+ in the project provides it (npm i -D typescript); the native LSP needs 'node' on PATH",
 	},
 	{
 		id: "typescript-language-server",

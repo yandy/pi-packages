@@ -1,0 +1,32 @@
+{
+	"name": "@yandy0725/pi-shared",
+	"version": "0.0.0",
+	"private": true,
+	"description": "Private shared utilities for workspace extensions",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/yandy/pi-packages",
+		"directory": "pi-shared"
+	},
+	"type": "module",
+	"files": [
+		"src/"
+	],
+	"exports": {
+		"./model": "./src/model.ts"
+	},
+	"scripts": {
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome lint .",
+		"format": "biome format --write ."
+	},
+	"devDependencies": {
+		"@biomejs/biome": "catalog:",
+		"@types/node": "catalog:",
+		"typescript": "catalog:",
+		"vitest": "catalog:"
+	}
+}

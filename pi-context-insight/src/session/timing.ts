@@ -219,7 +219,9 @@ export function computeTiming(args: {
 		fastestTps: sortedTps.length > 0 ? (sortedTps.at(-1) ?? null) : null,
 		slowestTps: sortedTps[0] ?? null,
 		averageModelMs:
-			modelDurations.length > 0 ? modelDurations.reduce((sum, duration) => sum + duration, 0) / modelDurations.length : null,
+			modelDurations.length > 0
+				? modelDurations.reduce((sum, duration) => sum + duration, 0) / modelDurations.length
+				: null,
 		p95ModelMs:
 			sortedModelDurations.length > 0
 				? (sortedModelDurations[Math.ceil(sortedModelDurations.length * 0.95) - 1] ?? null)

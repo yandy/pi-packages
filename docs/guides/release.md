@@ -53,6 +53,18 @@ gh release create <pkg>-v<新版本号> --target $COMMIT \
 
 发布到：`@yandy0725/<pkg>@<新版本号>`（public access）
 
+## 私有共享包 `pi-shared`
+
+`pi-shared`（包名 `@yandy0725/pi-shared`）是 `private: true` 的内部库，**不独立发版**：它没有 release tag，`publish.yml` 的 tag 分支里也没有它，不要添加。
+
+- 共享代码随每个消费方版本进入各自的 tarball（消费方用 `devDependencies: "workspace:*"` + `bundleDependencies` 引入），用户只安装扩展本身，不需要也不应该访问共享包。
+- 改共享包等于改所有消费方：共享源码有变化时，每个实际引用它的包都要各发一个新版本，否则用户手里仍是旧副本。当前消费方是 `pi-subagents` 与 `pi-vision-tools`。
+- 发布前必须通过两套检查：
+  - `pnpm run check:shared-deps`：消费方的 `devDependencies: workspace:*` 与 `bundleDependencies` 成对存在，且没有把共享包写进普通 `dependencies`。
+  - `pnpm run check:packed-shared`：逐个消费方真实 `pnpm pack`、把产物装进隔离的 `PI_CODING_AGENT_DIR`，再用真实 `pi` 进程确认目标命令（`pi-subagents` → `subagents:settings`、`pi-vision-tools` → `vision`）由安装目录里的扩展注册。
+
+publish job 在 `pnpm publish` 之前自动跑 `node scripts/check.ts packed-shared <包目录>`（非消费方的目录会打印 skip 并成功）；本地发版前也应跑一次 `pnpm run check:shared-deps && pnpm run check:packed-shared`。
+
 ## 注意事项
 
 - `pnpm --filter <pkg> version` 在 monorepo 中不会自动 commit/tag（已用 `--no-git-tag-version`），需手动提交；它要求工作树无暂存改动，先提交代码再升版本号

@@ -41,9 +41,7 @@ export async function search(
 	const filtered = specifiedProvider ? src.filter((s) => s.name === specifiedProvider) : src;
 
 	if (specifiedProvider && filtered.length === 0) {
-		throw new Error(
-			`Unknown provider: ${specifiedProvider}. Available: ${src.map((s) => s.name).join(", ")}`,
-		);
+		throw new Error(`Unknown provider: ${specifiedProvider}. Available: ${src.map((s) => s.name).join(", ")}`);
 	}
 
 	for (const source of filtered) {

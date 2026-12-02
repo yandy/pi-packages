@@ -1,7 +1,12 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-redundant-type-constituents -- Pi SDK types are not fully exported; see upstream Pi SDK for type improvements */
 /**
  * Model resolution: exact match ("provider/modelId") with fuzzy fallback.
+ *
+ * Scoring, best-candidate selection and list formatting come from `@yandy0725/pi-shared/model`;
+ * this file keeps caller policy (available model set, registry lookup after exact matching,
+ * blank-query rejection and error wording).
  */
+import { findBestModelMatch, formatModelList, formatModelRef } from "@yandy0725/pi-shared/model";
 
 export interface ModelEntry {
 	id: string;
@@ -66,7 +71,7 @@ export function resolveModel(input: string, registry: ModelRegistry): any | stri
 	if (input.trim() === "") {
 		return noMatchError(input, all);
 	}
-	const availableSet = new Set(all.map((m) => `${m.provider}/${m.id}`.toLowerCase()));
+	const availableSet = new Set(all.map((m) => formatModelRef(m).toLowerCase()));
 
 	// 1. Exact match: "provider/modelId" — only if available (has auth)
 	const slashIdx = input.indexOf("/");
@@ -79,40 +84,9 @@ export function resolveModel(input: string, registry: ModelRegistry): any | stri
 		}
 	}
 
-	// 2. Fuzzy match against available models
-	const query = input.toLowerCase();
-
-	// Score each model: prefer exact id match > id contains > name contains > provider+id contains
-	let bestMatch: ModelEntry | undefined;
-	let bestScore = 0;
-
-	for (const m of all) {
-		const id = m.id.toLowerCase();
-		const name = m.name.toLowerCase();
-		const full = `${m.provider}/${m.id}`.toLowerCase();
-
-		let score = 0;
-		if (id === query || full === query) {
-			score = 100; // exact
-		} else if (id.includes(query) || full.includes(query)) {
-			score = 60 + (query.length / id.length) * 30; // substring, prefer tighter matches
-		} else if (name.includes(query)) {
-			score = 40 + (query.length / name.length) * 20;
-		} else if (
-			query
-				.split(/[\s\-/]+/)
-				.every((part) => id.includes(part) || name.includes(part) || m.provider.toLowerCase().includes(part))
-		) {
-			score = 20; // all parts present somewhere
-		}
-
-		if (score > bestScore) {
-			bestScore = score;
-			bestMatch = m;
-		}
-	}
-
-	if (bestMatch && bestScore >= 20) {
+	// 2. Fuzzy match against available models (the shared helper lowercases but does not trim for the caller)
+	const bestMatch = findBestModelMatch(input, all);
+	if (bestMatch) {
 		const found = registry.find(bestMatch.provider, bestMatch.id);
 		if (found) return found;
 	}
@@ -122,9 +96,5 @@ export function resolveModel(input: string, registry: ModelRegistry): any | stri
 }
 
 function noMatchError(input: string, all: ModelEntry[]): string {
-	const modelList = all
-		.map((m) => `  ${m.provider}/${m.id}`)
-		.sort()
-		.join("\n");
-	return `Model not found: "${input}".\n\nAvailable models:\n${modelList}`;
+	return `Model not found: "${input}".\n\nAvailable models:\n${formatModelList(all)}`;
 }
