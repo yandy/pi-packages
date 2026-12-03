@@ -197,6 +197,8 @@ pnpm run typecheck
 ./tests/e2e.sh
 ```
 
+`src/win32/*.js` 是纯 JavaScript：它有 lint（`biome lint` 已覆盖 `**/*.js`），但**没有类型检查**——`tsconfig.json` 只 include `src/**/*.ts`，且没有任何 TypeScript 模块导入它们（runner 是以 `node src/win32/runner.js` 独立进程启动的）。不要以为 `pnpm run typecheck` 覆盖了这些文件：它们的验证手段是 `pnpm test` 加上 Windows CI 套件。
+
 ### 用本地构建验证提权转发
 
 父会话可以用 `pi -e <path>` 直接加载本地 pi-sandbox，但 **`-e` 只影响父会话**：pi-subagents 为子会话另建资源加载器，子会话按 `agentDir` 与项目 `.pi/` **重新发现**扩展。若 `~/.pi/agent/settings.json` 里仍声明 `npm:@yandy0725/pi-sandbox`，子会话会加载发布版，转发会**静默失效**（子会话只报 `requires approval, but no approval channel is available`）。让父子两侧发现同一份构建：

@@ -59,6 +59,17 @@ export type CategoryId =
 	| "toolResults"
 	| "unattributed";
 
+/** Caps shared by the report assembly and its renderer, so the document shows what was cut. */
+export const USAGE_ROW_LIMIT = 200;
+
+/**
+ * Timeline geometry and row caps exist twice by necessity: the server renders SVG/HTML, the
+ * client redraws for its toggles. Both sides read these values, so the pair cannot drift.
+ */
+export const TIMELINE_MAX_STEPS = 4000;
+export const TIMELINE_TARGET_WIDTH = 1050;
+export const ROW_LIMIT = 200;
+
 export const CATEGORY_ORDER: readonly CategoryId[] = [
 	"systemBase",
 	"systemTools",

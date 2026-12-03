@@ -15,9 +15,6 @@ export function isStrictlyWider(effective: SandboxMode, requested: string): bool
 	return (WIDER_MODES[effective] ?? []).includes(requested as SandboxMode);
 }
 
-/** 封闭的提权目标词汇（read-only 是底线，不可作为目标）。 */
-export const ESCALATION_TARGETS = ["workspace-write", "danger-full-access"] as const;
-
 /**
  * 审批应答的逐字白名单。应答值来自扩展 UI / RPC 边界（宿主原样透传客户端的 `value`），
  * 所以只有这两个字面量有语义，其余任何运行时值（`"Allow"`、`null`、对象……）都必须 fail-closed。

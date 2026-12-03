@@ -31,7 +31,6 @@ a{color:var(--accent)}
 .card>h2::before{content:"";flex:0 0 auto;width:3px;height:14px;border-radius:2px;background:var(--accent)}
 .card>h3{margin:14px 0 8px;font-size:12px;font-weight:600;color:var(--dim)}
 .card-meta{margin-left:auto;display:flex;align-items:center;gap:6px;font-weight:400;font-size:11px;color:var(--dim)}
-.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;align-items:start}
 .split{display:grid;grid-template-columns:5fr 7fr;gap:20px;margin-top:16px;align-items:start}
 .split>div{min-width:0}
 
@@ -45,8 +44,6 @@ a{color:var(--accent)}
 /* donut + legend pairs */
 .donut-pair{display:flex;gap:20px;align-items:center;min-width:0}
 .donut-pair>.donut{flex:0 0 auto}
-.legend-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:2px 18px;flex:1 1 auto;min-width:0}
-.legend-grid.legend-2{grid-template-columns:repeat(2,minmax(0,1fr))}
 .legend.legend-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 18px}
 .legend-row{display:grid;grid-template-columns:9px minmax(0,1fr) auto auto minmax(0,64px);gap:8px;align-items:center;font-size:11.5px;padding:2px 0}
 .legend-row .bar{min-width:0}
@@ -80,8 +77,6 @@ a{color:var(--accent)}
 .chip.tone-err{color:var(--err);border-color:color-mix(in srgb,var(--err) 45%,var(--line))}
 .tag{display:inline-block;background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:0 5px;font-size:10.5px;color:var(--dim);margin-right:4px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
 .flag{color:var(--warn);font-size:11px}
-.badge{display:inline-block;padding:0 6px;border-radius:999px;font-size:10.5px;border:1px solid var(--line);color:var(--dim)}
-.badge.full{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 50%,var(--line))}
 
 /* stacks */
 .stack{display:flex;border-radius:4px;overflow:hidden;background:var(--surface-2);min-height:8px}
@@ -115,7 +110,6 @@ pre.body{white-space:pre-wrap;word-break:break-word;background:var(--surface-2);
 .member-card .kpi-value{font-size:16px}
 .clamp-2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .dim{color:var(--dim)}
-.hidden{display:none!important}
 [hidden]{display:none!important}
 .notes{font-size:12px;color:var(--dim);padding-left:18px}
 .notes li{margin:3px 0}

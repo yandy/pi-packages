@@ -10,13 +10,10 @@ function labelOf(report: InsightReport, member: { id: string; record?: { descrip
 	return description.length > 0 ? description : member.id;
 }
 
-const STATUS_KEY: Record<string, string> = {
-	completed: "family.status.completed",
-	error: "family.status.error",
-	stopped: "family.status.stopped",
-	aborted: "family.status.aborted",
-	untracked: "family.status.untracked",
-};
+/** Delegation status label key: `family.status.<status>`; unknown statuses fall back to the raw value. */
+function statusLabelKey(status: string): string {
+	return `family.status.${status}`;
+}
 
 export function renderFamily(report: InsightReport): string {
 	const lang = report.lang;
@@ -36,7 +33,7 @@ export function renderFamily(report: InsightReport): string {
 			const headline = used === null ? "—" : `${fmtTokens(used)} / ${window > 0 ? fmtTokens(window) : "—"}`;
 			return `<div class="member-card span-4" data-member="${esc(member.id)}" data-status="${member.status}">
 <div class="kpi-label">${esc(labelOf(report, member))}</div>
-<div class="member-tags">${chip({ text: member.record?.type ?? "?", i18n: undefined })}${chip({ text: t(lang, { key: STATUS_KEY[member.status] ?? member.status }) })}${member.depth > 1 ? chip({ text: `depth ${member.depth}` }) : ""}</div>
+<div class="member-tags">${chip({ text: member.record?.type ?? "?", i18n: undefined })}${chip({ text: t(lang, { key: statusLabelKey(member.status) }) })}${member.depth > 1 ? chip({ text: `depth ${member.depth}` }) : ""}</div>
 <div class="kpi-value">${esc(headline)}</div>
 <div class="kpi-sub">${t(lang, { key: "family.meta", params: { steps: member.steps, dur: member.durationMs === undefined ? "—" : fmtDuration(member.durationMs), tokens: fmtTokens(member.usage?.total ?? member.lifetimeTokens ?? 0) } })}</div>
 ${occupancy}
@@ -60,7 +57,7 @@ ${record?.modelName === undefined ? "" : `<div class="kpi-sub dim">${esc(record.
 			const briefCell = brief === "—" ? "—" : `<span class="clamp-2" title="${brief}">${brief}</span>`;
 			const resultCell =
 				result === "—" || result.startsWith("<span") ? result : `<span class="clamp-2" title="${result}">${result}</span>`;
-			return `<tr data-delegation="${esc(member.id)}" data-status="${member.status}"><td>${esc(labelOf(report, member))}</td><td>${esc(t(lang, { key: STATUS_KEY[member.status] ?? member.status }))}</td><td>${briefCell}</td><td>${resultCell}</td><td class="num">${fmtTokens(member.usage?.total ?? member.lifetimeTokens ?? 0)}</td><td class="num">${record?.toolUses ?? "—"}</td><td class="dim">${member.durationMs === undefined ? "—" : fmtDuration(member.durationMs)}</td><td class="num">${member.lifetimeCost === undefined ? "—" : fmtCostOf(member.lifetimeCost)}</td></tr>`;
+			return `<tr data-delegation="${esc(member.id)}" data-status="${member.status}"><td>${esc(labelOf(report, member))}</td><td>${esc(t(lang, { key: statusLabelKey(member.status) }))}</td><td>${briefCell}</td><td>${resultCell}</td><td class="num">${fmtTokens(member.usage?.total ?? member.lifetimeTokens ?? 0)}</td><td class="num">${record?.toolUses ?? "—"}</td><td class="dim">${member.durationMs === undefined ? "—" : fmtDuration(member.durationMs)}</td><td class="num">${member.lifetimeCost === undefined ? "—" : fmtCostOf(member.lifetimeCost)}</td></tr>`;
 		})
 		.join("");
 

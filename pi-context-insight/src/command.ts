@@ -15,6 +15,7 @@ import { renderTimelineSection } from "./render/timeline";
 import { renderTimingCard } from "./render/timing";
 import { renderTokens } from "./render/tokens";
 import { buildReport } from "./report";
+import { DETAIL_WINDOW_STEPS } from "./session/steps";
 
 export interface InsightArgs {
 	path?: string;
@@ -24,6 +25,14 @@ export interface InsightArgs {
 
 const USAGE = "usage: /insight [--short] [--lang en|zh] [output.html]";
 const HTML_BUDGET_BYTES = 16 * 1024 * 1024;
+
+/** Ordered degradation: shrink the per-step detail window, then the body caps. */
+const DEGRADATION_PHASES: ReadonlyArray<{ scale: number; detailSteps: number }> = [
+	{ scale: 1, detailSteps: DETAIL_WINDOW_STEPS },
+	{ scale: 0.5, detailSteps: DETAIL_WINDOW_STEPS },
+	{ scale: 0.25, detailSteps: 100 },
+	{ scale: 0, detailSteps: 30 },
+];
 
 export function parseInsightArgs(args: string): InsightArgs {
 	const tokens = args.trim().length === 0 ? [] : args.trim().split(/\s+/);
@@ -118,9 +127,11 @@ export async function runInsight(
 			detailSteps,
 			...(generatedAt === undefined ? {} : { generatedAt }),
 		});
-		const render = (withNotes: boolean): string =>
+		const render = (withBytesNote: boolean): string =>
 			renderDocument({
-				report: withNotes ? report : { ...report, truncation: report.truncation.filter((entry) => entry.kind !== "bytes") },
+				report: withBytesNote
+					? report
+					: { ...report, truncation: report.truncation.filter((entry) => entry.kind !== "bytes") },
 				body: bodyOf(report),
 				payload: buildPayload(report),
 				runtime: CLIENT_RUNTIME,
@@ -128,14 +139,10 @@ export async function runInsight(
 		return { report, render };
 	};
 
-	// Ordered degradation: shrink bodies, then the per-step detail window, then report it.
-	let current = build(1, 300);
+	const [initial, ...fallbacks] = DEGRADATION_PHASES;
+	let current = build(initial.scale, initial.detailSteps);
 	let html = current.render(false);
-	for (const phase of [
-		{ scale: 0.5, detailSteps: 300 },
-		{ scale: 0.25, detailSteps: 100 },
-		{ scale: 0, detailSteps: 30 },
-	]) {
+	for (const phase of fallbacks) {
 		if (Buffer.byteLength(html, "utf8") <= HTML_BUDGET_BYTES) break;
 		current = build(phase.scale, phase.detailSteps);
 		html = current.render(false);

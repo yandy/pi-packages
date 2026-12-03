@@ -1,3 +1,5 @@
+import { ROW_LIMIT, TIMELINE_MAX_STEPS, TIMELINE_TARGET_WIDTH } from "../model";
+
 export const CLIENT_RUNTIME = `
 (function () {
   "use strict";
@@ -11,7 +13,7 @@ export const CLIENT_RUNTIME = `
   };
   var GROUPS = ["systemBase", "toolDefinitions", "user", "injected", "skillInjections", "compaction", "answers", "toolCalls", "toolResults", "unattributed"];
   var CAT_ORDER = ["systemBase", "systemTools", "systemProject", "systemSkills", "systemDocs", "systemOther", "toolDefinitions", "user", "injected", "skillInjections", "compaction", "reasoning", "answers", "toolCalls", "toolResults"];
-  var ROW_LIMIT = 200;
+  var ROW_LIMIT = ${ROW_LIMIT};
 
   function visibleRows(rows, query) {
     var needle = String(query || "").toLowerCase();
@@ -40,11 +42,28 @@ export const CLIENT_RUNTIME = `
     return false;
   }
 
+  /**
+   * Expand a step's id ranges through an id -> item index, in id order. Pure, so the
+   * "same items as the old per-item range test" property can be asserted in tests.
+   */
+  function itemsInRanges(index, ranges) {
+    var out = [];
+    for (var r = 0; r < (ranges || []).length; r++) {
+      for (var id = ranges[r][0]; id <= ranges[r][1]; id++) {
+        var found = index[id];
+        if (found) out.push(found);
+      }
+    }
+    return out;
+  }
+
+  // Mirrors src/format.ts: the server-rendered and client-rendered numbers must be identical.
   function fmtTokens(value) {
     var n = Number(value);
     if (!isFinite(n)) return "—";
     var sign = n < 0 ? "-" : "";
     var abs = Math.abs(n);
+    if (abs >= 1000000000) return sign + (abs / 1000000000).toFixed(1) + "B";
     if (abs >= 1000000) return sign + (abs / 1000000).toFixed(1) + "M";
     if (abs >= 1000) return sign + (abs / 1000).toFixed(1) + "k";
     return sign + Math.round(abs);
@@ -58,15 +77,21 @@ export const CLIENT_RUNTIME = `
     return pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
   }
 
+  // Mirrors src/format.ts, including the four bands: ms, s, m+s, h+m.
   function fmtDuration(ms) {
     var value = Number(ms);
     if (!isFinite(value) || value <= 0) return "—";
     if (value < 1000) return Math.round(value) + "ms";
-    var seconds = value / 1000;
-    if (seconds < 60) return (seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)) + "s";
-    var minutes = Math.floor(seconds / 60);
-    var rest = Math.round(seconds - minutes * 60);
-    return minutes + "m" + (rest < 10 ? "0" : "") + rest + "s";
+    if (value < 60000) return (value / 1000).toFixed(1) + "s";
+    var totalSeconds = Math.round(value / 1000);
+    if (totalSeconds < 3600) {
+      var minutes = Math.floor(totalSeconds / 60);
+      var seconds = totalSeconds % 60;
+      return seconds === 0 ? minutes + "m" : minutes + "m" + seconds + "s";
+    }
+    var hours = Math.floor(totalSeconds / 3600);
+    var restMinutes = Math.floor((totalSeconds % 3600) / 60);
+    return restMinutes === 0 ? hours + "h" : hours + "h" + restMinutes + "m";
   }
 
   function groupLabelFor(dicts, lang, group) {
@@ -125,7 +150,7 @@ export const CLIENT_RUNTIME = `
    */
   function timelineGeometry(count) {
     var buckets = Math.max(1, count);
-    var barW = Math.max(6, Math.min(24, Math.floor(1050 / buckets)));
+    var barW = Math.max(6, Math.min(24, Math.floor(${TIMELINE_TARGET_WIDTH} / buckets)));
     var flagH = 26;
     var chartH = 150;
     var turnH = 24;
@@ -157,7 +182,7 @@ export const CLIENT_RUNTIME = `
    */
   function buildTimeline(allSteps, geo, opts) {
     var mode = opts.mode === "delta" ? "delta" : "total";
-    var cap = opts.cap || 4000;
+    var cap = opts.cap || ${TIMELINE_MAX_STEPS};
     var steps = allSteps.length > cap ? allSteps.slice(allSteps.length - cap) : allSteps;
     var firstStep = steps.length > 0 ? steps[0].i : 0;
     var buckets = bucketsFor(steps, opts.granularity);
@@ -257,11 +282,6 @@ export const CLIENT_RUNTIME = `
       data.labels.push({ x: 10 + l * (geo.barW + geo.gap) + geo.barW / 2, text: labelText });
     }
     return data;
-  }
-
-  function maxTokensOf(value) {
-    var n = Number(value);
-    return isFinite(n) ? n : 0;
   }
 
   function el(doc, name, attrs) {
@@ -369,24 +389,39 @@ export const CLIENT_RUNTIME = `
       return null;
     }
 
-    function itemsFor(step) {
-      var list = [];
-      if (!step || !step.details) return list;
-      for (var i = 0; i < payload.items.length; i++) {
-        if (inRanges(step.ranges, payload.items[i].id)) list.push(payload.items[i]);
+    /**
+     * id -> item，惰性建一次。步骤的 item 列表是累积上下文，几乎覆盖整个 payload；
+     * 每步再用 ranges 逐条判定要 O(items x ranges)，而这里展开 ranges 只需 O(该步 item 数)。
+     */
+    var itemIndex = null;
+    function itemsById() {
+      if (itemIndex === null) {
+        itemIndex = {};
+        for (var i = 0; i < payload.items.length; i++) itemIndex[payload.items[i].id] = payload.items[i];
       }
-      return list;
+      return itemIndex;
     }
 
-    function groupSums(step) {
+    /**
+     * 一步的展开结果（items、按组分类、按组 token 求和）缓存一份：切换步骤时索引行、面板与
+     * DNA 三方共用，先前各自扫描全表（计数还按组重复扫描十次）。
+     */
+    var groupedCache = null;
+    function groupedFor(step) {
+      if (!step) return null;
+      if (groupedCache !== null && groupedCache.step === step.i) return groupedCache;
+      var items = itemsInRanges(itemsById(), step.details ? step.ranges : []);
+      var byGroup = {};
       var sums = {};
-      for (var i = 0; i < payload.items.length; i++) {
-        var item = payload.items[i];
-        if (!inRanges(step.ranges, item.id)) continue;
-        var group = GROUP_OF[item.cat] || item.cat;
-        sums[group] = (sums[group] || 0) + item.tok;
+      for (var i = 0; i < items.length; i++) {
+        var group = GROUP_OF[items[i].cat] || items[i].cat;
+        var list = byGroup[group];
+        if (list === undefined) byGroup[group] = [items[i]];
+        else list.push(items[i]);
+        sums[group] = (sums[group] || 0) + items[i].tok;
       }
-      return sums;
+      groupedCache = { step: step.i, items: items, byGroup: byGroup, sums: sums };
+      return groupedCache;
     }
 
     function groupDeltas(step) {
@@ -403,7 +438,7 @@ export const CLIENT_RUNTIME = `
     function redrawTimeline() {
       var svg = doc.querySelector("[data-timeline-svg]");
       if (!svg) return;
-      var cap = 4000;
+      var cap = ${TIMELINE_MAX_STEPS};
       var visible = payload.steps.length > cap ? payload.steps.slice(payload.steps.length - cap) : payload.steps;
       var bucketCount = state.granularity === "turn" ? turnBuckets(visible).length : visible.length;
       var geo = timelineGeometry(bucketCount);
@@ -548,7 +583,7 @@ export const CLIENT_RUNTIME = `
 
     function renderCategoryRows(step) {
       var rows = doc.querySelectorAll("[data-cat-index]");
-      var sums = step && step.details ? groupSums(step) : (step ? step.sums : {});
+      var sums = step && step.details ? groupedFor(step).sums : (step ? step.sums : {});
       var deltas = groupDeltas(step);
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i];
@@ -572,10 +607,9 @@ export const CLIENT_RUNTIME = `
     }
 
     function countItems(step, group) {
-      var count = 0;
-      var list = itemsFor(step);
-      for (var i = 0; i < list.length; i++) if ((GROUP_OF[list[i].cat] || list[i].cat) === group) count += 1;
-      return count;
+      var grouped = groupedFor(step);
+      if (grouped === null || !grouped.byGroup[group]) return 0;
+      return grouped.byGroup[group].length;
     }
 
     function catLabel(cat) {
@@ -667,7 +701,8 @@ export const CLIENT_RUNTIME = `
         container.appendChild(panel);
         return;
       }
-      var items = itemsFor(step);
+      var grouped = groupedFor(step);
+      var items = grouped.items;
       if (items.length === 0) {
         var empty = el(doc, "p", { class: "dim" });
         empty.setAttribute("data-empty", "browser");
@@ -678,8 +713,7 @@ export const CLIENT_RUNTIME = `
       }
       for (var g = 0; g < GROUPS.length; g++) {
         var group = GROUPS[g];
-        var groupItems = [];
-        for (var i = 0; i < items.length; i++) if ((GROUP_OF[items[i].cat] || items[i].cat) === group) groupItems.push(items[i]);
+        var groupItems = grouped.byGroup[group] || [];
         if (groupItems.length === 0) continue;
         var heading = el(doc, "h4", {});
         heading.setAttribute("data-cat-section", group);
@@ -708,7 +742,7 @@ export const CLIENT_RUNTIME = `
       var list = doc.querySelector("[data-dna-list]");
       if (!list || !step) return;
       while (list.firstChild) list.removeChild(list.firstChild);
-      var items = itemsFor(step);
+      var items = groupedFor(step).items;
       for (var i = items.length - 1; i >= 0; i--) {
         var item = items[i];
         var row = el(doc, "div", { class: "item-row" });
@@ -920,6 +954,7 @@ export const CLIENT_RUNTIME = `
       visibleRows: visibleRows,
       nextIndex: nextIndex,
       resolveLang: resolveLang,
+      itemsInRanges: itemsInRanges,
       buildTimeline: buildTimeline,
       timelineGeometry: timelineGeometry,
       turnBuckets: turnBuckets,

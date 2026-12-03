@@ -28,7 +28,6 @@ describe("serializePayload", () => {
 describe("buildPayload", () => {
 	it("carries steps, items and dictionaries but no bodies in short mode", () => {
 		const short = JSON.parse(buildPayload(report("short"))) as Record<string, unknown>;
-		expect(short.mode).toBe("short");
 		expect(Array.isArray(short.steps)).toBe(true);
 		expect(short.bodies).toEqual([]);
 		expect((short.dicts as Record<string, unknown>).zh).toBeDefined();

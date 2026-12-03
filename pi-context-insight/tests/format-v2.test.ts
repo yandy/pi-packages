@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fmtClock, fmtCost, fmtDuration, fmtPercent, fmtShare, fmtTokens } from "../src/format";
+import { fmtClock, fmtCost, fmtDuration, fmtShare, fmtTokens } from "../src/format";
 
 describe("format v2", () => {
 	it("formats tokens with k/M suffixes and never emits NaN", () => {
@@ -20,9 +20,7 @@ describe("format v2", () => {
 		expect(fmtClock(Date.UTC(2026, 0, 2, 3, 4, 5))).toMatch(/^\d{2}:\d{2}:\d{2}$/);
 		expect(fmtClock(Number.NaN)).toBe("—");
 	});
-	it("formats percent, share and cost", () => {
-		expect(fmtPercent(12.344)).toBe("12.3%");
-		expect(fmtPercent(null)).toBe("—");
+	it("formats share and cost", () => {
 		expect(fmtShare(0, 0)).toBe("—");
 		expect(fmtShare(1, 3)).toBe("33.3%");
 		expect(fmtCost(0.00123)).toBe("$0.0012");

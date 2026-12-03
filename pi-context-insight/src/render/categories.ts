@@ -1,25 +1,23 @@
 import { t } from "../i18n";
 import type { CategoryId, Lang } from "../model";
 
-export const CATEGORY_LABEL_KEY: Record<CategoryId, string> = {
-	systemBase: "cat.systemBase",
-	systemTools: "cat.systemTools",
-	systemProject: "cat.systemProject",
-	systemSkills: "cat.systemSkills",
-	systemDocs: "cat.systemDocs",
-	systemOther: "cat.systemOther",
-	toolDefinitions: "cat.toolDefinitions",
-	user: "cat.user",
-	injected: "cat.injected",
-	skillInjections: "cat.skillInjections",
-	compaction: "cat.compaction",
-	reasoning: "cat.reasoning",
-	answers: "cat.answers",
-	toolCalls: "cat.toolCalls",
-	toolResults: "cat.toolResults",
-	unattributed: "cat.unattributed",
-};
+/**
+ * Label key of a category: the dictionary is keyed `cat.<id>` for every `CategoryId`
+ * (`tests/i18n-keys.test.ts` asserts all of them exist), so the map lives in the id type
+ * instead of a 16-line table that could drift.
+ */
+export function categoryLabelKey(id: CategoryId): string {
+	return `cat.${id}`;
+}
+
+/**
+ * Label key of a browser group: groups reuse the category label except the base group,
+ * which has its own label because it aggregates six system categories.
+ */
+export function groupLabelKey(group: CategoryId): string {
+	return group === "systemBase" ? "browser.system" : `cat.${group}`;
+}
 
 export function categoryLabel(lang: Lang, id: CategoryId): string {
-	return t(lang, { key: CATEGORY_LABEL_KEY[id] });
+	return t(lang, { key: categoryLabelKey(id) });
 }

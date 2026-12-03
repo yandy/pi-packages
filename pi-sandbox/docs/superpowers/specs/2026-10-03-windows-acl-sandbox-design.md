@@ -109,7 +109,9 @@ pi 进程（不受限）
  └─ fence.ts（write/edit 进程内围栏）     ← 与 runner 共用 writableRoots 推导
 ```
 
-`.js` 是硬约束：扩展安装后位于 `~/.pi/agent/npm/node_modules/...`，Node 拒绝为 node_modules 内的 `.ts` 做类型剥离。TS 侧通过 `allowJs` 引用，JSDoc 提供类型。
+`.js` 是硬约束：扩展安装后位于 `~/.pi/agent/npm/node_modules/...`，Node 拒绝为 node_modules 内的 `.ts` 做类型剥离。
+
+TypeScript 侧因此**不引用**这些模块（runner 是以 `node src/win32/runner.js` 独立启动的进程，不是 import 关系；`tsconfig.json` 的 `allowJs` 已删除，它从未把任何 `.js` 放进编译程序）。它们的静态检查只有 `biome lint`（`linter.includes` 覆盖 `**/*.js`）；`checkJs` 未启用，原因是绑定表在 koffi 侧只是普通对象，需要先补一份类型面。见 `README.md` 的 Development 一节。
 
 ### 4.2 三层隔离（每层关闭一个具体漏洞，缺一不可）
 

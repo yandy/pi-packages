@@ -151,9 +151,8 @@ export function confine(
 	// 不可解析即 fail-closed 抛 SandboxUnavailableError，绝不构造跑不起来的 argv。
 	let availability: { node: string; runner: string } | undefined;
 	if (selected.runner === "windows-acl") {
-		const hooks = opts.hooks ?? {};
-		const injectedRung = hooks.windowsAclRung;
-		availability = injectedRung !== undefined ? injectedRung() : windowsAclAvailability(hooks);
+		// 注入即权威：windowsAclRung 存在时 windowsAclAvailability 首行直接返回其结论。
+		availability = windowsAclAvailability(opts.hooks ?? {});
 		if (availability === undefined) {
 			throw new SandboxUnavailableError(
 				mode,

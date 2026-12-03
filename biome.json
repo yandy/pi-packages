@@ -5,7 +5,8 @@
 		"indentStyle": "tab",
 		"indentWidth": 1,
 		"lineWidth": 120,
-		"lineEnding": "lf"
+		"lineEnding": "lf",
+		"includes": ["**/*.ts", "**/*.json"]
 	},
 	"javascript": {
 		"formatter": {
@@ -17,6 +18,7 @@
 	},
 	"linter": {
 		"enabled": true,
+		"includes": ["**/*.ts", "**/*.js", "**/*.json"],
 		"rules": {
 			"preset": "recommended",
 			"style": { "noUnusedTemplateLiteral": "off" },
@@ -30,5 +32,5 @@
 			}
 		}
 	},
-	"files": { "includes": ["**/*.ts", "**/*.json", "!**/tests/**"], "ignoreUnknown": true }
+	"files": { "includes": ["**/*.ts", "**/*.js", "**/*.json", "!**/tests/**"], "ignoreUnknown": true }
 }

@@ -46,13 +46,6 @@ export function requireKoffi() {
 	return cachedKoffi;
 }
 
-/**
- * Return the lazily loaded koffi module (Task 6 seam for record allocation).
- * @returns {object} the koffi module.
- */
-export function koffiLib() {
-	return requireKoffi();
-}
 
 let cachedTypes;
 
@@ -66,7 +59,7 @@ let cachedTypes;
  */
 export function ffiTypes() {
 	if (cachedTypes !== undefined) return cachedTypes;
-	const koffi = koffiLib();
+	const koffi = requireKoffi();
 	const PVOID = koffi.pointer("void");
 	const PPVOID = koffi.pointer(PVOID);
 	const PUINT32 = koffi.pointer("uint32");
@@ -181,15 +174,6 @@ export function allocOverlapped() {
 	return allocBytes(32);
 }
 
-/**
- * Release native memory returned by `allocBytes`/`allocPtrSlot`/`allocUint32`
- * before garbage collection would. Do not call it on handles or on memory
- * owned by Win32 (use `LocalFree` for LocalAlloc output).
- * @param {bigint} ptr - pointer allocated by this module.
- */
-export function freeNative(ptr) {
-	requireKoffi().free(ptr);
-}
 
 /**
  * Decode a pointer out-parameter.
@@ -327,7 +311,7 @@ function formatMessageText(formatMessageW, code) {
  * @returns {object} the flat binding table.
  */
 function allBindings(kernel32, advapi32, bind) {
-	const koffi = koffiLib();
+	const koffi = requireKoffi();
 	const { PVOID, PPVOID, PUINT32, STARTUPINFOW, PROCESS_INFORMATION } = ffiTypes();
 	const formatMessageW = bind(kernel32, "FormatMessageW", "uint32", [
 		"uint32",
@@ -444,7 +428,7 @@ function createBindings() {
 	if (process.platform !== "win32") {
 		throw new Error("win32 ffi: the Win32 binding table is only available on win32 hosts");
 	}
-	const koffi = koffiLib();
+	const koffi = requireKoffi();
 	const kernel32 = koffi.load("kernel32.dll");
 	const advapi32 = koffi.load("advapi32.dll");
 	// The reference binders pass '__stdcall' explicitly; koffi ignores the
@@ -475,7 +459,7 @@ export function win32() {
  * Resolve the cached Win32 binding table synchronously.
  * @returns {object} kernel32/advapi32 bindings plus helpers.
  */
-export function win32Sync() {
+export function win32SyncBindings() {
 	return bindings();
 }
 

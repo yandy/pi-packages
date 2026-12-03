@@ -1,11 +1,10 @@
 import { formatModelRef } from "@yandy0725/pi-shared/model";
 import { fmtCost, fmtDuration, fmtShare, fmtTokens } from "../format";
 import { t } from "../i18n";
+import { USAGE_ROW_LIMIT } from "../model";
 import type { InsightReport } from "../report";
 import { esc } from "./escape";
 import { chip, i18nAttrs, microbar, section } from "./layout";
-
-const USAGE_ROW_LIMIT = 200;
 
 function kpi(labelKey: string, value: string, sub: string, key: string, lang: InsightReport["lang"]): string {
 	return `<div class="kpi" data-kpi="${key}"><div class="kpi-label" data-i18n="${labelKey}">${esc(t(lang, { key: labelKey }))}</div><div class="kpi-value">${esc(value)}</div><div class="kpi-sub">${sub}</div></div>`;
@@ -106,16 +105,17 @@ export function renderOverview(report: InsightReport): string {
 		.map(([key, value]) => `<dt data-i18n="${key}">${esc(t(lang, { key }))}</dt><dd>${value}</dd>`)
 		.join("")}</dl>`;
 
-	const rows = report.usageRows
+	const usageItems = report.usage.items;
+	const rows = usageItems
 		.slice(0, USAGE_ROW_LIMIT)
 		.map(
-			(row) =>
-				`<tr><td>${esc(row.timestamp)}</td><td>${esc(row.source)}</td><td>${esc(row.provider && row.model ? formatModelRef({ provider: row.provider, id: row.model }) : "—")}</td><td class="num">${fmtTokens(row.input + row.cacheRead + row.cacheWrite)}</td><td class="num">${fmtTokens(row.output)}</td><td class="num">${fmtCost(row.cost)}</td></tr>`,
+			(item) =>
+				`<tr><td>${esc(item.timestamp)}</td><td>${esc(item.source)}</td><td>${esc(item.provider && item.model ? formatModelRef({ provider: item.provider, id: item.model }) : "—")}</td><td class="num">${fmtTokens(item.usage.input + item.usage.cacheRead + item.usage.cacheWrite)}</td><td class="num">${fmtTokens(item.usage.output)}</td><td class="num">${fmtCost(item.usage.cost.total)}</td></tr>`,
 		)
 		.join("");
 	const omitted =
-		report.usageRows.length > USAGE_ROW_LIMIT
-			? `<p class="dim">${t(lang, { key: "common.omitted", params: { count: report.usageRows.length - USAGE_ROW_LIMIT } })}</p>`
+		usageItems.length > USAGE_ROW_LIMIT
+			? `<p class="dim">${t(lang, { key: "common.omitted", params: { count: usageItems.length - USAGE_ROW_LIMIT } })}</p>`
 			: "";
 
 	const body = `<div class="kpis">${kpis}</div>
@@ -123,7 +123,7 @@ export function renderOverview(report: InsightReport): string {
 <div data-block="session"><h3 ${i18nAttrs("overview.session")}>${t(lang, { key: "overview.session" })}</h3>${sessionFacts}</div>
 <div data-block="byModel"><h3 ${i18nAttrs("overview.byModel")}>${t(lang, { key: "overview.byModel" })}</h3><table><thead><tr><th ${i18nAttrs("table.model")}>${t(lang, { key: "table.model" })}</th><th class="num">prompt</th><th class="num">output</th><th class="num">total</th><th class="num" ${i18nAttrs("table.cacheHit")}>${t(lang, { key: "table.cacheHit" })}</th><th class="num" ${i18nAttrs("table.cost")}>${t(lang, { key: "table.cost" })}</th><th></th></tr></thead><tbody>${modelRows}</tbody></table></div>
 </div>
-<details><summary>${t(lang, { key: "overview.usageRows", params: { count: report.usageRows.length } })}</summary>
+<details><summary>${t(lang, { key: "overview.usageRows", params: { count: usageItems.length } })}</summary>
 <table><thead><tr><th>${t(lang, { key: "table.time" })}</th><th>${t(lang, { key: "table.source" })}</th><th>${t(lang, { key: "table.model" })}</th><th class="num">prompt</th><th class="num">output</th><th class="num">${t(lang, { key: "table.cost" })}</th></tr></thead><tbody>${rows}</tbody></table>${omitted}</details>`;
 
 	return section({ id: "overview", titleKey: "overview.title", lang, body });

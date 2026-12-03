@@ -52,7 +52,7 @@ function fail(detail) {
 export function parseArgs(raw) {
 	let workspace;
 	let temp;
-	let writables = [];
+	const writables = [];
 	let mode;
 	let index = 0;
 	for (; index < raw.length; index++) {

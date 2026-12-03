@@ -23,12 +23,13 @@ export interface TimingReport {
 	estimated: { model: boolean; tool: boolean };
 }
 
-export interface ExecutionLite {
+/** The subset of a tool execution the timing pass reads; any wider execution record fits. */
+export type TimedExecution = {
 	name: string;
 	nested: boolean;
 	durationMs?: number;
 	durationEstimated: boolean;
-}
+};
 
 export function stepOutputTps(step: Pick<Step, "actual" | "durationMs">): number | null {
 	const output = step.actual?.output;
@@ -112,7 +113,7 @@ function idleWithin(
 export function computeTiming(args: {
 	entries: readonly SessionEntry[];
 	steps: Step[];
-	executions: readonly ExecutionLite[];
+	executions: readonly TimedExecution[];
 }): TimingReport {
 	const { entries, steps, executions } = args;
 	const beats = beatsOf(entries);

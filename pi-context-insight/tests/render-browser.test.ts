@@ -4,6 +4,7 @@ import { buildReport } from "../src/report";
 import { fakeContext } from "./helpers/ctx";
 import {
 	assistantEntry,
+	contextEditEntry,
 	customMessageEntry,
 	resetEntryIds,
 	systemEntry,
@@ -43,6 +44,31 @@ describe("renderBrowser", () => {
 		expect(html).toContain("data-browser-step");
 		const cats = [...html.matchAll(/data-cat-row="([^"]+)"/g)].map((match) => match[1]);
 		expect(cats).toEqual(["systemBase", "toolDefinitions", "user", "injected", "skillInjections", "compaction", "answers", "toolCalls", "toolResults", "unattributed"]);
+	});
+	it("index counts cover exactly the rendered step's items, including sparse ranges", () => {
+		resetEntryIds();
+		const entries: unknown[] = [systemEntry({ sections: { preamble: "base" }, timestamp: 0 })];
+		// 隔一轮删掉一条 user 消息：上下文保留后 item id 出现空洞，ranges 不再是一段。
+		for (let i = 0; i < 6; i++) {
+			const user = userEntry(`q${i}`, i * 10 + 1);
+			entries.push(user);
+			entries.push(
+				assistantEntry({
+					content: [toolCall(`c${i}`, "read", { path: `f${i}` })],
+					usage: usage(100, 10, 0, 0, 0.1),
+					timestamp: i * 10 + 2,
+				}),
+			);
+			entries.push(toolResultEntry({ toolCallId: `c${i}`, toolName: "read", content: `b${i}`, timestamp: i * 10 + 3 }));
+			if (i % 2 === 1) entries.push(contextEditEntry((user as { id: string }).id, null, i * 10 + 4));
+		}
+		const r = buildReport(fakeContext({ entries: entries as never }), { mode: "full", lang: "en" });
+		const step = r.steps.at(-1);
+		if (step === undefined) throw new Error("expected a step");
+		expect(step.itemRanges.length).toBeGreaterThan(1);
+		const inStep = r.items.filter((item) => step.itemRanges.some(([start, end]) => item.id >= start && item.id <= end));
+		const counts = [...renderBrowser(r).matchAll(/data-count="(\d+)"/g)].map((match) => Number(match[1]));
+		expect(counts.reduce((sum, count) => sum + count, 0)).toBe(inStep.length);
 	});
 	it("renders the latest step panel with item rows", () => {
 		const r = report();

@@ -96,6 +96,8 @@ export interface SandboxToolDeps {
 }
 
 const workspaceRootCache = new Map<string, string>();
+/** 缓存上限：长进程会见到很多会话 cwd（子会话可带自己的 cwd），满了整体清空重建即可（realpath 一次）。 */
+const WORKSPACE_ROOT_CACHE_LIMIT = 64;
 
 /** C2（spec §9）：pi 从不 chdir，会话 cwd 只经 execute 的 ctx.cwd 可达——
  *  围栏根逐调用从它派生（模块级缓存，进程内共享），不再冻结在 activate 时的 process.cwd()。 */
@@ -103,6 +105,7 @@ function workspaceRootFor(rawCwd: string): string {
 	let root = workspaceRootCache.get(rawCwd);
 	if (root === undefined) {
 		root = canonicalPath(rawCwd);
+		if (workspaceRootCache.size >= WORKSPACE_ROOT_CACHE_LIMIT) workspaceRootCache.clear();
 		workspaceRootCache.set(rawCwd, root);
 	}
 	return root;
@@ -258,8 +261,7 @@ export async function resolveCall(
 		// 未命中才走主动轨：先解析一次审批通道，无通道交给 approveEscalation 抛既有 fail-closed 错误
 		// （不扣额度）；有通道才扣款。
 		const sessionId = readSessionId(ctx);
-		const denied =
-			sessionId !== null && getDenialLedger().consume(sessionId, subject === "command" ? "command" : "operation");
+		const denied = sessionId !== null && getDenialLedger().consume(sessionId, subject);
 		if (!denied) {
 			channel = approvalChannelFor(ctx, signal, deps);
 			if (channel.hasUI) {
@@ -283,18 +285,6 @@ export async function resolveCall(
 		channel ?? approvalChannelFor(ctx, signal, deps),
 	);
 	return { mode, escalated: mode !== effective, rateLimitedEscalation: false };
-}
-
-/** 兼容包装：既有调用方与判例按裸 mode 断言（一次性提权语义不变，Review Focus #5）。 */
-export async function resolveCallMode(
-	params: EscalationParams,
-	ctx: ToolCtxLike,
-	deps: SandboxToolDeps,
-	subject: "command" | "operation",
-	summary: () => string,
-	signal?: AbortSignal,
-): Promise<SandboxMode> {
-	return (await resolveCall(params, ctx, deps, subject, summary, signal)).mode;
 }
 
 /** 对象 spread 保留 base schema 的自有 options，避免重建时丢键。 */
@@ -383,8 +373,9 @@ function stripEscalation(params: Record<string, unknown>) {
 /** fence 移到 ops 层（Ruling 14）：pi execute 用 resolveToCwd 解析后把 absolutePath 传给 ops，
  *  围栏检查的就是将被写入的同一字符串——与落盘构造性一致，杜绝 ~/、@/、file:// 解析分歧绕过。
  *  readFile/access 是读操作，不设围栏（所有模式读全放行）。 */
-function createFencedWriteOps(policy: FencePolicy, onDenial?: () => void): WriteOperations {
-	const guard = (path: string): void => {
+/** 围栏守卫：写类操作落盘前判定，拒绝时先记账再原样上抛。读操作不设围栏（所有模式读全放行）。 */
+function fenceGuard(policy: FencePolicy, onDenial?: () => void): (path: string) => void {
+	return (path) => {
 		try {
 			assertWriteAllowed(path, policy);
 		} catch (error) {
@@ -392,6 +383,12 @@ function createFencedWriteOps(policy: FencePolicy, onDenial?: () => void): Write
 			throw error;
 		}
 	};
+}
+
+/** fence 移到 ops 层（Ruling 14）：pi execute 用 resolveToCwd 解析后把 absolutePath 传给 ops，
+ *  围栏检查的就是将被写入的同一字符串——与落盘构造性一致，杜绝 ~/、@/、file:// 解析分歧绕过。 */
+function createFencedWriteOps(policy: FencePolicy, onDenial?: () => void): WriteOperations {
+	const guard = fenceGuard(policy, onDenial);
 	return {
 		writeFile: async (path, content) => {
 			guard(path);
@@ -405,14 +402,7 @@ function createFencedWriteOps(policy: FencePolicy, onDenial?: () => void): Write
 }
 
 function createFencedEditOps(policy: FencePolicy, onDenial?: () => void): EditOperations {
-	const guard = (path: string): void => {
-		try {
-			assertWriteAllowed(path, policy);
-		} catch (error) {
-			if (error instanceof FenceDenialError) onDenial?.();
-			throw error;
-		}
-	};
+	const guard = fenceGuard(policy, onDenial);
 	return {
 		readFile: (path) => fsReadFile(path),
 		access: (path) => fsAccess(path, constants.R_OK | constants.W_OK),
@@ -421,6 +411,39 @@ function createFencedEditOps(policy: FencePolicy, onDenial?: () => void): EditOp
 			await fsWriteFile(path, content, "utf-8");
 		},
 	};
+}
+
+/** 一次工具调用解析出的全部上下文（见 prepareCall）。 */
+interface PreparedCall extends ResolvedCall {
+	sessionCwd: string;
+	workspaceRoot: string;
+	sessionId: string | null;
+	config: SandboxConfig;
+	tempRoot: string;
+}
+
+/**
+ * 元数据装饰（四个工具逐字相同）：label 后缀、description 附加、三条共享 rules（pi 按字符串去重，
+ * 所以只付一份）、提权参数 schema，以及 prepareArguments 串联（base 钩子在前、占位符剥离在后）。
+ */
+interface ToolMetadata {
+	label: string;
+	description: string;
+	parameters: TSchema;
+	promptGuidelines?: readonly string[];
+	prepareArguments?: (args: unknown) => unknown;
+}
+
+function decorateTool<T extends ToolMetadata>(base: T): T {
+	// 返回值按 T 收窄：extendParams 只保证 base schema 的键仍在，具体 schema 类型由宿主定义。
+	return {
+		...base,
+		label: `${base.label} (sandboxed)`,
+		description: escalationDescription(base.description),
+		promptGuidelines: [...(base.promptGuidelines ?? []), TEMP_GUIDELINE, ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
+		parameters: extendParams(base.parameters),
+		prepareArguments: withPlaceholderStripping(base.prepareArguments),
+	} as T;
 }
 
 export function createSandboxTools(deps: SandboxToolDeps) {
@@ -444,6 +467,67 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	// I2 fail-safe：构造抛错降级为“无 pwsh 覆盖”，绝不冒泡出 createSandboxTools（fail-open 防线）。
 	const basePowerShell = buildHostPowerShellBase(createHostPowerShell, deps.cwd);
 
+	/**
+	 * 一次调用的公共前导：会话 cwd → 围栏根 → 生效模式（含双轨准入）→ 会话 temp 根。
+	 * 顺序是契约：temp 根在 resolveCall **之后** ensure，被拒的提权请求不创建目录。
+	 */
+	async function prepareCall(
+		params: Record<string, unknown>,
+		ctx: ExtensionToolContext,
+		subject: "command" | "operation",
+		summary: () => string,
+		signal: AbortSignal | undefined,
+	): Promise<PreparedCall> {
+		const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
+		const workspaceRoot = workspaceRootFor(sessionCwd);
+		const sessionId = readSessionId(ctx);
+		const config = configForCall(deps);
+		const resolved = await resolveCall(params as EscalationParams, ctx, deps, subject, summary, signal);
+		const tempRoot = deps.sessionTemp.ensure(sessionId);
+		return { sessionCwd, workspaceRoot, sessionId, config, tempRoot, ...resolved };
+	}
+
+	/** 真实沙箱拒绝时记账：denial 快速通道据此放行同一会话的下一笔同类提权。 */
+	const denialRecorder = (prepared: PreparedCall, kind: "command" | "operation") => {
+		const sessionId = prepared.sessionId;
+		return sessionId === null ? undefined : () => getDenialLedger().record(sessionId, kind);
+	};
+
+	/** 命令类工具的可写根与 runner 选择；M3：配置了自定义 runnerCommand 时跳过链探测。 */
+	function shellOptions(prepared: PreparedCall, subject: "command" | "operation") {
+		return {
+			mode: prepared.mode,
+			workspaceRoot: prepared.workspaceRoot,
+			tempRoot: prepared.tempRoot,
+			extraRoots: extraRootsForCall(deps, prepared.workspaceRoot, prepared.config, prepared.mode),
+			selected:
+				prepared.mode === "danger-full-access" || (prepared.config.runnerCommand?.length ?? 0) > 0
+					? undefined
+					: (deps.selected ?? selectRunner(prepared.config.probeTimeoutMs, deps.hooks)),
+			platform,
+			runnerCommand: prepared.config.runnerCommand,
+			runnerFailureSignatures: prepared.config.runnerFailureSignatures,
+			probeTimeoutMs: prepared.config.probeTimeoutMs,
+			hooks: deps.hooks,
+			spawnFn: deps.spawnFn,
+			onDenial: denialRecorder(prepared, subject),
+		};
+	}
+
+	/** 文件类工具与围栏共用同一份可写根推导，防止围栏与授予语义漂移。 */
+	const fencePolicyOf = (prepared: PreparedCall): FencePolicy => ({
+		mode: prepared.mode,
+		workspaceRoot: prepared.workspaceRoot,
+		tempRoot: prepared.tempRoot,
+		extraRoots: extraRootsForCall(deps, prepared.workspaceRoot, prepared.config, prepared.mode),
+	});
+
+	/** 结算：按需追加"已批准提权"或"额度耗尽"标记；其余字段原样保留。 */
+	const settle = <T>(result: AgentToolResult<T>, prepared: PreparedCall): AgentToolResult<T> => {
+		if (prepared.rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, prepared.mode);
+		return prepared.escalated ? withEscalationNote(result, prepared.mode) : result;
+	};
+
 	// Windows 工具装配（spec D3）：win32 上 bash 必须是“注册但模型不可达”。
 	// `defaultActive: false` 不能达成这个约束：`agent-session.js` 的 `_buildRuntime` 把内建默认激活名设为
 	// ["read","bash","edit","write"]（不含其他扩展工具），`_refreshToolRegistry` 又让扩展工具按名覆盖内建定义；
@@ -455,18 +539,8 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	// 同时**绝不能**“win32 上不注册 bash”：不注册就会露出 pi 内置的未受限 bash，显式启用即 fail-open。
 	// 注册 + hidden = 名字被遮蔽、模型不可达，无 fail-open 路径。非 win32 不设该键：bash 必须默认激活。
 	const bash = {
-		...baseBash,
+		...decorateTool(baseBash),
 		...(platform === "win32" ? { exposure: "hidden" as const } : {}),
-		label: `${baseBash.label} (sandboxed)`,
-		description: escalationDescription(baseBash.description),
-		promptGuidelines: [
-			...(baseBash.promptGuidelines ?? []),
-			TEMP_GUIDELINE,
-			ENV_REDIRECT_GUIDELINE,
-			ESCALATION_GUIDELINE,
-		],
-		parameters: extendParams(baseBash.parameters),
-		prepareArguments: withPlaceholderStripping(baseBash.prepareArguments),
 		async execute(
 			toolCallId: string,
 			params: Record<string, unknown>,
@@ -474,60 +548,17 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			onUpdate: unknown,
 			ctx: ExtensionToolContext,
 		) {
-			const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
-			const workspaceRoot = workspaceRootFor(sessionCwd);
-			const config = configForCall(deps);
-			const sessionId = readSessionId(ctx);
-			const { mode, escalated, rateLimitedEscalation } = await resolveCall(
-				params as EscalationParams,
-				ctx,
-				deps,
-				"command",
-				() => String(params.command ?? ""),
-				signal,
-			);
-			// spec 2026-12-02 §4：先确保会话 temp 根存在（fail-closed），再交给 runner / 围栏 / 子进程 env。
-			const tempRoot = deps.sessionTemp.ensure(sessionId);
-			// M3：配置了自定义 runnerCommand 时跳过链探测（confine 直接用 runnerCommand）。
-			const selected =
-				mode === "danger-full-access" || (config.runnerCommand?.length ?? 0) > 0
-					? undefined
-					: (deps.selected ?? selectRunner(config.probeTimeoutMs, deps.hooks));
-			const tool = createBashToolDefinition(sessionCwd, {
-				operations: buildBashOps({
-					mode,
-					workspaceRoot,
-					tempRoot,
-					extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
-					selected,
-					platform,
-					runnerCommand: config.runnerCommand,
-					runnerFailureSignatures: config.runnerFailureSignatures,
-					probeTimeoutMs: config.probeTimeoutMs,
-					hooks: deps.hooks,
-					spawnFn: deps.spawnFn,
-					// 真实沙箱拒绝时记账：denial 快速通道据此放行同一会话的下一笔同类提权。
-					onDenial: sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "command"),
-				}),
+			const prepared = await prepareCall(params, ctx, "command", () => String(params.command ?? ""), signal);
+			const tool = createBashToolDefinition(prepared.sessionCwd, {
+				operations: buildBashOps(shellOptions(prepared, "command")),
 			});
 			const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-			if (rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, mode);
-			return escalated ? withEscalationNote(result, mode) : result;
+			return settle(result, prepared);
 		},
 	};
 
 	const write = {
-		...baseWrite,
-		label: `${baseWrite.label} (sandboxed)`,
-		description: escalationDescription(baseWrite.description),
-		promptGuidelines: [
-			...(baseWrite.promptGuidelines ?? []),
-			TEMP_GUIDELINE,
-			ENV_REDIRECT_GUIDELINE,
-			ESCALATION_GUIDELINE,
-		],
-		parameters: extendParams(baseWrite.parameters),
-		prepareArguments: withPlaceholderStripping(baseWrite.prepareArguments),
+		...decorateTool(baseWrite),
 		async execute(
 			toolCallId: string,
 			params: Record<string, unknown>,
@@ -535,51 +566,19 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			onUpdate: unknown,
 			ctx: ExtensionToolContext,
 		) {
-			const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
-			const workspaceRoot = workspaceRootFor(sessionCwd);
-			const sessionId = readSessionId(ctx);
-			const config = configForCall(deps);
-			const { mode, escalated, rateLimitedEscalation } = await resolveCall(
-				params as EscalationParams,
-				ctx,
-				deps,
-				"operation",
-				() => String(params.path ?? ""),
-				signal,
-			);
-			// spec 2026-12-02 §4：先确保会话 temp 根存在（fail-closed），再交给 runner / 围栏 / 子进程 env。
-			const tempRoot = deps.sessionTemp.ensure(sessionId);
+			const prepared = await prepareCall(params, ctx, "operation", () => String(params.path ?? ""), signal);
 			// fence 拒绝不捕获：FenceDenialError 从 ops 抛出、经 pi execute 原样上抛
 			//（withFileMutationQueue 不吞错）——pi 的 agent 循环会转成 error result。
-			const tool = createWriteToolDefinition(sessionCwd, {
-				operations: createFencedWriteOps(
-					{
-						mode,
-						workspaceRoot,
-						tempRoot,
-						extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
-					},
-					sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "operation"),
-				),
+			const tool = createWriteToolDefinition(prepared.sessionCwd, {
+				operations: createFencedWriteOps(fencePolicyOf(prepared), denialRecorder(prepared, "operation")),
 			});
 			const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-			if (rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, mode);
-			return escalated ? withEscalationNote(result, mode) : result;
+			return settle(result, prepared);
 		},
 	};
 
 	const edit = {
-		...baseEdit,
-		label: `${baseEdit.label} (sandboxed)`,
-		description: escalationDescription(baseEdit.description),
-		promptGuidelines: [
-			...(baseEdit.promptGuidelines ?? []),
-			TEMP_GUIDELINE,
-			ENV_REDIRECT_GUIDELINE,
-			ESCALATION_GUIDELINE,
-		],
-		parameters: extendParams(baseEdit.parameters),
-		prepareArguments: withPlaceholderStripping(baseEdit.prepareArguments),
+		...decorateTool(baseEdit),
 		async execute(
 			toolCallId: string,
 			params: Record<string, unknown>,
@@ -587,34 +586,12 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			onUpdate: unknown,
 			ctx: ExtensionToolContext,
 		) {
-			const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
-			const workspaceRoot = workspaceRootFor(sessionCwd);
-			const sessionId = readSessionId(ctx);
-			const config = configForCall(deps);
-			const { mode, escalated, rateLimitedEscalation } = await resolveCall(
-				params as EscalationParams,
-				ctx,
-				deps,
-				"operation",
-				() => String(params.path ?? ""),
-				signal,
-			);
-			// spec 2026-12-02 §4：先确保会话 temp 根存在（fail-closed），再交给 runner / 围栏 / 子进程 env。
-			const tempRoot = deps.sessionTemp.ensure(sessionId);
-			const tool = createEditToolDefinition(sessionCwd, {
-				operations: createFencedEditOps(
-					{
-						mode,
-						workspaceRoot,
-						tempRoot,
-						extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
-					},
-					sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "operation"),
-				),
+			const prepared = await prepareCall(params, ctx, "operation", () => String(params.path ?? ""), signal);
+			const tool = createEditToolDefinition(prepared.sessionCwd, {
+				operations: createFencedEditOps(fencePolicyOf(prepared), denialRecorder(prepared, "operation")),
 			});
 			const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-			if (rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, mode);
-			return escalated ? withEscalationNote(result, mode) : result;
+			return settle(result, prepared);
 		},
 	};
 
@@ -623,17 +600,9 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		basePowerShell === undefined || powershellBuilder === undefined
 			? undefined
 			: {
-					...basePowerShell,
-					label: `${basePowerShell.label} (sandboxed)`,
-					description: escalationDescription(basePowerShell.description),
-					promptGuidelines: [
-						...(basePowerShell.promptGuidelines ?? []),
-						TEMP_GUIDELINE,
-						ENV_REDIRECT_GUIDELINE,
-						ESCALATION_GUIDELINE,
-					],
-					parameters: extendParams(basePowerShell.parameters),
-					prepareArguments: withPlaceholderStripping(basePowerShell.prepareArguments),
+					...decorateTool(basePowerShell),
+					// 与 bash 完全同路径：同一 sessionCwd 解析、同一 resolveCall（subject 为 command）、同一 ledger 记账、
+					// 同一 prepareArguments/剥参与同档提权标记；只有受限 ops 的构造器不同。
 					async execute(
 						toolCallId: string,
 						params: Record<string, unknown>,
@@ -641,46 +610,12 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 						onUpdate: unknown,
 						ctx: ExtensionToolContext,
 					) {
-						// 与 bash 完全同路径：同一 sessionCwd 解析、同一 resolveCall（subject 为 command）、同一 ledger 记账、
-						// 同一 prepareArguments/剥参与同档提权标记。
-						const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
-						const workspaceRoot = workspaceRootFor(sessionCwd);
-						const config = configForCall(deps);
-						const sessionId = readSessionId(ctx);
-						const { mode, escalated, rateLimitedEscalation } = await resolveCall(
-							params as EscalationParams,
-							ctx,
-							deps,
-							"command",
-							() => String(params.command ?? ""),
-							signal,
-						);
-						// spec 2026-12-02 §4：先确保会话 temp 根存在（fail-closed），再交给 runner / 围栏 / 子进程 env。
-						const tempRoot = deps.sessionTemp.ensure(sessionId);
-						const selected =
-							mode === "danger-full-access" || (config.runnerCommand?.length ?? 0) > 0
-								? undefined
-								: (deps.selected ?? selectRunner(config.probeTimeoutMs, deps.hooks));
-						const tool = powershellBuilder(sessionCwd, {
-							operations: createSandboxPowerShellOps({
-								mode,
-								workspaceRoot,
-								tempRoot,
-								extraRoots: extraRootsForCall(deps, workspaceRoot, config, mode),
-								selected,
-								platform,
-								runnerCommand: config.runnerCommand,
-								runnerFailureSignatures: config.runnerFailureSignatures,
-								probeTimeoutMs: config.probeTimeoutMs,
-								hooks: deps.hooks,
-								spawnFn: deps.spawnFn,
-								// pwsh 的拒绝与 bash 同记账：denial 快速通道据此放行同一会话的下一笔命令类提权。
-								onDenial: sessionId === null ? undefined : () => getDenialLedger().record(sessionId, "command"),
-							}),
+						const prepared = await prepareCall(params, ctx, "command", () => String(params.command ?? ""), signal);
+						const tool = powershellBuilder(prepared.sessionCwd, {
+							operations: createSandboxPowerShellOps(shellOptions(prepared, "command")),
 						});
 						const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-						if (rateLimitedEscalation) return withProactiveEscalationRateLimitedNote(result, mode);
-						return escalated ? withEscalationNote(result, mode) : result;
+						return settle(result, prepared);
 					},
 				};
 

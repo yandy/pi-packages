@@ -1,5 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { stepIndexOf } from "../session/steps";
+import { toolCallBlocks } from "../session/tool-calls";
 
 export type FileOpKind = "read" | "write" | "search" | "image";
 
@@ -141,16 +142,10 @@ export function collectFileOps(args: {
 		if (entry.type !== "message") continue;
 		const message = entry.message;
 		if (message.role === "assistant") {
-			for (const block of (message.content ?? []) as Array<{
-				type?: unknown;
-				id?: unknown;
-				name?: unknown;
-				arguments?: unknown;
-			}>) {
-				if (block.type !== "toolCall" || typeof block.id !== "string" || typeof block.name !== "string") continue;
+			for (const block of toolCallBlocks(message.content)) {
 				calls.set(block.id, {
 					name: block.name,
-					arguments: (block.arguments as Record<string, unknown>) ?? {},
+					arguments: block.arguments,
 					timestamp: message.timestamp,
 				});
 			}

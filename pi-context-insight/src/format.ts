@@ -42,12 +42,6 @@ export function fmtClock(ms: number): string {
 	return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-export function fmtPercent(value: number | null | undefined): string {
-	if (value === null || value === undefined) return DASH;
-	const n = finiteOrNull(value);
-	return n === null ? DASH : `${n.toFixed(1)}%`;
-}
-
 export function fmtShare(part: number, total: number): string {
 	if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return DASH;
 	if (part <= 0) return "0.0%";

@@ -1,16 +1,14 @@
 import { fmtTokens } from "../format";
 import { t } from "../i18n";
-import { CATEGORY_ORDER, type CategoryId } from "../model";
+import { CATEGORY_ORDER, type CategoryId, TIMELINE_MAX_STEPS, TIMELINE_TARGET_WIDTH } from "../model";
 import type { InsightReport } from "../report";
 import type { Milestone } from "../session/events";
-import { CATEGORY_LABEL_KEY, categoryLabel } from "./categories";
+import { categoryLabel, categoryLabelKey } from "./categories";
 import { renderStepDetail } from "./detail";
 import { esc } from "./escape";
 import { i18nAttrs, section } from "./layout";
 
 const FLAG_EVERY = 5;
-const TIMELINE_MAX = 4000;
-const TARGET_WIDTH = 1050;
 
 export interface TimelineGeometry {
 	barW: number;
@@ -25,7 +23,7 @@ export interface TimelineGeometry {
 /** Bar width adapts to the step count so a short session is not a thin sliver. */
 export function timelineGeometry(stepCount: number): TimelineGeometry {
 	const steps = Math.max(1, stepCount);
-	const barW = Math.max(6, Math.min(24, Math.floor(TARGET_WIDTH / steps)));
+	const barW = Math.max(6, Math.min(24, Math.floor(TIMELINE_TARGET_WIDTH / steps)));
 	const gap = barW <= 8 ? 1 : 2;
 	const flagH = 26;
 	const chartH = 150;
@@ -98,7 +96,7 @@ function timelineBody(report: InsightReport): string {
 	if (steps.length === 0) {
 		return `<p class="dim" data-empty="timeline">${t(lang, { key: "empty.timeline" })}</p>`;
 	}
-	const rendered = steps.length > TIMELINE_MAX ? steps.slice(-TIMELINE_MAX) : steps;
+	const rendered = steps.length > TIMELINE_MAX_STEPS ? steps.slice(-TIMELINE_MAX_STEPS) : steps;
 	const geo = timelineGeometry(rendered.length);
 	const max = Math.max(1, ...rendered.map((step) => finiteOrZero(step.estimatedTotal)));
 	const width = Math.max(320, 20 + rendered.length * (geo.barW + geo.gap));
@@ -156,7 +154,7 @@ function timelineBody(report: InsightReport): string {
 	const legend = CATEGORY_ORDER.filter((id) => id !== "unattributed")
 		.map(
 			(id) =>
-				`<span data-cat="${id}" data-legend="1"><span class="swatch" style="background:var(--${id})"></span><span ${i18nAttrs(CATEGORY_LABEL_KEY[id])}>${esc(categoryLabel(lang, id))}</span></span>`,
+				`<span data-cat="${id}" data-legend="1"><span class="swatch" style="background:var(--${id})"></span><span ${i18nAttrs(categoryLabelKey(id))}>${esc(categoryLabel(lang, id))}</span></span>`,
 		)
 		.join("");
 
@@ -191,6 +189,6 @@ ${bars}${turns}${tickLabels}
 		)
 		.join("")}</div>
 <div class="timeline-scroll" data-timeline-scroll style="margin-top:8px">${svg}</div>
-${steps.length > TIMELINE_MAX ? `<p class="dim" data-timeline-cap="${TIMELINE_MAX}">${t(lang, { key: "timeline.capped", params: { total: steps.length, shown: TIMELINE_MAX } })}</p>` : ""}
+${steps.length > TIMELINE_MAX_STEPS ? `<p class="dim" data-timeline-cap="${TIMELINE_MAX_STEPS}">${t(lang, { key: "timeline.capped", params: { total: steps.length, shown: TIMELINE_MAX_STEPS } })}</p>` : ""}
 <p class="dim" style="margin:8px 0 0">${t(lang, { key: "timeline.note", params: { steps: rendered.length, max: maxLabel } })}</p>`;
 }

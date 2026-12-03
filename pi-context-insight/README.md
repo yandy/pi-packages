@@ -79,7 +79,7 @@ The headline ledger is the parent session's, which already includes forwarded ch
 
 ### Limits
 
-Timeline keeps up to 4000 steps; per-step detail is materialised for the last 300 steps plus any step carrying an event; each category renders 200 rows per step; bodies are clipped at 8000 characters (4000 for tool results, 2000 for commands); the payload is capped at 16 MB with progressive degradation. Every truncation that fired is listed in the report's notes.
+Timeline keeps up to 4000 steps; per-step detail is materialised for the last 300 steps plus any step carrying an event; each category renders 200 rows per step; bodies are clipped at 8000 characters (4000 for tool results, 2000 for commands); the payload is capped at 16 MB with progressive degradation. Every truncation that fired is listed in the report's notes, and the note states the window that was actually used (a degraded report does not claim the default 300).
 
 ## Privacy
 
