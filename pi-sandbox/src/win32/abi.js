@@ -14,13 +14,13 @@
  * packages/sandbox/sandbox-windows-acl/verify/abi-probe.cpp (printf probe plus
  * static_asserts) on the x64 ABI. Do not recompute them here.
  *
- * The handle, descriptor, and integrity-label constants (WinMediumLabelSid,
- * MANDATORY_LABEL_AUTHORITY, INTEGRITY_LOW_RID, INTEGRITY_MEDIUM_RID,
- * READ_CONTROL, WRITE_OWNER, FILE_SHARE_DELETE, OPEN_EXISTING,
- * FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, INHERITED_ACE,
- * SE_DACL_PROTECTED, PROTECTED_DACL_SECURITY_INFORMATION) are not part of that
- * port or its probe; they are taken directly from the Windows headers
- * (winnt.h / winbase.h).
+ * The constants added afterwards for the handle, descriptor, label and DACL
+ * work come straight from the Windows headers (winnt.h, winbase.h) and are not
+ * part of that port or its probe: WinMediumLabelSid, MANDATORY_LABEL_AUTHORITY,
+ * INTEGRITY_LOW_RID, INTEGRITY_MEDIUM_RID, READ_CONTROL, WRITE_OWNER,
+ * FILE_SHARE_DELETE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
+ * FILE_FLAG_OPEN_REPARSE_POINT, INHERITED_ACE, SE_DACL_PROTECTED,
+ * PROTECTED_DACL_SECURITY_INFORMATION.
  * @module
  */
 

@@ -6,6 +6,8 @@
 
 > **2026-10-24 修订**：§3 的配置落点与失败分层已被 `2026-10-24-writable-dirs-file-design.md` **取代**——字段从 `sandbox.json` 迁到独立的 `~/.pi/agent/sandbox-writable.json`（顶层裸字符串数组），且「取值不是字符串数组 → throw → 整份配置回退默认」不再成立（改为告警 + 空列表，绝不连坐 `mode`/runner 设置）；`sandbox.json` 里的旧字段告警并忽略。§2 的逐条规范化语义（`~` 展开、绝对路径、必须已存在、realpath、canonical 去重、agent 目录 warn-only）与 §4–§6 的运行时接线、§5 的 Windows SID 方案仍有效且不得重排。
 
+> **2026-12-03 修订注记**：Windows（windows-acl）上手工目录只给 write/edit 围栏，不再进入 runner 的 `--writable`；§2 的「一并支持」、§4 的 windows-acl 一行与 §8 第 3 条随之作废。
+
 ## 1. 背景与目标
 
 任务：workspace-write 模式增加配置项，在 workspace 与 tmp 之外追加（多个）可写目录。

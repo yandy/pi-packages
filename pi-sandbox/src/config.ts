@@ -32,7 +32,7 @@ const LEGACY_GROUPS = ["image", "runtime", "host"] as const;
 
 /**
  * windows-acl 链不给内置工具存储授权（授予面会经目录继承把 Low 完整性标签扩散到沙箱外的
- * 可执行文件，spec 2026-12-02 §3）：显式打开也无效，必须说清而不是静默忽略。
+ * 可执行文件，spec 2026-12-03 §3/§9）：显式打开也无效，必须说清而不是静默忽略。
  */
 export const TOOL_STORAGE_IGNORED_ON_WINDOWS =
 	"sandbox: toolStorage is ignored on Windows — granting shared tool storage would spread Low integrity labels to executables outside the sandbox. Commands that need to write tool storage fail confined and go through escalation.";

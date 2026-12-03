@@ -44,6 +44,8 @@ Every record reaches stdout, the `acl-report-*.jsonl` file under `-Out`, and the
 
 A deny entry's presence alone does not establish causation, and the script never removes one; pi-sandbox's `S-1-4-*` capability grants and the Everyone `DeleteSubdirectoriesAndFiles` deny are expected, not conflicts. A deny that blocks the repair ends the run without a repair (`REPAIR_REFUSED`, or `GRANT_FAILED`) after restoring what it attempted. Each change leaves two files in `-Out` (`acl-backup-<id>.json` and its `.ps1`), and the run prints the matching `ROLLBACK` command.
 
+A Low mandatory label or a leftover `S-1-4-*` grant on a workspace, a store or a temp tree is not a permission conflict: `/sandbox-release <path>` removes pi-sandbox's own grant and label, and this script leaves labels untouched.
+
 ## After a repair, and when it stops
 
 Repeat the original failed operation confined. A verified repair is not undone because the original operation fails for a further reason: continue from the new observations, and if a deeper path is still denied, run the same one command there — again one call, one approval.
