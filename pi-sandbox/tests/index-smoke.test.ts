@@ -28,6 +28,17 @@ function registeredToolNames(): string[] {
 		: ["bash", "edit", "write"];
 }
 
+/** Node 上 process.platform 是 configurable 的数据属性：临时改写后按原描述符还原。 */
+async function withPlatform<T>(platform: string, run: () => Promise<T> | T): Promise<T> {
+	const original = Object.getOwnPropertyDescriptor(process, "platform");
+	Object.defineProperty(process, "platform", { value: platform });
+	try {
+		return await run();
+	} finally {
+		if (original) Object.defineProperty(process, "platform", original);
+	}
+}
+
 let dir: string;
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "idx-"));
@@ -278,6 +289,54 @@ describe("tool storage status", () => {
 		}));
 		expect(await readPermissionStatus(project)).toContain("tool storage: auto (none detected) (inactive: read-only)");
 	});
+
+	it("win32 without a custom runner: tool storage is reported as not granted and nothing is detected", async () => {
+		writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({ toolStorage: true }));
+		writeFileSync(join(bin, "uv"), "");
+		chmodSync(join(bin, "uv"), 0o755);
+		vi.stubEnv("PATH", bin);
+		const { fakePi, commandHandlers } = makeFakePi();
+		const activate = await importIndexWithDangerFullAccessOverride();
+		activate(fakePi as never);
+		const notify = vi.fn();
+		await withPlatform("win32", () => commandHandlers.permission.handler("", { ui: { notify }, cwd: project }));
+		expect(String(notify.mock.calls[0]?.[0])).toContain("tool storage: not granted on Windows (inactive: danger-full-access)");
+		expect(String(notify.mock.calls[0]?.[0])).not.toContain("auto (uv)");
+	});
+
+	it("win32 without a custom runner: extra writable dirs are file-tools-only in workspace-write", async () => {
+		const extra = mkdtempSync(join(tmpdir(), "permission-extra-"));
+		try {
+			writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({ mode: "workspace-write" }));
+			writeFileSync(join(dir, "agent", "sandbox-writable.json"), JSON.stringify([extra]));
+			vi.resetModules();
+			const { fakePi, commandHandlers } = makeFakePi();
+			(await import("../index")).default(fakePi as never);
+			const notify = vi.fn();
+			await withPlatform("win32", () => commandHandlers.permission.handler("", { ui: { notify }, cwd: project }));
+			const text = String(notify.mock.calls[0]?.[0]);
+			expect(text).toContain(
+				`extra writable: ${realpathSync.native(extra)} (file tools only on Windows — confined commands are denied)`,
+			);
+			expect(text).toContain("tool storage: not granted on Windows");
+			expect(text).not.toContain("(inactive");
+		} finally {
+			rmSync(extra, { recursive: true, force: true });
+		}
+	});
+
+	it("win32 with a custom runner keeps the auto line", async () => {
+		vi.resetModules();
+		writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({
+			toolStorage: true,
+			runnerCommand: ["runner"],
+			runnerFailureSignatures: ["runner: "],
+		}));
+		writeFileSync(join(bin, "uv"), "");
+		chmodSync(join(bin, "uv"), 0o755);
+		vi.stubEnv("PATH", bin);
+		expect(await withPlatform("win32", () => readPermissionStatus(project))).toContain("tool storage: auto (uv)");
+	});
 });
 
 describe("escalation approval forwarding wiring (spec 2026-09-30 §4.5)", () => {
@@ -429,17 +488,6 @@ describe("escalation approval forwarding wiring (spec 2026-09-30 §4.5)", () => 
 
 /** T15：技能平台门控（Ruling 9）与 /permission 的 PowerShell 状态行（Ruling 8）。 */
 describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
-	/** Node 上 process.platform 是 configurable 的数据属性：临时改写后按原描述符还原。 */
-	async function withPlatform<T>(platform: string, run: () => Promise<T> | T): Promise<T> {
-		const original = Object.getOwnPropertyDescriptor(process, "platform");
-		Object.defineProperty(process, "platform", { value: platform });
-		try {
-			return await run();
-		} finally {
-			if (original) Object.defineProperty(process, "platform", original);
-		}
-	}
-
 	/** 带 getActiveTools 的假 pi；传函数可模拟取值抛错（陈旧 ctx）。 */
 	function makeFakePiWithActiveTools(active: string[] | (() => string[])) {
 		const made = makeFakePi();
