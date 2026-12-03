@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve as resolvePath, sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { reportConfigWarning } from "./config-warnings";
-import { isSandboxMode, type SandboxMode } from "./policy";
+import { isSandboxMode, isWindowsAclPlatformChain, type SandboxMode } from "./policy";
 
 /** sandbox.json schema v2（spec §5）。1.x 的 image/runtime/host 组已删除。 */
 export interface SandboxConfig {
@@ -29,6 +29,13 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 };
 
 const LEGACY_GROUPS = ["image", "runtime", "host"] as const;
+
+/**
+ * windows-acl 链不给内置工具存储授权（授予面会经目录继承把 Low 完整性标签扩散到沙箱外的
+ * 可执行文件，spec 2026-12-02 §3）：显式打开也无效，必须说清而不是静默忽略。
+ */
+export const TOOL_STORAGE_IGNORED_ON_WINDOWS =
+	"sandbox: toolStorage is ignored on Windows — granting shared tool storage would spread Low integrity labels to executables outside the sandbox. Commands that need to write tool storage fail confined and go through escalation.";
 
 function readJsonFile(path: string): Record<string, unknown> | null {
 	try {
@@ -221,6 +228,10 @@ export function loadSandboxConfig(): SandboxConfig {
 	}
 
 	const validated = validateSandboxConfig(globalRaw, globalPath);
+	// 按 JSON 里的字面 true 判定：缺省或 false 都本就没有授权意图，不算被忽略。
+	if (globalRaw.toolStorage === true && isWindowsAclPlatformChain(process.platform, validated.runnerCommand)) {
+		reportConfigWarning(TOOL_STORAGE_IGNORED_ON_WINDOWS);
+	}
 	return { ...validated, extraWritableDirs: loadWritableDirs() };
 }
 

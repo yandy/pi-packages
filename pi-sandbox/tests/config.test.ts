@@ -37,6 +37,17 @@ function writeProjectWritable(content: unknown) {
 	writeFileSync(join(projectDir, ".pi", "sandbox-writable.json"), JSON.stringify(content));
 }
 
+/** Node 上 process.platform 是 configurable 的数据属性：临时改写后按原描述符还原。 */
+function withPlatform<T>(platform: string, run: () => T): T {
+	const original = Object.getOwnPropertyDescriptor(process, "platform");
+	Object.defineProperty(process, "platform", { value: platform });
+	try {
+		return run();
+	} finally {
+		if (original) Object.defineProperty(process, "platform", original);
+	}
+}
+
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "cfg-"));
 	agentDir = join(dir, "agent");
@@ -44,6 +55,8 @@ beforeEach(() => {
 	mkdirSync(projectDir, { recursive: true });
 	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 	resetConfigWarningStateForTests();
+	// 配置按模块实例缓存：不清掉的话每条用例都会命中上一条的缓存，读不到自己写的文件
+	resetSandboxConfigCache();
 	warnings = [];
 	setConfigWarningSink((message) => warnings.push(message));
 });
@@ -126,6 +139,28 @@ describe("toolStorage", () => {
 		writeWritable("{broken");
 		expect(loadSandboxConfig().toolStorage).toBe(false);
 		expect(warned()).toMatch(/not valid JSON/u);
+	});
+});
+
+describe("windows-acl 下的 toolStorage 告警", () => {
+	it("win32: an explicit toolStorage: true warns once that it is ignored", () => {
+		writeGlobal({ toolStorage: true });
+		withPlatform("win32", () => { getSandboxConfig(); getSandboxConfig(); });
+		expect(warnings).toEqual(["sandbox: toolStorage is ignored on Windows — granting shared tool storage would spread Low integrity labels to executables outside the sandbox. Commands that need to write tool storage fail confined and go through escalation."]);
+	});
+	it.each([
+		["the default", {}],
+		["an explicit false", { toolStorage: false }],
+		["a custom runner", { toolStorage: true, runnerCommand: ["r"], runnerFailureSignatures: ["r: "] }],
+	])("win32: no warning for %s", (_label, raw) => {
+		writeGlobal(raw);
+		withPlatform("win32", () => getSandboxConfig());
+		expect(warnings.filter((w) => w.startsWith("sandbox: toolStorage is ignored"))).toEqual([]);
+	});
+	it("other platforms never warn about toolStorage", () => {
+		writeGlobal({ toolStorage: true });
+		withPlatform("linux", () => getSandboxConfig());
+		expect(warnings).toEqual([]);
 	});
 });
 
