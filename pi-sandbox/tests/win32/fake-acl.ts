@@ -2,6 +2,8 @@
 // 后续 win32 用例共用的原生 ACL/SID 夹具：把 Win32 的字节布局（ACL 头、ACE 头 +
 // 掩码 + 内联 SID、SID 记录）打包进 koffi 分配的原生内存。刻意不 import src/：
 // 夹具自己写死布局，才能独立于被测代码钉住字节形状。
+import { linkSync, mkdtempSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import koffi from "koffi";
 
 const PVOID = koffi.pointer("void");
@@ -80,6 +82,18 @@ export function labelAcl(levelSid: bigint, flags: number): bigint {
 	return fakeAcl([{ type: SYSTEM_MANDATORY_LABEL_ACE_TYPE, flags, mask: NO_WRITE_UP, sid: levelSid }]);
 }
 
+/**
+ * 造一个多硬链接镜像：在 `root` 下新建一个 store 目录写入 `<name>`，再硬链接到
+ * `dir/<name>`；返回 `dir/<name>`。`root` 只用来隔离 store 目录。
+ */
+export function plantImage(root: string, dir: string, name: string): string {
+	const store = mkdtempSync(join(root, "store-"));
+	const source = join(store, name);
+	writeFileSync(source, "MZ");
+	linkSync(source, join(dir, name));
+	return join(dir, name);
+}
+
 /** 完整性标签 Medium（S-1-16-8192）。 */
 export const MEDIUM_SID = allocBytes(sidBytes(16, [0x2000]));
 /** 完整性标签 High（S-1-16-12288）。 */
@@ -96,3 +110,110 @@ export const WORKSPACE_SID = allocBytes(sidBytes(4, [105015370, 174601073]));
 export const TEMP_SID = allocBytes(sidBytes(4, [465295939, 439959006, 1]));
 /** 能力 SID：额外可写根形状（authority 4，末位子权威 2）。 */
 export const EXTRA_SID = allocBytes(sidBytes(4, [1034392863, 581739003, 2]));
+
+/** 一条标签动作要读的当前安全状态：DACL 与 SACL（标签）指针。 */
+export interface LabelSecurity {
+	dacl: bigint | null;
+	sacl: bigint | null;
+}
+
+/** `makeLabelApi` 的选项：哪条 Win32 调用失败、读到的当前安全状态、命名读取的内容。 */
+export interface LabelApiOptions {
+	/** GetTempPathW 报告的临时目录（`withPathLock` 的锁文件根）。 */
+	tempRoot: string;
+	/** 句柄版读取返回的当前安全状态；缺省为无 DACL、无标签。 */
+	securityOf?: (path: string) => LabelSecurity;
+	/** 句柄版读取要报告失败（ERROR_ACCESS_DENIED）的路径。 */
+	getSecurityFailure?: RegExp;
+	/** `createFileW` 要报告 `INVALID_HANDLE_VALUE` 的路径。 */
+	openFailure?: RegExp;
+	/** `setSecurityInfo` 要报告失败（ERROR_ACCESS_DENIED）的路径。 */
+	setFailure?: RegExp;
+	/** 命名读取（`getNamedSecurityInfoW`）返回的安全状态；缺省为无 DACL、无标签。 */
+	rootSecurity?: LabelSecurity;
+	/** `getSecurityDescriptorControl` 报告的控件位。 */
+	control?: number;
+	/** `setNamedSecurityInfoW` 的状态码；缺省 0。 */
+	applyStatus?: number;
+}
+
+/**
+ * 造一张只实现「句柄读写 + 标签 + 命名读写」的假绑定表：每次调用都记录，出参槽
+ * 写真实原生内存，句柄与路径一一对应（`pathOf` 反查）。返回值与写入都按 Win32 契约：
+ * 标签 ACL 走 `localAlloc` 的真内存，描述符也是一块真内存，`localFree` 恒返回 NULL。
+ */
+export function makeLabelApi(options: LabelApiOptions) {
+	const calls: Array<{ name: string; args: unknown[] }> = [];
+	const handles = new Map<bigint, string>();
+	const wellKnown = new Map<number, bigint>();
+	let nextHandle = 0x100n;
+	const record = (name: string, result: unknown) => (...args: unknown[]) => {
+		calls.push({ name, args });
+		return typeof result === "function" ? (result as (...a: unknown[]) => unknown)(...args) : result;
+	};
+	/** 把指针写进出参槽；调用方传 NULL 表示不关心该出参。 */
+	const fillSlot = (slot: bigint | null, value: bigint) => {
+		if (slot !== null) writeSlot(slot, value);
+	};
+	const api = {
+		getLastError: () => 5,
+		formatMessage: () => "Access is denied.",
+		getTempPathW: (length: number, buffer: Buffer) => {
+			const path = `${options.tempRoot}${process.platform === "win32" ? "\\" : "/"}`;
+			buffer.write(path, 0, "utf16le");
+			return Math.min(path.length, length);
+		},
+		localAlloc: record("localAlloc", (_flags: unknown, size: number) => allocBytes(Buffer.alloc(size))),
+		localFree: record("localFree", null),
+		getLengthSid: record("getLengthSid", 12),
+		isValidSid: record("isValidSid", 1),
+		createWellKnownSid: (type: number, _reserved: unknown, sid: bigint) => {
+			calls.push({ name: "createWellKnownSid", args: [type, _reserved, sid] });
+			wellKnown.set(type, sid);
+			return 1;
+		},
+		initializeAcl: record("initializeAcl", 1),
+		addMandatoryAce: record("addMandatoryAce", 1),
+		createFileW: (path: string, access: number, share: number, sa: unknown, disposition: number, flags: number, template: unknown) => {
+			calls.push({ name: "createFileW", args: [path, access, share, sa, disposition, flags, template] });
+			if (options.openFailure?.test(path) === true) return -1n;
+			const handle = nextHandle++;
+			handles.set(handle, path);
+			return handle;
+		},
+		getSecurityInfo: (handle: bigint, type: unknown, info: unknown, owner: unknown, group: unknown, daclSlot: bigint, saclSlot: bigint, descriptorSlot: bigint) => {
+			calls.push({ name: "getSecurityInfo", args: [handle, type, info, owner, group, daclSlot, saclSlot, descriptorSlot] });
+			if (options.getSecurityFailure?.test(handles.get(handle) ?? "") === true) return 5;
+			const security = options.securityOf?.(handles.get(handle) ?? "") ?? { dacl: null, sacl: null };
+			fillSlot(daclSlot, security.dacl ?? 0n);
+			fillSlot(saclSlot, security.sacl ?? 0n);
+			fillSlot(descriptorSlot, allocBytes(Buffer.alloc(8)));
+			return 0;
+		},
+		setSecurityInfo: (handle: bigint, type: unknown, info: unknown, owner: unknown, group: unknown, dacl: unknown, sacl: unknown) => {
+			calls.push({ name: "setSecurityInfo", args: [handle, type, info, owner, group, dacl, sacl] });
+			return options.setFailure?.test(handles.get(handle) ?? "") === true ? 5 : 0;
+		},
+		getNamedSecurityInfoW: (path: string, type: unknown, info: unknown, owner: bigint, group: bigint, daclSlot: bigint, saclSlot: bigint, descriptorSlot: bigint) => {
+			calls.push({ name: "getNamedSecurityInfoW", args: [path, type, info, owner, group, daclSlot, saclSlot, descriptorSlot] });
+			const security = options.rootSecurity ?? { dacl: null, sacl: null };
+			fillSlot(owner, 0n);
+			fillSlot(group, 0n);
+			fillSlot(daclSlot, security.dacl ?? 0n);
+			fillSlot(saclSlot, security.sacl ?? 0n);
+			fillSlot(descriptorSlot, allocBytes(Buffer.alloc(64))); // 描述符拥有 ACL 块
+			return 0;
+		},
+		setNamedSecurityInfoW: record("setNamedSecurityInfoW", () => options.applyStatus ?? 0),
+		getSecurityDescriptorControl: (descriptor: bigint, controlSlot: bigint, revisionSlot: bigint) => {
+			calls.push({ name: "getSecurityDescriptorControl", args: [descriptor, controlSlot, revisionSlot] });
+			koffi.encode(controlSlot as never, "uint16", options.control ?? 0);
+			koffi.encode(revisionSlot as never, "uint32", 1);
+			return 1;
+		},
+		closeHandle: record("closeHandle", 1),
+		lockFileEx: record("lockFileEx", 1),
+		unlockFileEx: record("unlockFileEx", 1),
+	};
+	return { api, calls, pathOf: (handle: bigint) => handles.get(handle), wellKnown };
+}
