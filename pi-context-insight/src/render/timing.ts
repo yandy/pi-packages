@@ -1,15 +1,10 @@
-import { fmtDuration, fmtShare, fmtTokens } from "../format";
+import { fmtDuration, fmtShare, fmtTokens, formatTps } from "../format";
 import { t } from "../i18n";
 import type { InsightReport } from "../report";
 import { stepOutputTps } from "../session/timing";
 import { donut } from "./charts";
 import { esc } from "./escape";
 import { i18nAttrs, legendRow, section } from "./layout";
-
-function formatTps(value: number | null): string {
-	if (value === null || !Number.isFinite(value)) return "—";
-	return `${value >= 10 ? Math.round(value) : value.toFixed(1)} tok/s`;
-}
 
 export function renderTimingCard(report: InsightReport): string {
 	const lang = report.lang;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeTiming } from "../src/session/timing";
+import { computeTiming, qualifiedTps } from "../src/session/timing";
 import type { Step } from "../src/session/steps";
 import { assistantEntry, resetEntryIds, tool, toolCall, toolResultEntry, usage, userEntry } from "./helpers/entries";
 
@@ -117,19 +117,49 @@ describe("computeTiming", () => {
 		const timing = computeTiming({ entries, steps, executions: [] });
 		expect(timing.tps).toBeCloseTo(800 / 15, 5);
 		expect(timing.activeTps).toBeCloseTo(50, 5);
-		expect(timing.latestTps).toBe(25);
-		expect(timing.medianTps).toBe(75);
+		// Only the third request outputs 256 tokens or more, so it is the whole sample.
+		expect(timing.latestTps).toBe(100);
+		expect(timing.medianTps).toBe(100);
 		expect(timing.fastestTps).toBe(100);
-		expect(timing.slowestTps).toBe(25);
+		expect(timing.slowestTps).toBe(100);
 		expect(timing.averageModelMs).toBe(3750);
 		expect(timing.p95ModelMs).toBe(8000);
+	});
+	it("leaves the request tps statistics empty when no request outputs 256 tokens", () => {
+		resetEntryIds();
+		const entries = [
+			userEntry("a", 0),
+			assistantEntry({ content: [], usage: usage(0, 100, 0, 0, 0), durationMs: 1000, timestamp: 1000 }),
+			assistantEntry({ content: [], usage: usage(0, 255, 0, 0, 0), durationMs: 1000, timestamp: 3000 }),
+		];
+		const timing = computeTiming({
+			entries,
+			steps: [step(0, 1000, 100), step(1, 3000, 255)],
+			executions: [],
+		});
+		expect(timing.latestTps).toBeNull();
+		expect(timing.medianTps).toBeNull();
+		expect(timing.fastestTps).toBeNull();
+		expect(timing.slowestTps).toBeNull();
+		expect(timing.tps).toBeCloseTo(355 / 2, 5);
+	});
+	it("counts an output of exactly 256 tokens as a request tps sample", () => {
+		const valid = { ...step(0, 1000, 256), durationMs: 1000 };
+		expect(qualifiedTps(valid)).toBe(256);
+		const timing = computeTiming({
+			entries: [userEntry("a", 0), assistantEntry({ content: [], durationMs: 1000, timestamp: 1000 })],
+			steps: [valid],
+			executions: [],
+		});
+		expect(timing.medianTps).toBe(256);
+		expect(qualifiedTps({ ...valid, actual: { ...valid.actual!, output: 255 } })).toBeNull();
 	});
 	it("keeps the latest valid tps when the last request has no usage", () => {
 		const { entries, steps } = distributionFixture();
 		entries.push(assistantEntry({ content: [], durationMs: 1000, timestamp: 16_000 }));
 		steps.push(step(4, 16_000));
 		const timing = computeTiming({ entries, steps, executions: [] });
-		expect(timing.latestTps).toBe(25);
+		expect(timing.latestTps).toBe(100);
 	});
 	it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])(
 		"excludes an invalid numeric duration (%s) instead of estimating it",
@@ -140,7 +170,7 @@ describe("computeTiming", () => {
 			invalidStep.durationMs = durationMs;
 			steps.push(invalidStep);
 			const timing = computeTiming({ entries, steps, executions: [] });
-			expect(timing.latestTps).toBe(25);
+			expect(timing.latestTps).toBe(100);
 			expect(timing.averageModelMs).toBe(3750);
 			expect(invalidStep.durationMs).toBeUndefined();
 			expect(invalidStep.durationEstimated).toBe(false);

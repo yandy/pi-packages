@@ -55,3 +55,15 @@ export function fmtCost(value: number): string {
 	if (n === null) return DASH;
 	return `$${(Math.abs(n) >= 1 ? n.toFixed(2) : n.toPrecision(2)).toString()}`;
 }
+
+/** Tokens per second: whole numbers from ten up, one decimal below, a dash for nothing. */
+export function formatTps(value: number | null): string {
+	if (value === null || !Number.isFinite(value)) return DASH;
+	return `${value >= 10 ? Math.round(value) : value.toFixed(1)} tok/s`;
+}
+
+/** A ratio between 0 and 1 as a percentage with `digits` decimals; a dash for nothing. */
+export function formatPercent(value: number | null, digits = 1): string {
+	if (value === null || !Number.isFinite(value)) return DASH;
+	return `${(value * 100).toFixed(digits)}%`;
+}

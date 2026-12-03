@@ -104,14 +104,15 @@ describe("renderTimingCard", () => {
 	it("keeps the per-step strip full width", () => {
 		expect(renderTimingCard(report())).toContain('class="strip"');
 	});
-	it("shows overall throughput, request throughput distribution, and model latency", () => {
+	it("shows overall throughput, model latency and empty request statistics for tiny outputs", () => {
 		const html = renderTimingCard(throughputReport());
 		expect(html).toContain('data-tps="1"');
 		expect(metricValue(html, "activeTps")).toBe("38 tok/s");
-		expect(metricValue(html, "latestTps")).toBe("25 tok/s");
-		expect(metricValue(html, "medianTps")).toBe("63 tok/s");
-		expect(metricValue(html, "fastestTps")).toBe("100 tok/s");
-		expect(metricValue(html, "slowestTps")).toBe("25 tok/s");
+		// Outputs of 100 and 50 tokens never reach the 256-token sample floor.
+		expect(metricValue(html, "latestTps")).toBe("—");
+		expect(metricValue(html, "medianTps")).toBe("—");
+		expect(metricValue(html, "fastestTps")).toBe("—");
+		expect(metricValue(html, "slowestTps")).toBe("—");
 		expect(metricValue(html, "averageModelMs")).toBe("1.5s");
 		expect(metricValue(html, "p95ModelMs")).toBe("2.0s");
 		for (const label of [
@@ -125,6 +126,20 @@ describe("renderTimingCard", () => {
 		]) {
 			expect(html).toContain(label);
 		}
+	});
+	it("shows the request throughput distribution for requests with substantial output", () => {
+		resetEntryIds();
+		const entries = [
+			userEntry("hello", 0),
+			assistantEntry({ content: [], usage: usage(0, 500, 0, 0, 0), durationMs: 1000, timestamp: 1000 }),
+			assistantEntry({ content: [], usage: usage(0, 800, 0, 0, 0), durationMs: 2000, timestamp: 2000 }),
+		];
+		const html = renderTimingCard(buildReport(fakeContext({ entries }), { mode: "full", lang: "en" }));
+		expect(metricValue(html, "activeTps")).toBe("325 tok/s");
+		expect(metricValue(html, "latestTps")).toBe("400 tok/s");
+		expect(metricValue(html, "medianTps")).toBe("450 tok/s");
+		expect(metricValue(html, "fastestTps")).toBe("500 tok/s");
+		expect(metricValue(html, "slowestTps")).toBe("400 tok/s");
 	});
 	it("renders per-request output, model time, and tps", () => {
 		const html = renderTimingCard(throughputReport());
