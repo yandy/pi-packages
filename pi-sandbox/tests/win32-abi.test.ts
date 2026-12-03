@@ -55,4 +55,12 @@ describe("win32 abi constants", () => {
 		expect(abi.SE_GROUP_LOGON_ID).toBe(0xc0000000);
 		expect(abi.ACL_REVISION).toBe(2);
 	});
+
+	it("keeps the handle-open, descriptor-control and label constants", () => {
+		expect(abi.WinMediumLabelSid).toBe(67);
+		expect([abi.MANDATORY_LABEL_AUTHORITY, abi.INTEGRITY_LOW_RID, abi.INTEGRITY_MEDIUM_RID]).toEqual([16, 0x1000, 0x2000]);
+		expect([abi.READ_CONTROL, abi.WRITE_OWNER, abi.FILE_SHARE_DELETE, abi.OPEN_EXISTING]).toEqual([0x20000, 0x80000, 0x4, 3]);
+		expect([abi.FILE_FLAG_BACKUP_SEMANTICS, abi.FILE_FLAG_OPEN_REPARSE_POINT]).toEqual([0x02000000, 0x00200000]);
+		expect([abi.INHERITED_ACE, abi.SE_DACL_PROTECTED, abi.PROTECTED_DACL_SECURITY_INFORMATION]).toEqual([0x10, 0x1000, 0x80000000]);
+	});
 });

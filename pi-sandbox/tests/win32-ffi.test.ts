@@ -86,4 +86,35 @@ describe("win32 ffi helpers", () => {
 			expect(() => ffi.win32SyncBindings()).not.toThrow();
 		}
 	});
+
+	it("decodes a SID's revision, authority and sub-authorities at an offset", () => {
+		const sid = Buffer.from([1, 3, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0]); // S-1-4-1-2-1
+		const block = ffi.allocBytes(8 + sid.length);
+		ffi.encodeBytes(block, Buffer.concat([Buffer.alloc(8), sid]));
+		expect(ffi.decodeSidAt(block, 8)).toEqual({ revision: 1, authority: 4n, subAuthorities: [1, 2, 1] });
+		expect(ffi.decodeBytes(block, 8, 4)).toEqual(Buffer.from([1, 3, 0, 0]));
+	});
+	it("refuses a SID with more sub-authorities than the maximum", () => {
+		const sid = Buffer.from([1, 16, 0, 0, 0, 0, 0, 4]);
+		const ptr = ffi.allocBytes(sid.length);
+		ffi.encodeBytes(ptr, sid);
+		expect(() => ffi.decodeSidAt(ptr, 0)).toThrowError(RangeError);
+	});
+	it.skipIf(process.platform !== "win32")("spells drive and UNC paths for the handle APIs", () => {
+		expect(ffi.toNtPath("C:\\a b\\c")).toBe(String.raw`\\?\C:\a b\c`);
+		expect(ffi.toNtPath("\\\\srv\\share\\d")).toBe(String.raw`\\?\UNC\srv\share\d`);
+		expect(ffi.toNtPath(String.raw`\\?\C:\x`)).toBe(String.raw`\\?\C:\x`);
+		expect(ffi.fromNtPath(String.raw`\\?\UNC\srv\share\d`)).toBe("\\\\srv\\share\\d");
+		expect(ffi.fromNtPath(String.raw`\\?\C:\x`)).toBe("C:\\x");
+	});
+	it.skipIf(process.platform === "win32")("leaves paths untouched off win32", () => {
+		expect(ffi.toNtPath("/tmp/a b")).toBe("/tmp/a b");
+		expect(ffi.fromNtPath("/tmp/a b")).toBe("/tmp/a b");
+	});
+	it.skipIf(process.platform !== "win32")("binds the handle-based security calls", () => {
+		const api = ffi.win32SyncBindings();
+		for (const name of ["getSecurityInfo", "setSecurityInfo", "getSecurityDescriptorControl"]) {
+			expect(api).toHaveProperty(name, expect.any(Function));
+		}
+	});
 });

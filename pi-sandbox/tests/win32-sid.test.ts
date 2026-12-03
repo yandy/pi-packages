@@ -1,6 +1,13 @@
 // pi-sandbox/tests/win32-sid.test.ts
 import { describe, expect, it } from "vitest";
-import { assertGrantRootsDisjoint, canonicalSidInput, extraWriteSid, tempWriteSid, workspaceWriteSid } from "../src/win32/sid.js";
+import {
+	assertGrantRootsDisjoint,
+	canonicalSidInput,
+	extraWriteSid,
+	isCapabilitySidShape,
+	tempWriteSid,
+	workspaceWriteSid,
+} from "../src/win32/sid.js";
 
 describe("win32 capability SIDs", () => {
 	it("derives the documented workspace SID (golden vectors)", () => {
@@ -51,5 +58,18 @@ describe("win32 capability SIDs", () => {
 	it("derives one SID per canonical directory path", () => {
 		expect(extraWriteSid("C:\\a")).not.toBe(extraWriteSid("C:\\b"));
 		expect(extraWriteSid(canonicalSidInput("C:/a/"))).toBe(extraWriteSid("C:\\a"));
+	});
+
+	it("recognizes only this package's three capability shapes", () => {
+		const shape = (sddl: string) => {
+			const [authority, ...subAuthorities] = sddl.replace(/^S-1-/u, "").split("-").map(Number);
+			return isCapabilitySidShape({ authority: BigInt(authority), subAuthorities });
+		};
+		expect(shape(workspaceWriteSid("C:\\work\\demo"))).toBe(true);
+		expect(shape(tempWriteSid("C:\\work\\demo"))).toBe(true);
+		expect(shape(extraWriteSid("C:\\work\\demo"))).toBe(true);
+		for (const other of ["S-1-4-1", "S-1-4-1-2-3", "S-1-4-1-2-3-1", "S-1-5-32-544", "S-1-16-4096", "S-1-15-2-1-2", "S-1-1-0"]) {
+			expect(shape(other), other).toBe(false);
+		}
 	});
 });
