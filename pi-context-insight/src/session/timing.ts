@@ -66,31 +66,39 @@ interface Beat {
 	end: number;
 }
 
+/** `start + durationMs` for a finite, non-negative duration; null when the message carries none. */
+function timedEnd(start: number, durationMs: unknown): number | null {
+	return typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0 ? start + durationMs : null;
+}
+
+export interface AssistantRequest {
+	start: number;
+	/** `start + durationMs`, or null when the message records no valid duration. */
+	end: number | null;
+}
+
+/** Every assistant request in the session, on any branch, in start order. */
+export function assistantRequests(entries: readonly SessionEntry[]): AssistantRequest[] {
+	const requests: AssistantRequest[] = [];
+	for (const entry of entries) {
+		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+		const start = Date.parse(entry.timestamp);
+		if (!Number.isFinite(start)) continue;
+		requests.push({ start, end: timedEnd(start, entry.message.durationMs) });
+	}
+	return requests.sort((a, b) => a.start - b.start);
+}
+
 function beatsOf(entries: readonly SessionEntry[]): Beat[] {
 	const beats: Beat[] = [];
 	for (const entry of entries) {
 		const timestamp = Date.parse(entry.timestamp);
 		if (!Number.isFinite(timestamp)) continue;
-		let end = timestamp;
-		if (
-			entry.type === "message" &&
-			entry.message.role === "assistant" &&
-			typeof entry.message.durationMs === "number" &&
-			Number.isFinite(entry.message.durationMs) &&
-			entry.message.durationMs >= 0
-		) {
-			end = timestamp + entry.message.durationMs;
-		}
-		if (
-			entry.type === "message" &&
-			entry.message.role === "toolResult" &&
-			typeof entry.message.durationMs === "number" &&
-			Number.isFinite(entry.message.durationMs) &&
-			entry.message.durationMs >= 0
-		) {
-			end = timestamp + entry.message.durationMs;
-		}
-		beats.push({ start: timestamp, end });
+		const timed =
+			entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult")
+				? timedEnd(timestamp, entry.message.durationMs)
+				: null;
+		beats.push({ start: timestamp, end: timed ?? timestamp });
 	}
 	beats.sort((a, b) => a.start - b.start);
 	return beats;

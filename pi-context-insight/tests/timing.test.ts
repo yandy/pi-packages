@@ -21,7 +21,7 @@ function step(index: number, timestamp: number, output = 0): Step {
 		hasDetails: true,
 		brief: { inputs: [], replies: [] },
 		system: null,
-		...(output > 0 ? { actual: { prompt: 0, output, cacheRead: 0, cacheWrite: 0, cost: 0, costFromProvider: true } } : {}),
+		...(output > 0 ? { actual: { prompt: 0, output, cacheRead: 0, cacheWrite: 0, cost: 0, nonCachedCost: 0 } } : {}),
 	};
 }
 
