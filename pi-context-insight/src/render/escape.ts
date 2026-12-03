@@ -6,7 +6,3 @@ export function esc(value: unknown): string {
 		.replace(/"/g, "&quot;")
 		.replace(/'/g, "&#39;");
 }
-
-export function attr(name: string, value: string | number | undefined): string {
-	return value === undefined ? "" : ` ${name}="${esc(value)}"`;
-}

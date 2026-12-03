@@ -1,14 +1,13 @@
 import { fmtClock, fmtTokens } from "../format";
 import { t } from "../i18n";
-import type { CategoryId, Lang } from "../model";
+import { type CategoryId, type Lang, ROW_LIMIT } from "../model";
 import type { InsightReport } from "../report";
 import type { Item } from "../session/categorize";
 import type { Step } from "../session/steps";
-import { CATEGORY_LABEL_KEY, categoryLabel } from "./categories";
+import { categoryLabel, groupLabelKey } from "./categories";
 import { esc } from "./escape";
 import { i18nAttrs, section } from "./layout";
 
-const ROW_LIMIT = 200;
 const STEP_PICK_MAX = 500;
 
 const GROUP_OF: Record<CategoryId, CategoryId> = {
@@ -30,19 +29,6 @@ const GROUP_OF: Record<CategoryId, CategoryId> = {
 	unattributed: "unattributed",
 };
 
-const GROUP_LABEL_KEY: Record<string, string> = {
-	systemBase: "browser.system",
-	toolDefinitions: "cat.toolDefinitions",
-	user: "cat.user",
-	injected: "cat.injected",
-	skillInjections: "cat.skillInjections",
-	compaction: "cat.compaction",
-	answers: "cat.answers",
-	toolCalls: "cat.toolCalls",
-	toolResults: "cat.toolResults",
-	unattributed: "cat.unattributed",
-};
-
 const GROUPS: readonly CategoryId[] = [
 	"systemBase",
 	"toolDefinitions",
@@ -57,7 +43,7 @@ const GROUPS: readonly CategoryId[] = [
 ];
 
 function groupLabel(lang: Lang, group: CategoryId): string {
-	return t(lang, { key: GROUP_LABEL_KEY[group] ?? CATEGORY_LABEL_KEY[group] ?? "empty.none" });
+	return t(lang, { key: groupLabelKey(group) });
 }
 
 function rangeHas(ranges: ReadonlyArray<[number, number]>, id: number): boolean {
@@ -111,7 +97,7 @@ function indexRow(report: InsightReport, step: Step, group: CategoryId): string 
 	const delta = step.delta[group] ?? 0;
 	const badge =
 		delta === 0 ? "" : `<span class="tag" data-delta="${group}">${delta > 0 ? "+" : ""}${fmtTokens(delta)}</span>`;
-	return `<button type="button" class="idx-row" data-cat-index="${group}" data-cat-row="${group}" data-count="${list.length}" data-tokens="${tokens}" data-share="${share.toFixed(1)}"><span class="dot" style="background:var(--${group})"></span><span class="idx-label" ${i18nAttrs(GROUP_LABEL_KEY[group] ?? `cat.${group}`)}>${esc(groupLabel(report.lang, group))}</span><span class="idx-count dim">${list.length}</span><span class="idx-value">≈${fmtTokens(tokens)}</span><span class="idx-share dim">${share === 0 ? "—" : `${share.toFixed(1)}%`}</span>${badge}</button>`;
+	return `<button type="button" class="idx-row" data-cat-index="${group}" data-cat-row="${group}" data-count="${list.length}" data-tokens="${tokens}" data-share="${share.toFixed(1)}"><span class="dot" style="background:var(--${group})"></span><span class="idx-label" ${i18nAttrs(groupLabelKey(group))}>${esc(groupLabel(report.lang, group))}</span><span class="idx-count dim">${list.length}</span><span class="idx-value">≈${fmtTokens(tokens)}</span><span class="idx-share dim">${share === 0 ? "—" : `${share.toFixed(1)}%`}</span>${badge}</button>`;
 }
 
 function panelOf(report: InsightReport, step: Step, selected: boolean): string {

@@ -5,20 +5,14 @@ import { eventKinds } from "../session/events";
 import { esc } from "./escape";
 import { i18nAttrs, section } from "./layout";
 
-const KIND_TAB_KEY: Record<string, string> = {
-	all: "events.all",
-	compaction: "flag.compaction",
-	contextEdit: "flag.contextEdit",
-	branchSummary: "flag.branchSummary",
-	model: "flag.model",
-	thinking: "flag.thinking",
-	skill: "flag.skill",
-	inject: "flag.inject",
-	delegate: "flag.delegate",
-	childDone: "flag.childDone",
-	ask: "flag.ask",
-	todo: "flag.todo",
-};
+/**
+ * Tab label key of an event kind: `all` has its own key, every other kind is `flag.<kind>` —
+ * the same convention the client runtime already uses (`translate(dict, "flag." + kind)`),
+ * so a new kind needs no table entry on either side.
+ */
+function kindLabelKey(kind: string): string {
+	return kind === "all" ? "events.all" : `flag.${kind}`;
+}
 
 export function renderEvents(report: InsightReport): string {
 	const lang = report.lang;
@@ -36,7 +30,7 @@ export function renderEvents(report: InsightReport): string {
 	const tabs = ["all", ...eventKinds()]
 		.map(
 			(kind) =>
-				`<button type="button" data-event-filter="${kind}" aria-pressed="${kind === "all"}"><span ${i18nAttrs(KIND_TAB_KEY[kind] ?? kind)}>${esc(t(lang, { key: KIND_TAB_KEY[kind] ?? kind }))}</span> <span class="dim">${kind === "all" ? report.events.length : (counts.get(kind) ?? 0)}</span></button>`,
+				`<button type="button" data-event-filter="${kind}" aria-pressed="${kind === "all"}"><span ${i18nAttrs(kindLabelKey(kind))}>${esc(t(lang, { key: kindLabelKey(kind) }))}</span> <span class="dim">${kind === "all" ? report.events.length : (counts.get(kind) ?? 0)}</span></button>`,
 		)
 		.join("");
 

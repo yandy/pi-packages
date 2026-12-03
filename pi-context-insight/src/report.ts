@@ -15,25 +15,20 @@ import { aggregateFiles, collectFileOps, type FileRow, type FileSort } from "./a
 import { aggregateTools, collectToolExecutions, type ToolRow } from "./activity/tools";
 import { collectFamily, type FamilyMember, type SubagentRecord, sortFamily } from "./family";
 import type { ReadonlySessionManager, ReportMetadata, TruncationEntry, UsageReport } from "./model";
-import { CATEGORY_ORDER, type CategoryId, type CurrentContext, type Kpis, type Lang, type Msg } from "./model";
+import {
+	CATEGORY_ORDER,
+	type CategoryId,
+	USAGE_ROW_LIMIT,
+	type CurrentContext,
+	type Kpis,
+	type Lang,
+	type Msg,
+} from "./model";
 import type { Item } from "./session/categorize";
 import { buildMilestones, collectEvents, type InsightEvent, type Milestone } from "./session/events";
-import { applyDetailWindow, buildSteps, type Step, type Turn } from "./session/steps";
+import { applyDetailWindow, buildSteps, DETAIL_WINDOW_STEPS, type Step, type Turn } from "./session/steps";
 import { computeTiming, type TimingReport } from "./session/timing";
 import { allocateCost, collectUsageLedger, summarizeUsage } from "./session/usage";
-
-export interface UsageRow {
-	entryId: string;
-	timestamp: string;
-	source: string;
-	provider?: string;
-	model?: string;
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-	cost: number;
-}
 
 export interface SessionReport {
 	schema: 2;
@@ -42,14 +37,12 @@ export interface SessionReport {
 	metadata: ReportMetadata;
 	kpis: Kpis;
 	usage: UsageReport;
-	usageRows: UsageRow[];
 	steps: Step[];
 	turns: Turn[];
 	items: Item[];
 	bodies: string[];
 	events: InsightEvent[];
 	milestones: Milestone[];
-	peaks: { longest?: number; growth?: number };
 	currentContext: CurrentContext;
 	timing: TimingReport;
 	tools: ToolRow[];
@@ -65,7 +58,6 @@ export interface InsightReport extends SessionReport {
 }
 
 const DEFAULT_RESERVE_TOKENS = 16_384;
-const USAGE_ROW_LIMIT = 200;
 const BODY_CAPS: Partial<Record<CategoryId, number>> = {
 	toolResults: 4000,
 	toolCalls: 2000,
@@ -194,7 +186,6 @@ export function buildSessionReport(input: SessionInput): SessionReport {
 	const { steps, items, bodies, turns, finalEstimate, finalSums, stepItemIds } = buildSteps({
 		branch,
 		mode: input.mode,
-		putBody: () => null,
 	});
 	allocateCost(steps);
 
@@ -203,63 +194,31 @@ export function buildSessionReport(input: SessionInput): SessionReport {
 	for (const warning of ledger.warnings) warnings.push({ key: "warning.usageMalformed", params: { detail: warning } });
 
 	const executions = collectToolExecutions({ entries, steps });
-	const timing = computeTiming({
-		entries: branch,
-		steps,
-		executions: executions.map((execution) => ({
-			name: execution.name,
-			nested: execution.nested,
-			...(execution.durationMs === undefined ? {} : { durationMs: execution.durationMs }),
-			durationEstimated: execution.durationEstimated,
-		})),
-	});
+	const timing = computeTiming({ entries: branch, steps, executions });
 
 	const records = parseSubagentRecords(entries);
 
-	const events = collectEvents({
-		entries,
-		steps,
-		subagentRecords: (input.mode === "short" ? records.map((record) => ({ ...record, description: "" })) : records).map(
-			(record) => ({
-				id: record.id,
-				description: record.description,
-				status: record.status,
-				startedAt: record.startedAt,
-				...(record.completedAt === undefined ? {} : { completedAt: record.completedAt }),
-			}),
-		),
-	});
-	const { milestones, peaks, byStep } = buildMilestones(events, steps);
+	// Short mode carries no raw text: the delegation description is the only field that must go.
+	const subagentRecords = input.mode === "short" ? records.map((record) => ({ ...record, description: "" })) : records;
+	const events = collectEvents({ entries, steps, subagentRecords });
+	const { milestones, byStep } = buildMilestones(events, steps);
 	for (const [stepIndex, eventIds] of byStep) {
 		const step = steps[stepIndex];
 		if (step) step.eventIds = eventIds;
 	}
-	applyDetailWindow(steps, stepItemIds, input.detailSteps ?? 300);
+	const detailSteps = input.detailSteps ?? DETAIL_WINDOW_STEPS;
+	applyDetailWindow(steps, stepItemIds, detailSteps);
 
 	const files = aggregateFiles(collectFileOps({ entries, steps }), "lines" as FileSort);
 	const commands = collectCommands({ entries, steps, mode: input.mode });
 	const tools = aggregateTools(executions, input.toolInfos ?? [], steps.length);
 
 	applyBodyCaps(items, bodies, truncation, input.bodyScale ?? 1);
-	if (steps.some((step) => !step.hasDetails)) {
-		truncation.push({ kind: "stepDetails", limit: 300, actual: steps.filter((step) => !step.hasDetails).length });
-	}
+	const hiddenDetails = steps.filter((step) => !step.hasDetails).length;
+	if (hiddenDetails > 0) truncation.push({ kind: "stepDetails", limit: detailSteps, actual: hiddenDetails });
 	if (usage.items.length > USAGE_ROW_LIMIT) {
 		truncation.push({ kind: "usageRows", limit: USAGE_ROW_LIMIT, actual: usage.items.length });
 	}
-
-	const usageRows: UsageRow[] = usage.items.slice(0, USAGE_ROW_LIMIT).map((item) => ({
-		entryId: item.entryId,
-		timestamp: item.timestamp,
-		source: item.source,
-		...(item.provider === undefined ? {} : { provider: item.provider }),
-		...(item.model === undefined ? {} : { model: item.model }),
-		input: item.usage.input,
-		output: item.usage.output,
-		cacheRead: item.usage.cacheRead,
-		cacheWrite: item.usage.cacheWrite,
-		cost: item.usage.cost.total,
-	}));
 
 	const first = entries[0]?.timestamp ?? new Date(0).toISOString();
 	const last = entries.at(-1)?.timestamp ?? first;
@@ -304,7 +263,6 @@ export function buildSessionReport(input: SessionInput): SessionReport {
 		if (!member.child) warnings.push({ key: "warning.brokenChild", params: { id: member.id } });
 	}
 
-	const durationMs = steps.reduce((sum, step) => sum + (step.durationMs ?? 0), 0);
 	return {
 		schema: 2,
 		mode: input.mode,
@@ -312,16 +270,14 @@ export function buildSessionReport(input: SessionInput): SessionReport {
 		metadata,
 		kpis: kpisOf({ usage, timing, steps, turns, toolRows: tools, members }),
 		usage,
-		usageRows,
 		steps,
 		turns,
 		items,
 		bodies,
 		events,
 		milestones,
-		peaks,
 		currentContext,
-		timing: { ...timing, modelMs: durationMs > 0 ? timing.modelMs : timing.modelMs },
+		timing,
 		tools,
 		files,
 		commands,
@@ -431,7 +387,7 @@ export function buildReport(
 		mode: options.mode,
 		lang: options.lang,
 		bodyScale: options.bodyScale ?? 1,
-		detailSteps: options.detailSteps ?? 300,
+		detailSteps: options.detailSteps ?? DETAIL_WINDOW_STEPS,
 		...(ctx.model === undefined ? {} : { model: formatModelRef({ provider: ctx.model.provider, id: ctx.model.id }) }),
 		thinkingLevel: ctx.thinkingLevel,
 		...(contextUsage === undefined ? {} : { contextUsage }),

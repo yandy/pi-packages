@@ -1,5 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { stepIndexOf } from "../session/steps";
+import { toolCallBlocks } from "../session/tool-calls";
 
 export type CommandStatus = "ok" | "error" | "cancelled" | "missing" | "unfinished";
 
@@ -207,14 +208,8 @@ export function collectCommands(args: {
 		if (entry.type !== "message") continue;
 		const message = entry.message;
 		if (message.role === "assistant") {
-			for (const block of (message.content ?? []) as Array<{
-				type?: unknown;
-				id?: unknown;
-				name?: unknown;
-				arguments?: unknown;
-			}>) {
-				if (block.type !== "toolCall" || typeof block.id !== "string" || typeof block.name !== "string") continue;
-				const raw = (block.arguments as Record<string, unknown>) ?? {};
+			for (const block of toolCallBlocks(message.content)) {
+				const raw = block.arguments;
 				const command = typeof raw.command === "string" ? raw.command : typeof raw.code === "string" ? raw.code : undefined;
 				if (command === undefined) continue;
 				const tool =

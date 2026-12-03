@@ -89,7 +89,5 @@ describe("aggregateTools", () => {
 		});
 		const [row] = aggregateTools(executions, [info("read")]);
 		expect(row?.perStep).toEqual([1, 1]);
-		expect(row?.firstStep).toBe(0);
-		expect(row?.lastStep).toBe(1);
 	});
 });

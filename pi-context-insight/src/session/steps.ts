@@ -1,7 +1,8 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { CATEGORY_ORDER, type CategoryId, type Msg } from "../model";
+import { CATEGORY_ORDER, type CategoryId } from "../model";
 import { extractItems, type Item, systemItemsOf } from "./categorize";
 import { type ReplayedSystem, replaySystem } from "./replay";
+import { toolCallBlocks } from "./tool-calls";
 
 export interface StepActual {
 	prompt: number;
@@ -9,7 +10,6 @@ export interface StepActual {
 	cacheRead: number;
 	cacheWrite: number;
 	cost: number;
-	costFromProvider: boolean;
 }
 
 export interface BriefChip {
@@ -58,7 +58,6 @@ export interface BuildStepsResult {
 	items: Item[];
 	bodies: string[];
 	turns: Turn[];
-	warnings: Msg[];
 	finalEstimate: number;
 	finalSums: Record<CategoryId, number>;
 	stepItemIds: number[][];
@@ -113,15 +112,10 @@ function isUserTurnMessage(entry: SessionEntry): boolean {
  * when it received that request. Item tokens are computed once; per-step category sums are
  * maintained incrementally, and a compaction rebuilds the retained subset in place.
  */
-export function buildSteps(args: {
-	branch: readonly SessionEntry[];
-	mode: "full" | "short";
-	putBody: (text: string) => number | null;
-}): BuildStepsResult {
+export function buildSteps(args: { branch: readonly SessionEntry[]; mode: "full" | "short" }): BuildStepsResult {
 	const { branch, mode } = args;
 	const items: Item[] = [];
 	const bodies: string[] = [];
-	const warnings: Msg[] = [];
 	const steps: Step[] = [];
 	const turns: Turn[] = [];
 
@@ -278,7 +272,6 @@ export function buildSteps(args: {
 							cacheRead: usage.cacheRead,
 							cacheWrite: usage.cacheWrite,
 							cost: usage.cost.total,
-							costFromProvider: usage.cost.totalFromProvider === true,
 						};
 			if (actual !== undefined) {
 				const diff = actual.prompt - estimatedTotal;
@@ -321,11 +314,7 @@ export function buildSteps(args: {
 			});
 			snapshotIds.push([...activeIds]);
 
-			for (const block of (message.content ?? []) as Array<{ type?: unknown; id?: unknown; arguments?: unknown }>) {
-				if (block.type === "toolCall" && typeof block.id === "string") {
-					callArgs.set(block.id, (block.arguments as Record<string, unknown>) ?? {});
-				}
-			}
+			for (const block of toolCallBlocks(message.content)) callArgs.set(block.id, block.arguments);
 			const entryItems = extract(entry);
 			itemsByEntry.set(entry.id, entryItems);
 			const step = steps[steps.length - 1];
@@ -370,7 +359,6 @@ export function buildSteps(args: {
 		items,
 		bodies,
 		turns,
-		warnings,
 		finalEstimate: totalOf(sums),
 		finalSums: { ...sums },
 		stepItemIds: snapshotIds,

@@ -1,3 +1,5 @@
+import { ROW_LIMIT, TIMELINE_MAX_STEPS, TIMELINE_TARGET_WIDTH } from "../model";
+
 export const CLIENT_RUNTIME = `
 (function () {
   "use strict";
@@ -11,7 +13,7 @@ export const CLIENT_RUNTIME = `
   };
   var GROUPS = ["systemBase", "toolDefinitions", "user", "injected", "skillInjections", "compaction", "answers", "toolCalls", "toolResults", "unattributed"];
   var CAT_ORDER = ["systemBase", "systemTools", "systemProject", "systemSkills", "systemDocs", "systemOther", "toolDefinitions", "user", "injected", "skillInjections", "compaction", "reasoning", "answers", "toolCalls", "toolResults"];
-  var ROW_LIMIT = 200;
+  var ROW_LIMIT = ${ROW_LIMIT};
 
   function visibleRows(rows, query) {
     var needle = String(query || "").toLowerCase();
@@ -40,11 +42,13 @@ export const CLIENT_RUNTIME = `
     return false;
   }
 
+  // Mirrors src/format.ts: the server-rendered and client-rendered numbers must be identical.
   function fmtTokens(value) {
     var n = Number(value);
     if (!isFinite(n)) return "—";
     var sign = n < 0 ? "-" : "";
     var abs = Math.abs(n);
+    if (abs >= 1000000000) return sign + (abs / 1000000000).toFixed(1) + "B";
     if (abs >= 1000000) return sign + (abs / 1000000).toFixed(1) + "M";
     if (abs >= 1000) return sign + (abs / 1000).toFixed(1) + "k";
     return sign + Math.round(abs);
@@ -58,15 +62,21 @@ export const CLIENT_RUNTIME = `
     return pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
   }
 
+  // Mirrors src/format.ts, including the four bands: ms, s, m+s, h+m.
   function fmtDuration(ms) {
     var value = Number(ms);
     if (!isFinite(value) || value <= 0) return "—";
     if (value < 1000) return Math.round(value) + "ms";
-    var seconds = value / 1000;
-    if (seconds < 60) return (seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)) + "s";
-    var minutes = Math.floor(seconds / 60);
-    var rest = Math.round(seconds - minutes * 60);
-    return minutes + "m" + (rest < 10 ? "0" : "") + rest + "s";
+    if (value < 60000) return (value / 1000).toFixed(1) + "s";
+    var totalSeconds = Math.round(value / 1000);
+    if (totalSeconds < 3600) {
+      var minutes = Math.floor(totalSeconds / 60);
+      var seconds = totalSeconds % 60;
+      return seconds === 0 ? minutes + "m" : minutes + "m" + seconds + "s";
+    }
+    var hours = Math.floor(totalSeconds / 3600);
+    var restMinutes = Math.floor((totalSeconds % 3600) / 60);
+    return restMinutes === 0 ? hours + "h" : hours + "h" + restMinutes + "m";
   }
 
   function groupLabelFor(dicts, lang, group) {
@@ -125,7 +135,7 @@ export const CLIENT_RUNTIME = `
    */
   function timelineGeometry(count) {
     var buckets = Math.max(1, count);
-    var barW = Math.max(6, Math.min(24, Math.floor(1050 / buckets)));
+    var barW = Math.max(6, Math.min(24, Math.floor(${TIMELINE_TARGET_WIDTH} / buckets)));
     var flagH = 26;
     var chartH = 150;
     var turnH = 24;
@@ -157,7 +167,7 @@ export const CLIENT_RUNTIME = `
    */
   function buildTimeline(allSteps, geo, opts) {
     var mode = opts.mode === "delta" ? "delta" : "total";
-    var cap = opts.cap || 4000;
+    var cap = opts.cap || ${TIMELINE_MAX_STEPS};
     var steps = allSteps.length > cap ? allSteps.slice(allSteps.length - cap) : allSteps;
     var firstStep = steps.length > 0 ? steps[0].i : 0;
     var buckets = bucketsFor(steps, opts.granularity);
@@ -257,11 +267,6 @@ export const CLIENT_RUNTIME = `
       data.labels.push({ x: 10 + l * (geo.barW + geo.gap) + geo.barW / 2, text: labelText });
     }
     return data;
-  }
-
-  function maxTokensOf(value) {
-    var n = Number(value);
-    return isFinite(n) ? n : 0;
   }
 
   function el(doc, name, attrs) {
@@ -403,7 +408,7 @@ export const CLIENT_RUNTIME = `
     function redrawTimeline() {
       var svg = doc.querySelector("[data-timeline-svg]");
       if (!svg) return;
-      var cap = 4000;
+      var cap = ${TIMELINE_MAX_STEPS};
       var visible = payload.steps.length > cap ? payload.steps.slice(payload.steps.length - cap) : payload.steps;
       var bucketCount = state.granularity === "turn" ? turnBuckets(visible).length : visible.length;
       var geo = timelineGeometry(bucketCount);

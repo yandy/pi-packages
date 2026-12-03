@@ -125,8 +125,10 @@ describe("buildMilestones", () => {
 		const steps = [step(0, 100, 10, 500), step(1, 200, 900, 9000), step(2, 300, 950, 4000)];
 		steps[1]!.deltaTotal = 890;
 		steps[2]!.deltaTotal = 50;
-		const { peaks } = buildMilestones([], steps);
-		expect(peaks.longest).toBe(1);
-		expect(peaks.growth).toBe(1);
+		const { milestones } = buildMilestones([], steps);
+		expect(milestones.map((milestone) => [milestone.kind, milestone.stepIndex])).toEqual([
+			["longest", 1],
+			["growth", 1],
+		]);
 	});
 });

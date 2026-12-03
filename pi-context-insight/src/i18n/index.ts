@@ -3,8 +3,6 @@ import { DICT_ZH } from "./zh";
 
 export type Lang = "en" | "zh";
 
-export const LANGS: readonly Lang[] = ["en", "zh"];
-
 export const DICT: Record<Lang, Record<string, string>> = { en: DICT_EN, zh: DICT_ZH };
 
 /** A user-visible string: a dictionary key plus interpolation params. */

@@ -1,6 +1,7 @@
 import type { SessionEntry, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { estimateTextAndImageContentTokens, estimateTextTokens } from "../estimate";
 import { stepIndexOf } from "../session/steps";
+import { toolCallBlocks } from "../session/tool-calls";
 
 export type ToolExecutionStatus = "ok" | "error" | "missing" | "unfinished";
 
@@ -14,7 +15,6 @@ export interface ToolExecutionV2 {
 	durationEstimated: boolean;
 	stepIndex: number;
 	tokens: number;
-	argumentsBytes: number;
 }
 
 export interface ToolRow {
@@ -29,17 +29,7 @@ export interface ToolRow {
 	durationMs: number;
 	durationEstimated: boolean;
 	tokens: number;
-	firstStep?: number;
-	lastStep?: number;
 	perStep: number[];
-}
-
-function jsonLength(value: unknown): number {
-	try {
-		return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
-	} catch {
-		return 0;
-	}
 }
 
 function tokensOf(content: unknown): number {
@@ -67,7 +57,6 @@ export function collectToolExecutions(args: {
 			durationEstimated: false,
 			stepIndex: steps.length > 0 ? stepIndexOf(callTimestamp, steps) : 0,
 			tokens: 0,
-			argumentsBytes: 0,
 		};
 		executions.push(execution);
 		byId.set(id, execution);
@@ -78,15 +67,8 @@ export function collectToolExecutions(args: {
 		if (entry.type !== "message") continue;
 		const message = entry.message;
 		if (message.role === "assistant") {
-			for (const block of (message.content ?? []) as Array<{
-				type?: unknown;
-				id?: unknown;
-				name?: unknown;
-				arguments?: unknown;
-			}>) {
-				if (block.type !== "toolCall" || typeof block.id !== "string" || typeof block.name !== "string") continue;
+			for (const block of toolCallBlocks(message.content)) {
 				const execution = make(block.id, block.name, message.timestamp, false);
-				execution.argumentsBytes = jsonLength(block.arguments);
 				execution.tokens = estimateTextTokens(block.name) + estimateTextTokens(JSON.stringify(block.arguments) ?? "");
 			}
 			continue;
@@ -109,7 +91,6 @@ export function collectToolExecutions(args: {
 		for (const nested of message.nestedCalls?.calls ?? []) {
 			const nestedExecution = make(`${message.toolCallId}/${nested.id}`, nested.name, message.timestamp, true);
 			nestedExecution.status = nested.status;
-			nestedExecution.argumentsBytes = nested.argumentsBytes ?? jsonLength(nested.arguments);
 			nestedExecution.tokens =
 				estimateTextTokens(nested.name) + estimateTextTokens(JSON.stringify(nested.arguments) ?? "");
 			if (typeof nested.durationMs === "number") nestedExecution.durationMs = nested.durationMs;
@@ -163,8 +144,6 @@ export function aggregateTools(
 		if (execution.durationEstimated) row.durationEstimated = true;
 		row.durationMs += execution.durationMs ?? 0;
 		row.tokens += execution.tokens;
-		row.firstStep = row.firstStep === undefined ? execution.stepIndex : Math.min(row.firstStep, execution.stepIndex);
-		row.lastStep = row.lastStep === undefined ? execution.stepIndex : Math.max(row.lastStep, execution.stepIndex);
 		const slot = row.perStep[execution.stepIndex];
 		if (slot !== undefined) row.perStep[execution.stepIndex] = slot + 1;
 	}

@@ -34,22 +34,12 @@ function report() {
 }
 
 describe("payloadOf additions", () => {
-	it("carries the shared timeline geometry", () => {
-		const geo = payloadOf(report()).geo;
-		expect(geo.barW).toBeGreaterThan(0);
-		expect(geo.axisY).toBe(geo.flagH + geo.chartH);
-		expect(geo.height).toBe(240);
-	});
-	it("carries tool sources and per-step timestamps", () => {
+	it("carries the tool table a client-rendered row looks up", () => {
 		const payload = payloadOf(report());
 		expect(payload.tools[0]).toMatchObject({ name: "read", source: "builtin" });
-		expect(typeof payload.steps[0]?.ts).toBe("string");
 	});
 	it("carries the fields a client-rendered browser row needs", () => {
 		const payload = payloadOf(report());
-		const definition = payload.items.find((item) => item.kind === "toolDefinition");
-		expect(definition?.src).toBe("builtin");
-		expect(definition?.srcLabel).toBeDefined();
 		const row = payload.items.find((item) => item.cat === "toolResults");
 		expect(typeof row?.at).toBe("string");
 		expect(row?.call).toBe("c1");

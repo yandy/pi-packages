@@ -3,6 +3,7 @@ import { formatModelRef } from "@yandy0725/pi-shared/model";
 import type { Msg } from "../model";
 import { skillNameOfPath } from "./categorize";
 import { type Step, stepIndexOf } from "./steps";
+import { collectToolCalls } from "./tool-calls";
 
 export type EventKind =
 	| "compaction"
@@ -26,23 +27,22 @@ export interface InsightEvent {
 	tokens?: number;
 	grossTokens?: number;
 	count?: number;
-	targetStepIndex?: number;
 }
 
 export interface Milestone {
 	stepIndex: number;
 	kind: EventKind | "longest" | "growth";
 	eventIds: number[];
-	metric?: number;
 }
 
-export interface SubagentRecordLite {
+/** The subset of a delegation record the event pass reads; a full record fits structurally. */
+export type EventSubagentRecord = {
 	id: string;
 	description: string;
 	status: string;
 	startedAt: number;
 	completedAt?: number;
-}
+};
 
 const EVENT_FILTER_KINDS: readonly EventKind[] = [
 	"compaction",
@@ -66,48 +66,18 @@ function firstStepAtOrAfter(timestamp: number, steps: readonly Step[]): Step | u
 	return steps.find((step) => step.timestamp >= timestamp);
 }
 
-interface ToolCallRecord {
-	id: string;
-	name: string;
-	arguments: Record<string, unknown>;
-	timestamp: number;
-}
-
-function toolCalls(entries: readonly SessionEntry[]): ToolCallRecord[] {
-	const calls: ToolCallRecord[] = [];
-	for (const entry of entries) {
-		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-		const timestamp = Date.parse(entry.timestamp);
-		for (const block of (entry.message.content ?? []) as Array<{
-			type?: unknown;
-			id?: unknown;
-			name?: unknown;
-			arguments?: unknown;
-		}>) {
-			if (block.type !== "toolCall" || typeof block.id !== "string" || typeof block.name !== "string") continue;
-			calls.push({
-				id: block.id,
-				name: block.name,
-				arguments: (block.arguments as Record<string, unknown>) ?? {},
-				timestamp: Number.isFinite(timestamp) ? timestamp : 0,
-			});
-		}
-	}
-	return calls;
-}
-
 /** Every event the report draws on the timeline, ordered by time. */
 export function collectEvents(args: {
 	entries: readonly SessionEntry[];
 	steps: readonly Step[];
-	subagentRecords: readonly SubagentRecordLite[];
+	subagentRecords: readonly EventSubagentRecord[];
 }): InsightEvent[] {
 	const { entries, steps, subagentRecords } = args;
 	const events: InsightEvent[] = [];
 	const push = (partial: Omit<InsightEvent, "id">): void => {
 		events.push({ id: events.length, ...partial });
 	};
-	const calls = toolCalls(entries);
+	const calls = collectToolCalls(entries);
 
 	for (const entry of entries) {
 		const timestamp = Date.parse(entry.timestamp);
@@ -235,11 +205,11 @@ export function collectEvents(args: {
 		.map((event, index) => ({ ...event, id: index }));
 }
 
-/** Group events onto their steps and find the two Top-1 peaks. */
+/** Group events onto their steps and mark the longest and the fastest-growing step. */
 export function buildMilestones(
 	events: readonly InsightEvent[],
 	steps: readonly Step[],
-): { milestones: Milestone[]; peaks: { longest?: number; growth?: number }; byStep: Map<number, number[]> } {
+): { milestones: Milestone[]; byStep: Map<number, number[]> } {
 	const groups = new Map<number, number[]>();
 	for (const event of events) {
 		const list = groups.get(event.stepIndex) ?? [];
@@ -252,28 +222,15 @@ export function buildMilestones(
 		return { stepIndex, kind: first?.kind ?? "inject", eventIds };
 	});
 
-	let longest: number | undefined;
-	let longestValue = Number.NEGATIVE_INFINITY;
-	let growth: number | undefined;
-	let growthValue = 0;
+	let longest: Step | undefined;
+	let growth: Step | undefined;
 	for (const step of steps) {
-		if (step.activeMs > longestValue) {
-			longestValue = step.activeMs;
-			longest = step.index;
-		}
-		if (step.deltaTotal > growthValue) {
-			growthValue = step.deltaTotal;
-			growth = step.index;
-		}
+		if (longest === undefined || step.activeMs > longest.activeMs) longest = step;
+		if (growth === undefined || step.deltaTotal > growth.deltaTotal) growth = step;
 	}
-	if (longest !== undefined)
-		milestones.push({ stepIndex: longest, kind: "longest", eventIds: [], metric: longestValue });
-	if (growth !== undefined) milestones.push({ stepIndex: growth, kind: "growth", eventIds: [], metric: growthValue });
+	if (longest !== undefined) milestones.push({ stepIndex: longest.index, kind: "longest", eventIds: [] });
+	if (growth !== undefined) milestones.push({ stepIndex: growth.index, kind: "growth", eventIds: [] });
 
 	milestones.sort((a, b) => a.stepIndex - b.stepIndex);
-	return {
-		milestones,
-		peaks: { ...(longest === undefined ? {} : { longest }), ...(growth === undefined ? {} : { growth }) },
-		byStep: groups,
-	};
+	return { milestones, byStep: groups };
 }
