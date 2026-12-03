@@ -54,6 +54,7 @@ a{color:var(--accent)}
 .legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:11px;color:var(--dim);margin-top:10px}
 .legend>.row{display:inline-flex;align-items:center;gap:6px;padding:1px 2px;border-radius:4px}
 .legend>.row .dot{width:9px;height:9px;border-radius:2px;display:inline-block}
+.overlay-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:var(--dim);margin-top:6px}
 .occupancy-row{display:flex;align-items:baseline;gap:12px}
 .occupancy{font-size:22px;font-weight:600}
 .occupancy-share{margin-left:auto;font-size:26px;font-weight:600;color:var(--accent)}
@@ -64,8 +65,15 @@ a{color:var(--accent)}
 .timing-facts .kpi-value{font-size:16px}
 .throughput-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-top:12px}
 .throughput-grid .kpi-value{font-size:16px}
+.cache-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
 .request-throughput{margin-top:12px}
 .request-throughput-scroll{max-height:320px}
+.request-throughput tbody tr{cursor:pointer}
+.request-throughput th,.request-throughput td{white-space:nowrap}
+.cache-events{max-height:360px;overflow:auto}
+.cache-event-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:5px 2px;border-bottom:1px solid var(--line);font-size:12px;cursor:pointer}
+.cache-event-row>span{white-space:nowrap}
+.cache-event-row:last-child{border-bottom:none}
 .swatch{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
 
 /* bars and chips */
@@ -175,6 +183,7 @@ footer{color:var(--dim);font-size:11px;text-align:center;padding:8px 0 24px}
 
 @media (max-width:1100px){
 .kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
+.cache-grid{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
 }
 @media (max-width:900px){
 .tool-row{display:flex;flex-wrap:wrap;gap:4px 10px}
@@ -196,7 +205,7 @@ footer{color:var(--dim);font-size:11px;text-align:center;padding:8px 0 24px}
 }
 @media print{
 .rail,button,select,input[type="search"]{display:none!important}
-.scroll-list,.browser-scroll,.event-list{max-height:none;overflow:visible;border:none;padding:0}
+.scroll-list,.browser-scroll,.event-list,.cache-events{max-height:none;overflow:visible;border:none;padding:0}
 .shell{display:block;max-width:none;padding:0}
 .main{display:block}
 .card{break-inside:avoid;border-color:#ccc;margin-bottom:10px;background:#fff;color:#111}

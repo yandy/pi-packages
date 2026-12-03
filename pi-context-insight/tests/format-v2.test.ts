@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fmtClock, fmtCost, fmtDuration, fmtShare, fmtTokens } from "../src/format";
+import { fmtClock, fmtCost, fmtDuration, fmtShare, fmtTokens, formatPercent, formatTps } from "../src/format";
 
 describe("format v2", () => {
 	it("formats tokens with k/M suffixes and never emits NaN", () => {
@@ -26,5 +26,18 @@ describe("format v2", () => {
 		expect(fmtCost(0.00123)).toBe("$0.0012");
 		expect(fmtCost(1.234)).toBe("$1.23");
 		expect(fmtCost(Number.NaN)).toBe("—");
+	});
+	it("formats throughput with one decimal below ten and a dash for nothing", () => {
+		expect(formatTps(null)).toBe("—");
+		expect(formatTps(Number.NaN)).toBe("—");
+		expect(formatTps(12.4)).toBe("12 tok/s");
+		expect(formatTps(9.4)).toBe("9.4 tok/s");
+	});
+	it("formats a ratio as a percentage", () => {
+		expect(formatPercent(null)).toBe("—");
+		expect(formatPercent(Number.POSITIVE_INFINITY)).toBe("—");
+		expect(formatPercent(1 / 3)).toBe("33.3%");
+		expect(formatPercent(1)).toBe("100.0%");
+		expect(formatPercent(0.9543, 2)).toBe("95.43%");
 	});
 });

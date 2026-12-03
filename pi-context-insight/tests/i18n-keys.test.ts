@@ -24,7 +24,7 @@ function sourceFiles(): Array<{ file: string; source: string }> {
 }
 
 const KEY_PREFIX_PATTERN =
-	/^(anchor|bar|browser|cardMeta|cat|chip|cmds|context|cost|detail|doc|empty|event|events|family|files|flag|kpi|label|notes|overview|print|rail|table|timeline|timing|tokens|toggle|usage|warn|warning)\./;
+	/^(anchor|bar|browser|cache|cardMeta|cat|chip|cmds|context|cost|detail|doc|empty|event|events|family|files|flag|kpi|label|notes|overview|print|rail|speed|table|timeline|timing|tokens|toggle|usage|warn|warning)\./;
 
 /**
  * Keys assembled at runtime cannot be found as literals: `key: `anchor.${id}`` or `` `cat.${id}` ``.

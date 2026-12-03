@@ -137,3 +137,11 @@ describe("buildSteps", () => {
 		expect(steps.at(-1)?.hasDetails).toBe(true);
 	});
 });
+
+describe("step request facts", () => {
+	it("records the model reference and the non-cached cost on each step", () => {
+		const { steps } = buildSteps({ branch: stepCountFixture(), mode: "full" });
+		expect(steps[0]?.model).toBe("p/m");
+		expect(steps[0]?.actual?.nonCachedCost).toBe(0.05);
+	});
+});

@@ -48,7 +48,8 @@ describe("renderDocument", () => {
 	});
 	it("renders a rail item per section and both language buttons inside the rail", () => {
 		const html = renderDocument({ report: report(), body: "", payload: "{}" });
-		expect(html.match(/data-rail-item="/g)).toHaveLength(9);
+		expect(html.match(/data-rail-item="/g)).toHaveLength(11);
+		expect(html.indexOf('data-rail-item="speed"')).toBeLessThan(html.indexOf('data-rail-item="cache"'));
 		const rail = html.slice(html.indexOf('class="rail"'), html.indexOf('class="main"'));
 		expect(rail).toContain('data-lang-switch="en"');
 		expect(rail).toContain('data-lang-switch="zh"');
@@ -56,7 +57,7 @@ describe("renderDocument", () => {
 	it("leaves the agents section out of the rail when there are no subagents", () => {
 		const html = renderDocument({ report: report(), body: "", payload: "{}" });
 		expect(html).not.toContain('data-rail-item="family"');
-		expect(html.match(/data-rail-item="/g)).toHaveLength(9);
+		expect(html.match(/data-rail-item="/g)).toHaveLength(11);
 	});
 	it("wraps the report in a rail plus grid shell", () => {
 		const html = renderDocument({ report: report(), body: '<section class="card span-6" id="tokens"></section>', payload: "{}" });

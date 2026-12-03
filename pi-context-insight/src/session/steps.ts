@@ -1,4 +1,5 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { formatModelRef } from "@yandy0725/pi-shared/model";
 import { CATEGORY_ORDER, type CategoryId } from "../model";
 import { extractItems, type Item, systemItemsOf } from "./categorize";
 import { type ReplayedSystem, replaySystem } from "./replay";
@@ -10,6 +11,26 @@ export interface StepActual {
 	cacheRead: number;
 	cacheWrite: number;
 	cost: number;
+	/** `usage.cost.input + usage.cost.cacheWrite`: what the uncached part of the prompt cost. */
+	nonCachedCost: number;
+}
+
+/** Why a request may have lost prefix cache, as far as the session can show. */
+export type PrefixCacheCause = "model" | "system" | "tools" | "compaction" | "contextEdit" | "branch" | "idle";
+
+/** How much of the previous request's prompt the provider served from its prefix cache. */
+export interface PrefixCacheSample {
+	/** `min(previous prompt, this prompt)`: what could have been reused. */
+	reusable: number;
+	/** This request's cache read, clamped to `reusable`. */
+	reused: number;
+	retention: number;
+	lost: number;
+	/** `lost` priced at this request's uncached unit price; null without a price. */
+	lostCost: number | null;
+	/** Time since the session's previous request ended; null when that request has no duration. */
+	idleMs: number | null;
+	causes: PrefixCacheCause[];
 }
 
 export interface BriefChip {
@@ -36,6 +57,9 @@ export interface Step {
 	sums: Record<CategoryId, number>;
 	estimatedTotal: number;
 	actual?: StepActual;
+	/** `provider/model` of the request, when the assistant message records both. */
+	model?: string;
+	prefixCache?: PrefixCacheSample;
 	costByCategory?: Partial<Record<CategoryId, number>>;
 	delta: Partial<Record<CategoryId, number>>;
 	deltaTotal: number;
@@ -72,6 +96,11 @@ function emptySums(): Record<CategoryId, number> {
 	const sums = {} as Record<CategoryId, number>;
 	for (const id of CATEGORY_ORDER) sums[id] = 0;
 	return sums;
+}
+
+/** A cost component that is absent or malformed counts as zero. */
+function costPart(value: unknown): number {
+	return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 function totalOf(sums: Record<CategoryId, number>): number {
@@ -272,7 +301,13 @@ export function buildSteps(args: { branch: readonly SessionEntry[]; mode: "full"
 							cacheRead: usage.cacheRead,
 							cacheWrite: usage.cacheWrite,
 							cost: usage.cost.total,
+							nonCachedCost: costPart(usage.cost.input) + costPart(usage.cost.cacheWrite),
 						};
+			const modelId = message.responseModel ?? message.model;
+			const model =
+				typeof message.provider === "string" && typeof modelId === "string"
+					? formatModelRef({ provider: message.provider, id: modelId })
+					: undefined;
 			if (actual !== undefined) {
 				const diff = actual.prompt - estimatedTotal;
 				if (diff > 0 && diff > estimatedTotal * UNATTRIBUTED_MIN_SHARE) snapshot.unattributed = diff;
@@ -300,6 +335,7 @@ export function buildSteps(args: { branch: readonly SessionEntry[]; mode: "full"
 				sums: snapshot,
 				estimatedTotal,
 				...(actual === undefined ? {} : { actual }),
+				...(model === undefined ? {} : { model }),
 				delta,
 				deltaTotal: estimatedTotal - totalOf(previousSums),
 				itemRanges: [],

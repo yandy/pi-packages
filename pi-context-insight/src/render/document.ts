@@ -8,6 +8,8 @@ export const SECTION_IDS = [
 	"overview",
 	"tokens",
 	"timing",
+	"speed",
+	"cache",
 	"context",
 	"timeline",
 	"browser",

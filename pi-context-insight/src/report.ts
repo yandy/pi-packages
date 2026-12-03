@@ -18,6 +18,7 @@ import type { ReadonlySessionManager, ReportMetadata, TruncationEntry, UsageRepo
 import {
 	CATEGORY_ORDER,
 	type CategoryId,
+	TIMELINE_MAX_STEPS,
 	USAGE_ROW_LIMIT,
 	type CurrentContext,
 	type Kpis,
@@ -25,7 +26,9 @@ import {
 	type Msg,
 } from "./model";
 import type { Item } from "./session/categorize";
+import { CACHE_EVENT_ROW_LIMIT, computePrefixCache, type PrefixCacheReport } from "./session/cache";
 import { buildMilestones, collectEvents, type InsightEvent, type Milestone } from "./session/events";
+import { computeSpeed, type SpeedReport } from "./session/speed";
 import { applyDetailWindow, buildSteps, DETAIL_WINDOW_STEPS, type Step, type Turn } from "./session/steps";
 import { computeTiming, type TimingReport } from "./session/timing";
 import { allocateCost, collectUsageLedger, summarizeUsage } from "./session/usage";
@@ -45,6 +48,8 @@ export interface SessionReport {
 	milestones: Milestone[];
 	currentContext: CurrentContext;
 	timing: TimingReport;
+	cache: PrefixCacheReport;
+	speed: SpeedReport;
 	tools: ToolRow[];
 	files: FileRow[];
 	commands: CommandReport;
@@ -206,6 +211,9 @@ export function buildSessionReport(input: SessionInput): SessionReport {
 		const step = steps[stepIndex];
 		if (step) step.eventIds = eventIds;
 	}
+	// Speed's cache groups read step.prefixCache, so the prefix pass has to run first.
+	const cache = computePrefixCache({ entries, steps, events });
+	const speed = computeSpeed({ steps });
 	const detailSteps = input.detailSteps ?? DETAIL_WINDOW_STEPS;
 	applyDetailWindow(steps, stepItemIds, detailSteps);
 
@@ -218,6 +226,14 @@ export function buildSessionReport(input: SessionInput): SessionReport {
 	if (hiddenDetails > 0) truncation.push({ kind: "stepDetails", limit: detailSteps, actual: hiddenDetails });
 	if (usage.items.length > USAGE_ROW_LIMIT) {
 		truncation.push({ kind: "usageRows", limit: USAGE_ROW_LIMIT, actual: usage.items.length });
+	}
+	// `actual` is the number of dropped rows, which is how the notes phrase it.
+	// The per-request table lists the same window as the timeline.
+	if (steps.length > TIMELINE_MAX_STEPS) {
+		truncation.push({ kind: "rows", limit: TIMELINE_MAX_STEPS, actual: steps.length - TIMELINE_MAX_STEPS });
+	}
+	if (cache.events.length > CACHE_EVENT_ROW_LIMIT) {
+		truncation.push({ kind: "rows", limit: CACHE_EVENT_ROW_LIMIT, actual: cache.events.length - CACHE_EVENT_ROW_LIMIT });
 	}
 
 	const first = entries[0]?.timestamp ?? new Date(0).toISOString();
@@ -278,6 +294,8 @@ export function buildSessionReport(input: SessionInput): SessionReport {
 		milestones,
 		currentContext,
 		timing,
+		cache,
+		speed,
 		tools,
 		files,
 		commands,

@@ -1,5 +1,7 @@
 import { DICT } from "../i18n";
 import type { InsightReport } from "../report";
+import { inSpeedSample } from "../session/speed";
+import { stepOutputTps } from "../session/timing";
 
 /** JSON that is safe to inline inside a <script> element. */
 export function serializePayload(value: unknown): string {
@@ -26,6 +28,17 @@ export interface InteractivePayload {
 		ev: number[];
 		details: boolean;
 		ranges: Array<[number, number]>;
+		/** Output tokens; 0 for a request without usage. */
+		out: number;
+		/** 1 when the step is in the request sample (usage and a positive model duration). */
+		sp: 0 | 1;
+		/** This request's TPS, or null without usage or a positive duration. */
+		tps: number | null;
+		/** Prefix cache retention, or null without a reference request. */
+		ret: number | null;
+		/** Clamped cache read and reusable prefix, summed per turn for the overlay. */
+		re: number;
+		ru: number;
 	}>;
 	items: Array<{
 		id: number;
@@ -71,6 +84,12 @@ export function payloadOf(report: InsightReport): InteractivePayload {
 			ev: step.eventIds,
 			details: step.hasDetails,
 			ranges: step.itemRanges,
+			out: step.actual?.output ?? 0,
+			sp: inSpeedSample(step) ? 1 : 0,
+			tps: stepOutputTps(step),
+			ret: step.prefixCache?.retention ?? null,
+			re: step.prefixCache?.reused ?? 0,
+			ru: step.prefixCache?.reusable ?? 0,
 		})),
 		items: report.items.map((item) => ({
 			id: item.id,
