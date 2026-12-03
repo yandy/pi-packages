@@ -237,16 +237,11 @@ function buildRestrictingSids(sids) {
  * @returns {bigint} the restricted token handle.
  */
 export function createRestrictedToken(api, currentToken, logonSid, writeSids, known, mode) {
+	if (mode !== "read-only" && writeSids.length === 0) {
+		throw new Error("createRestrictedToken: workspace-write restricting list requires at least one write SID");
+	}
 	const restrictingSids = buildRestrictingSids(
-		mode === "read-only"
-			? [logonSid, known.world]
-			: writeSids.length === 0
-				? (() => {
-						throw new Error(
-							"createRestrictedToken: workspace-write restricting list requires at least one write SID",
-						);
-					})()
-				: [logonSid, known.world, ...writeSids],
+		mode === "read-only" ? [logonSid, known.world] : [logonSid, known.world, ...writeSids],
 	);
 	const tokenSlot = allocPtrSlot();
 	const created = api.createRestrictedToken(

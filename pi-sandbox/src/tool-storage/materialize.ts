@@ -1,20 +1,17 @@
 import { mkdirSync, realpathSync, statSync } from "node:fs";
-import { posix, win32 } from "node:path";
 import { reportConfigWarning } from "../config-warnings";
 import { canonicalizeTarget } from "../fence";
+import { canonicalPath } from "../policy";
 import type { ToolStoragePlan } from "./detect";
+import { pathApi } from "./paths";
 
 export interface ToolStorageMaterializeDeps {
 	mkdir?: typeof mkdirSync;
 	warn?: (message: string) => void;
 }
 
-function pathApi(plan: ToolStoragePlan) {
-	return plan.platform === "win32" ? win32 : posix;
-}
-
 function comparable(path: string, plan: ToolStoragePlan): string {
-	const normalized = pathApi(plan).normalize(path);
+	const normalized = pathApi(plan.platform).normalize(path);
 	return plan.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
@@ -36,7 +33,7 @@ function protectedRoots(plan: ToolStoragePlan): string[] {
 	return [
 		plan.agentDir,
 		...[".ssh", ".aws", ".gnupg", ".docker", ".kube", ".config", ".pi"].map((name) =>
-			pathApi(plan).join(plan.home, name),
+			pathApi(plan.platform).join(plan.home, name),
 		),
 	];
 }
@@ -46,7 +43,7 @@ function unsafeWithProtectedRoots(
 	plan: ToolStoragePlan,
 	protectedRoots: readonly string[],
 ): string | null {
-	const pathImpl = pathApi(plan);
+	const pathImpl = pathApi(plan.platform);
 	if (!pathImpl.isAbsolute(path)) return "path is not absolute";
 	const normalized = pathImpl.normalize(path);
 	if (samePath(normalized, pathImpl.parse(normalized).root, plan)) return "path is a filesystem root";
@@ -63,23 +60,22 @@ function unsafeWithProtectedRoots(
 	return null;
 }
 
-/** Pure lexical check used before any filesystem resolution is available. */
-export function unsafeToolStorageRoot(path: string, plan: ToolStoragePlan): string | null {
-	return unsafeWithProtectedRoots(path, plan, protectedRoots(plan));
+/**
+ * Pure lexical check used before any filesystem resolution is available. `protectedRootsOverride`
+ * lets the caller pass the canonical spelling of the protected roots it already resolved.
+ */
+export function unsafeToolStorageRoot(
+	path: string,
+	plan: ToolStoragePlan,
+	protectedRootsOverride?: readonly string[],
+): string | null {
+	return unsafeWithProtectedRoots(path, plan, protectedRootsOverride ?? protectedRoots(plan));
 }
 
 let warnedRoots = new Set<string>();
 
 export function resetToolStorageWarnings(): void {
 	warnedRoots = new Set();
-}
-
-function canonicalExisting(path: string): string {
-	try {
-		return realpathSync.native(path);
-	} catch {
-		return path;
-	}
 }
 
 export function materializeToolStorageRoots(plan: ToolStoragePlan, deps: ToolStorageMaterializeDeps = {}): string[] {
@@ -89,14 +85,14 @@ export function materializeToolStorageRoots(plan: ToolStoragePlan, deps: ToolSto
 	// real path cannot evade the home/agent/credential boundary by changing spelling.
 	const safetyPlan: ToolStoragePlan = {
 		...plan,
-		home: canonicalExisting(plan.home),
-		agentDir: canonicalExisting(plan.agentDir),
-		sharedRoots: plan.sharedRoots.map(canonicalExisting),
+		home: canonicalPath(plan.home),
+		agentDir: canonicalPath(plan.agentDir),
+		sharedRoots: plan.sharedRoots.map((root) => canonicalPath(root)),
 	};
 	// Keep both spellings of protected roots. In particular, ~/.ssh itself may be
 	// a symlink and an override may name its real target directly.
 	const canonicalProtectedRoots = protectedRoots(safetyPlan)
-		.flatMap((path) => [path, canonicalExisting(path)])
+		.flatMap((path) => [path, canonicalPath(path)])
 		.filter((path, index, all) => all.indexOf(path) === index);
 	const result: string[] = [];
 	const seen = new Set<string>();
@@ -107,7 +103,7 @@ export function materializeToolStorageRoots(plan: ToolStoragePlan, deps: ToolSto
 		warn(`sandbox: ignoring built-in tool storage root ${path}: ${reason}`);
 	};
 	for (const root of plan.roots) {
-		const lexicalReason = unsafeWithProtectedRoots(root.path, safetyPlan, canonicalProtectedRoots);
+		const lexicalReason = unsafeToolStorageRoot(root.path, safetyPlan, canonicalProtectedRoots);
 		if (lexicalReason !== null) {
 			reject(root.path, lexicalReason);
 			continue;
@@ -116,7 +112,7 @@ export function materializeToolStorageRoots(plan: ToolStoragePlan, deps: ToolSto
 			// Resolve the deepest existing ancestor before recursive mkdir. Otherwise a
 			// safe-looking link could create a missing leaf inside a protected target.
 			const beforeWrite = canonicalizeTarget(root.path);
-			const beforeWriteReason = unsafeWithProtectedRoots(beforeWrite, safetyPlan, canonicalProtectedRoots);
+			const beforeWriteReason = unsafeToolStorageRoot(beforeWrite, safetyPlan, canonicalProtectedRoots);
 			if (beforeWriteReason !== null) {
 				reject(root.path, `existing target ${beforeWrite}: ${beforeWriteReason}`);
 				continue;
@@ -124,7 +120,7 @@ export function materializeToolStorageRoots(plan: ToolStoragePlan, deps: ToolSto
 			mkdir(root.path, { recursive: true });
 			if (!statSync(root.path).isDirectory()) throw new Error("not a directory");
 			const canonical = realpathSync.native(root.path);
-			const canonicalReason = unsafeWithProtectedRoots(canonical, safetyPlan, canonicalProtectedRoots);
+			const canonicalReason = unsafeToolStorageRoot(canonical, safetyPlan, canonicalProtectedRoots);
 			if (canonicalReason !== null) {
 				reject(root.path, `real path ${canonical}: ${canonicalReason}`);
 				continue;

@@ -197,6 +197,8 @@ pnpm run typecheck
 ./tests/e2e.sh
 ```
 
+`src/win32/*.js` is plain JavaScript: it is linted (`biome lint`, which also covers `**/*.js`) but **not type-checked** — `tsconfig.json` includes only `src/**/*.ts` and nothing imports those modules from TypeScript (the runner is spawned as a standalone `node src/win32/runner.js`). Do not assume `pnpm run typecheck` covers them: their verification is `pnpm test` plus the Windows CI suite.
+
 ### Verifying escalation forwarding with a local build
 
 The parent session can load a local pi-sandbox via `pi -e <path>`, but **`-e` only affects the parent**: pi-subagents builds a separate resource loader for each child session, so the child **re-discovers** extensions from `agentDir` and the project `.pi/`. If `~/.pi/agent/settings.json` still declares `npm:@yandy0725/pi-sandbox`, the child loads the published build and forwarding **fails silently** (the child only reports `requires approval, but no approval channel is available`). Make both sides discover the same build:

@@ -126,8 +126,6 @@ export const NO_MULTIPLE_TRUSTEE = 0;
 export const GRANT_ACCESS = 1;
 /** EXPLICIT_ACCESS mode that denies access. */
 export const DENY_ACCESS = 3;
-/** EXPLICIT_ACCESS mode that revokes access. */
-export const REVOKE_ACCESS = 4;
 /** x64 EXPLICIT_ACCESS_W byte size. */
 export const EXPLICIT_ACCESS_W_SIZE = 48;
 /** x64 offset of TRUSTEE_W inside EXPLICIT_ACCESS_W. */
@@ -163,12 +161,8 @@ export const FILE_SHARE_WRITE = 0x00000002;
 export const OPEN_ALWAYS = 4;
 /** LockFileEx exclusive-lock flag. */
 export const LOCKFILE_EXCLUSIVE_LOCK = 0x2;
-/** LockFileEx immediate-failure flag. */
-export const LOCKFILE_FAIL_IMMEDIATELY = 0x1;
 /** Successful Win32 status code. */
 export const ERROR_SUCCESS = 0;
-/** Win32 error reported when an immediate byte-range lock cannot be obtained. */
-export const ERROR_LOCK_VIOLATION = 33;
 /** Win32 code reporting a caller-provided buffer is too small. */
 export const ERROR_INSUFFICIENT_BUFFER = 122;
 

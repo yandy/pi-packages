@@ -1,6 +1,8 @@
 import { posix, win32 } from "node:path";
+import { envValue, pathApi, type ToolStoragePlatform } from "./paths";
 
-export type ToolStoragePlatform = "linux" | "darwin" | "win32";
+export type { ToolStoragePlatform } from "./paths";
+
 export type ToolStorageProfileId =
 	| "pip"
 	| "uv"
@@ -37,17 +39,8 @@ export interface ToolStorageProfileDefinition {
 	roots(context: ToolStorageContext): ToolStorageRoot[];
 }
 
-function pathApi(platform: ToolStoragePlatform) {
-	return platform === "win32" ? win32 : posix;
-}
-
 function env(context: ToolStorageContext, name: string): string | undefined {
-	let value = context.env[name];
-	if (value === undefined && context.platform === "win32") {
-		const key = Object.keys(context.env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
-		if (key !== undefined) value = context.env[key];
-	}
-	return value === undefined || value.length === 0 ? undefined : value;
+	return envValue(context.env, context.platform, name);
 }
 
 /** Tool-specific paths may be relative to the project; XDG paths cannot. */

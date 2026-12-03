@@ -104,16 +104,32 @@ export function canonicalSidInput(path) {
 }
 
 /**
+ * Derive a capability SID from a hash domain label and the identity string.
+ * The two sub-authorities are 30-bit (`% 2^30 + 1`), matching the capability
+ * shape the token and ACE layers carry.
+ * @param {string[]} domain - hash domain labels fed in order (serves as the
+ *   derivation separator, e.g. `"temp\0"`).
+ * @param {string} identity - the canonical path the capability identifies.
+ * @param {string} [suffix] - extra sub-authority for SID-level domain separation.
+ * @returns {string} the SDDL string form.
+ */
+function capabilitySid(domain, identity, suffix) {
+	let hash = createHash("sha256");
+	for (const label of domain) hash = hash.update(label, "utf8");
+	const digest = hash.update(identity, "utf8").digest();
+	const first = (digest.readUInt32LE(0) % SUB_AUTHORITY_MODULUS) + 1;
+	const second = (digest.readUInt32LE(4) % SUB_AUTHORITY_MODULUS) + 1;
+	return `${CAPABILITY_SID_PREFIX}${first}-${second}${suffix === undefined ? "" : `-${suffix}`}`;
+}
+
+/**
  * Derive the workspace's write SID (`S-1-4-x-y`; 30-bit sub-authorities,
  * matching the capability shape the token and ACE layers carry).
  * @param workspaceRoot - the canonical workspace path.
  * @returns the SDDL string form.
  */
 export function workspaceWriteSid(workspaceRoot) {
-	const digest = createHash("sha256").update(workspaceRoot, "utf8").digest();
-	const first = (digest.readUInt32LE(0) % SUB_AUTHORITY_MODULUS) + 1;
-	const second = (digest.readUInt32LE(4) % SUB_AUTHORITY_MODULUS) + 1;
-	return `${CAPABILITY_SID_PREFIX}${first}-${second}`;
+	return capabilitySid([], workspaceRoot);
 }
 
 /**
@@ -126,10 +142,7 @@ export function workspaceWriteSid(workspaceRoot) {
  * @returns the SDDL string form.
  */
 export function tempWriteSid(tempDir) {
-	const digest = createHash("sha256").update("temp\0", "utf8").update(tempDir, "utf8").digest();
-	const first = (digest.readUInt32LE(0) % SUB_AUTHORITY_MODULUS) + 1;
-	const second = (digest.readUInt32LE(4) % SUB_AUTHORITY_MODULUS) + 1;
-	return `${CAPABILITY_SID_PREFIX}${first}-${second}-1`;
+	return capabilitySid(["temp\0"], tempDir, "1");
 }
 
 /**
@@ -146,10 +159,7 @@ export function tempWriteSid(tempDir) {
  * @returns the SDDL string form.
  */
 export function extraWriteSid(dir) {
-	const digest = createHash("sha256").update("extra\0", "utf8").update(dir, "utf8").digest();
-	const first = (digest.readUInt32LE(0) % SUB_AUTHORITY_MODULUS) + 1;
-	const second = (digest.readUInt32LE(4) % SUB_AUTHORITY_MODULUS) + 1;
-	return `${CAPABILITY_SID_PREFIX}${first}-${second}-2`;
+	return capabilitySid(["extra\0"], dir, "2");
 }
 
 /**

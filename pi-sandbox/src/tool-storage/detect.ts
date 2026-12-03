@@ -11,6 +11,7 @@ import {
 	type ToolStorageProfileId,
 	type ToolStorageRoot,
 } from "./catalog";
+import { absoluteEnvRoot, dedupePaths, envValue, pathApi } from "./paths";
 
 export interface ToolStoragePlan {
 	platform: ToolStoragePlatform;
@@ -31,19 +32,6 @@ export interface ToolStorageDetectDeps {
 	uid?: number | null;
 	isExecutable?: (path: string) => boolean;
 	isFile?: (path: string) => boolean;
-}
-
-function pathApi(platform: ToolStoragePlatform) {
-	return platform === "win32" ? win32 : posix;
-}
-
-function envValue(env: NodeJS.ProcessEnv, platform: ToolStoragePlatform, name: string): string | undefined {
-	let value = env[name];
-	if (value === undefined && platform === "win32") {
-		const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
-		if (key !== undefined) value = env[key];
-	}
-	return value === undefined || value.length === 0 ? undefined : value;
 }
 
 function isFile(path: string): boolean {
@@ -100,26 +88,6 @@ export function usablePnpmRuntimeRoot(
 	}
 }
 
-function absoluteEnvRoot(env: NodeJS.ProcessEnv, platform: ToolStoragePlatform, name: string): string | undefined {
-	const value = envValue(env, platform, name);
-	if (value === undefined) return undefined;
-	const path = pathApi(platform);
-	return path.isAbsolute(value) ? path.normalize(value) : undefined;
-}
-
-function dedupeStrings(paths: readonly string[], platform: ToolStoragePlatform): string[] {
-	const seen = new Set<string>();
-	const result: string[] = [];
-	for (const path of paths) {
-		const normalized = pathApi(platform).normalize(path);
-		const key = platform === "win32" ? normalized.toLowerCase() : normalized;
-		if (seen.has(key)) continue;
-		seen.add(key);
-		result.push(normalized);
-	}
-	return result;
-}
-
 export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetectDeps = {}): ToolStoragePlan {
 	const platform = (deps.platform ?? process.platform) as ToolStoragePlatform;
 	const env = deps.env ?? process.env;
@@ -170,7 +138,7 @@ export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetect
 		home,
 		agentDir,
 		workspaceRoot: canonicalWorkspace,
-		sharedRoots: dedupeStrings(sharedRoots, platform),
+		sharedRoots: dedupePaths(sharedRoots, platform),
 		profiles: selected.map((profile) => profile.id),
 		roots: uniqueRoots,
 	};

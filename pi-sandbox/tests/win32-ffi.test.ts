@@ -81,9 +81,9 @@ describe("win32 ffi helpers", () => {
 	it("refuses to load the Win32 binding table outside Windows", () => {
 		// koffi 本身可以加载（上面的用例就在用它）；只有 koffi.load("kernel32.dll") 是 win32 专属
 		if (process.platform !== "win32") {
-			expect(() => ffi.win32Sync()).toThrowError(/only available on win32 hosts/);
+			expect(() => ffi.win32SyncBindings()).toThrowError(/only available on win32 hosts/);
 		} else {
-			expect(() => ffi.win32Sync()).not.toThrow();
+			expect(() => ffi.win32SyncBindings()).not.toThrow();
 		}
 	});
 });

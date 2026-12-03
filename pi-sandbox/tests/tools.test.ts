@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NOTIFY_REQUEST } from "@yandy0725/pi-shared/notify-contract";
 import { createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition } from "@earendil-works/pi-coding-agent";
-import { createSandboxTools, ESCALATION_PROPS, resolveCall, resolveCallMode, TEMP_GUIDELINE } from "../src/tools";
+import { createSandboxTools, ESCALATION_PROPS, resolveCall, TEMP_GUIDELINE } from "../src/tools";
 import { FenceDenialError } from "../src/fence";
 import { SessionTempError, type SessionTemp } from "../src/session-temp";
 import { canonicalizeTarget, isWithinRoots } from "../src/fence";
@@ -353,17 +353,19 @@ describe("prepareArguments（pi 校验前的占位符剥离；edit 必须串联 
 	});
 });
 
-describe("resolveCallMode", () => {
+describe("resolveCall", () => {
 	it("no escalation params: permission override > config default", async () => {
 		const { deps } = makeDeps();
 		deps.permission.override = "read-only";
-		expect(await resolveCallMode({}, toolCtx(), deps, "command", () => "x")).toBe("read-only");
+		expect((await resolveCall({}, toolCtx(), deps, "command", () => "x")).mode).toBe("read-only");
 		deps.permission.override = null;
-		expect(await resolveCallMode({}, toolCtx(), deps, "command", () => "x")).toBe("workspace-write");
+		expect((await resolveCall({}, toolCtx(), deps, "command", () => "x")).mode).toBe("workspace-write");
 	});
 	it("malformed pair throws", async () => {
 		const { deps } = makeDeps();
-		await expect(resolveCallMode({ sandbox_permissions: "danger-full-access" }, toolCtx(), deps, "command", () => "x"))
+		await expect(
+			resolveCall({ sandbox_permissions: "danger-full-access" }, toolCtx(), deps, "command", () => "x"),
+		)
 			.rejects.toThrow(/nothing ran.*omit BOTH fields/s);
 	});
 	it("resolveCall flags a genuine one-shot escalation only (same-mode request stays escalated:false)", async () => {
@@ -380,7 +382,7 @@ describe("resolveCallMode", () => {
 	it("approved escalation is one-shot: override state untouched (Review Focus #5)", async () => {
 		const { deps } = makeDeps();
 		seedDenial("command");
-		const mode = await resolveCallMode(
+		const { mode } = await resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "need /etc write" },
 			toolCtx(true, "Allow once"), deps, "command", () => "x",
 		);
@@ -392,7 +394,8 @@ describe("resolveCallMode", () => {
 		seedDenial("command");
 		// 有会话身份（能走到门禁的下一环）但无审批通道：仍按既有 fail-closed 报错。
 		const headless = { hasUI: false, sessionManager: { getSessionId: () => TEST_SESSION }, ui: { select: vi.fn() } } as never;
-		await expect(resolveCallMode(
+		await expect(
+			resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "x" },
 			headless, deps, "command", () => "x",
 		)).rejects.toThrow(/no approval channel is available/);
@@ -552,7 +555,7 @@ describe("bash tool wiring", () => {
 	});
 });
 
-describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
+describe("resolveCall 审批通道路由（spec 2026-09-30）", () => {
 	/** 子会话 ctx：hasUI=false，select 一旦被本地调用就响亮失败（审批必须走父通道）。 */
 	function subagentCtx(sessionId: string) {
 		return {
@@ -578,7 +581,7 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		const parentSelect = registerParent("parent-1");
 		getEscalationBroker().linkChild("child-1", "parent-1");
 		seedDenial("command", "child-1");
-		const mode = await resolveCallMode(
+		const { mode } = await resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "need /etc write" },
 			subagentCtx("child-1"),
 			deps, "command", () => "cat /etc/shadow",
@@ -599,7 +602,8 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		registerParent("parent-2", "Deny");
 		getEscalationBroker().linkChild("child-2", "parent-2");
 		seedDenial("command", "child-2");
-		await expect(resolveCallMode(
+		await expect(
+			resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			subagentCtx("child-2"),
 			deps, "command", () => "x",
@@ -610,7 +614,8 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		const { deps } = makeDeps();
 		registerParent("parent-3");
 		seedDenial("command", "orphan");
-		await expect(resolveCallMode(
+		await expect(
+			resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			subagentCtx("orphan"),
 			deps, "command", () => "x",
@@ -646,7 +651,8 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		seedDenial("command", "child-5");
 		const ac = new AbortController();
 		ac.abort();
-		await expect(resolveCallMode(
+		await expect(
+			resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			subagentCtx("child-5"),
 			deps, "command", () => "x", ac.signal,
@@ -659,7 +665,7 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		const ctx = toolCtx(true, "Allow once") as ToolCtxTestDouble;
 		const ac = new AbortController();
 		seedDenial("command");
-		await resolveCallMode(
+		await resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			ctx as never,
 			deps, "command", () => "x", ac.signal,
@@ -674,7 +680,7 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		const { deps } = makeDeps();
 		const ctx = toolCtx(true, "Allow once") as ToolCtxTestDouble;
 		seedDenial("command");
-		await resolveCallMode(
+		await resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			ctx as never,
 			deps, "command", () => "x",
@@ -692,7 +698,7 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		ctx.ui.select.mockRejectedValue(new Error("host UI internals exploded"));
 		seedDenial("command");
 		// 宿主 select 的内部报错绝不能变成用户/模型看到的工具错误文本：应落进 approveEscalation
-		// 既有的"取消"分支，且文案里不得出现宿主原文。经真工具 execute 触发（而非只走到 resolveCallMode），
+		// 既有的"取消"分支，且文案里不得出现宿主原文。经真工具 execute 触发（而非只走到 resolveCall），
 		// 以独立覆盖 fail-closed 的另一半事实：审批异常即取消 → 命令根本没被执行（resolveCall 在装配 ops
 		// 与 spawn 之前）。生产顺序一变，本用例的 spawnFn 负向断言就会红。
 		const settled = await bash.execute("call-select-throws", {
@@ -715,7 +721,7 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		const ctx = toolCtx(true, "Allow once") as ToolCtxTestDouble;
 		seedDenial("command");
 		try {
-			const mode = await resolveCallMode(
+			const { mode } = await resolveCall(
 				{ sandbox_permissions: "danger-full-access", justification: "j" },
 				ctx, deps, "command", () => "x",
 			);
@@ -744,11 +750,11 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		broker.linkChild("child-concurrent", TEST_SESSION);
 		seedDenial("command");
 		seedDenial("command", "child-concurrent");
-		const direct = resolveCallMode(
+		const direct = resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "parent" },
 			parentCtx, deps, "command", () => "parent-command",
 		);
-		const forwarded = resolveCallMode(
+		const forwarded = resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "child" },
 			subagentCtx("child-concurrent"), deps, "command", () => "child-command",
 		);
@@ -760,8 +766,8 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		if (releaseDirect === undefined || releaseForwarded === undefined) throw new Error("both approvals must be pending");
 		releaseDirect("Allow once");
 		releaseForwarded("Allow once");
-		await expect(direct).resolves.toBe("danger-full-access");
-		await expect(forwarded).resolves.toBe("danger-full-access");
+		await expect(direct).resolves.toMatchObject({ mode: "danger-full-access" });
+		await expect(forwarded).resolves.toMatchObject({ mode: "danger-full-access" });
 	});
 
 	it("hasUI 且本会话未注册通道 → 仍直连 ctx.ui.select", async () => {
@@ -769,7 +775,7 @@ describe("resolveCallMode 审批通道路由（spec 2026-09-30）", () => {
 		const select = vi.fn(async () => "Allow once");
 		const ctx = { hasUI: true, sessionManager: { getSessionId: () => "unregistered" }, ui: { select } } as never;
 		seedDenial("command", "unregistered");
-		const mode = await resolveCallMode(
+		const { mode } = await resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			ctx, deps, "command", () => "x",
 		);
@@ -1709,7 +1715,7 @@ describe("审批 deadline 与应答白名单（#253 验收）", () => {
 		getEscalationBroker().registerParent({ sessionId: "parent-rpc", hasUI: () => true, mode: () => "rpc", select });
 		getEscalationBroker().linkChild("child-tui", "parent-rpc");
 		seedDenial("command", "child-tui");
-		const { state } = track(resolveCallMode(
+		const { state } = track(resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			// 子会话 mode 是 tui：实现若误用子会话 mode 就不会武装 deadline
 			childCtx("child-tui", "tui"), deps, "command", () => "x",
@@ -1734,7 +1740,7 @@ describe("审批 deadline 与应答白名单（#253 验收）", () => {
 		getEscalationBroker().registerParent({ sessionId: "parent-tui", hasUI: () => true, mode: () => "tui", select });
 		getEscalationBroker().linkChild("child-rpc", "parent-tui");
 		seedDenial("command", "child-rpc");
-		const { state, tracked } = track(resolveCallMode(
+		const { state, tracked } = track(resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			// 子会话 mode 是 rpc：父会话是 TUI 时不得武装 deadline
 			childCtx("child-rpc", "rpc"), deps, "command", () => "x",
@@ -1747,7 +1753,7 @@ describe("审批 deadline 与应答白名单（#253 验收）", () => {
 		vi.useRealTimers();
 		if (release === undefined) throw new Error("TUI dialog must be pending");
 		release("Allow once");
-		await expect(tracked).resolves.toBe("danger-full-access");
+		await expect(tracked).resolves.toMatchObject({ mode: "danger-full-access" });
 	});
 
 	it("Deny 理由步本地 deadline 到期 → 整次审批 cancelled（不退化成 Deny 无理由）", async () => {
@@ -1777,7 +1783,7 @@ describe("审批 deadline 与应答白名单（#253 验收）", () => {
 		ctx.ui.select.mockResolvedValue("Deny");
 		ctx.ui.input.mockResolvedValue(undefined);
 		seedDenial("command");
-		const { state } = track(resolveCallMode(
+		const { state } = track(resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			ctx as never, deps, "command", () => "x",
 		));
@@ -1796,7 +1802,7 @@ describe("审批 deadline 与应答白名单（#253 验收）", () => {
 		});
 		seedDenial("command");
 		const ac = new AbortController();
-		const { state } = track(resolveCallMode(
+		const { state } = track(resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			ctx as never, deps, "command", () => "x", ac.signal,
 		));
@@ -1813,7 +1819,7 @@ describe("审批 deadline 与应答白名单（#253 验收）", () => {
 		const ctx = directCtx("tui");
 		ctx.ui.select.mockImplementation(() => new Promise<string | undefined>(() => {}));
 		seedDenial("command");
-		const { state } = track(resolveCallMode(
+		const { state } = track(resolveCall(
 			{ sandbox_permissions: "danger-full-access", justification: "j" },
 			ctx as never, deps, "command", () => "x",
 		));
