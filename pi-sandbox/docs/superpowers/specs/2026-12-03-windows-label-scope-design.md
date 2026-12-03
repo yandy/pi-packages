@@ -100,7 +100,7 @@
 4. 从 DACL 里移除：上述 owned 显式 ACE（允许与拒绝都算）；与 `grantWrite` 写入的完全相同的那条环境性删除拒绝（Deny、Everyone、掩码恰为 `FILE_DELETE_CHILD`、标志恰为 `CONTAINER_INHERIT_ACE`，且非继承）。其它 ACE（含继承项）一律保留，顺序不变；外来或陈旧的本包形状 ACE 也因此保留，并在复核的形状统计中计入 `residualAces`。移除后不再含任何 ACE → 拒绝且零改动（报告 `releasing would leave an empty DACL`）。
 5. 标签设为显式、不可继承的 Medium。
 6. DACL 与标签在同一次 `SetNamedSecurityInfoW` 中应用（DACL 原本受保护时附带 `PROTECTED_DACL_SECURITY_INFORMATION`，保护状态不变）；传播随即清掉子树里继承的能力 ACE、拒绝项与 Low 标签。
-7. 复核：遍历子树（不跟随重解析点，长路径用句柄读），统计仍带 Low 标签（显式或继承）或本包形状 ACE（显式或继承）的条目数，记录打不开的对象。
+7. 复核：以 `READ_CONTROL` 句柄只读检查根自身并遍历子树（不跟随重解析点，长路径用句柄读），合并统计仍带 Low 标签（显式或继承）或本包形状 ACE（显式或继承）的条目数，记录打不开的对象。
 
 释放的范围：本包写入的显式能力 ACE、那条环境性删除拒绝项，以及子树里**继承**来的 ACE 与 Low 标签。子对象上的**显式**标签一律保留，包括 §4 补写的显式 Medium：显式 Medium（`NO_WRITE_UP`）与缺省状态行为等价，且无法与用户或其它工具设置的同类标签区分。除对根目录的那一次写入外，释放不修改子树，第 7 步只读。
 

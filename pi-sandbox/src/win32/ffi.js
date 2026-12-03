@@ -136,6 +136,46 @@ export function isNullPtr(value) {
 }
 
 /**
+ * Run every cleanup step even when an earlier step throws. The result carries
+ * the FIRST cleanup failure; callers with an in-flight body error ignore it
+ * and rethrow that original error, while otherwise throwing `result.error`.
+ * @param {Array<() => void>} steps - ordered cleanup operations.
+ * @returns {{failed: boolean, error?: unknown}} the first failure, if any.
+ */
+export function runCleanupSteps(steps) {
+	let failed = false;
+	let error;
+	for (const step of steps) {
+		try {
+			step();
+		} catch (caught) {
+			if (!failed) {
+				failed = true;
+				error = caught;
+			}
+		}
+	}
+	return { failed, error };
+}
+
+/**
+ * LocalFree one owned allocation and clear its owner ONLY after a successful
+ * free. A throwing binding or a non-NULL LocalFree result leaves ownership in
+ * place for an outer cleanup pass; a successful free clears it so that pass
+ * cannot double free. NULL owns nothing and is ignored.
+ * @param {object} api - active Win32 binding table.
+ * @param {bigint|null|undefined} pointer - allocation to release.
+ * @param {() => void} clear - clears the caller's owning variable or slot.
+ * @param {string} detail - operation context for a Win32 error.
+ */
+export function freeLocalAllocation(api, pointer, clear, detail) {
+	if (isNullPtr(pointer)) return;
+	const freed = api.localFree(pointer);
+	if (!isNullPtr(freed)) throwLastError(api, "LocalFree", detail);
+	clear();
+}
+
+/**
  * Return whether a handle is CreateFileW's INVALID_HANDLE_VALUE.
  * @param {bigint|null|undefined} handle - handle returned by CreateFileW.
  * @returns {boolean} true for null, zero, or the all-bits-one sentinel.

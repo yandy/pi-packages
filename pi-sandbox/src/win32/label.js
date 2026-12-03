@@ -35,9 +35,10 @@ import {
 	allocPtrSlot,
 	decodePtr,
 	decodeSidAt,
+	freeLocalAllocation,
 	fromNtPath,
 	isInvalidHandle,
-	isNullPtr,
+	runCleanupSteps,
 	throwLastError,
 	throwWin32,
 	toNtPath,
@@ -116,11 +117,10 @@ export function readHandleSecurity(api, handle) {
  * descriptor owns nothing and is not freed.
  * @param {object} api - the binding table.
  * @param {bigint|null} descriptor - the descriptor allocation to release.
+ * @param {() => void} [clear] - clears the caller's owning variable after a successful free.
  */
-export function freeSecurityDescriptor(api, descriptor) {
-	if (descriptor === null) return;
-	const freed = api.localFree(descriptor);
-	if (!isNullPtr(freed)) throwLastError(api, "LocalFree", "security descriptor");
+export function freeSecurityDescriptor(api, descriptor, clear = () => {}) {
+	freeLocalAllocation(api, descriptor, clear, "security descriptor");
 }
 
 /**
@@ -135,19 +135,26 @@ export function freeSecurityDescriptor(api, descriptor) {
  * @param {number} inheritance - the label ACE inheritance flags (0 for a single object).
  */
 export function writeLabel(api, handle, labelSidPtr, inheritance) {
-	const labelAcl = buildLabelAcl(api, labelSidPtr, inheritance);
-	const applyResult = api.setSecurityInfo(
-		handle,
-		abi.SE_FILE_OBJECT,
-		abi.LABEL_SECURITY_INFORMATION,
-		null,
-		null,
-		null,
-		labelAcl,
-	);
-	const freed = api.localFree(labelAcl);
+	let labelAcl = buildLabelAcl(api, labelSidPtr, inheritance);
+	const free = () => freeLocalAllocation(api, labelAcl, () => { labelAcl = null; }, "label ACL");
+	let applyResult;
+	try {
+		applyResult = api.setSecurityInfo(
+			handle,
+			abi.SE_FILE_OBJECT,
+			abi.LABEL_SECURITY_INFORMATION,
+			null,
+			null,
+			null,
+			labelAcl,
+		);
+	} catch (error) {
+		runCleanupSteps([free]);
+		throw error;
+	}
+	const cleanup = runCleanupSteps([free]);
 	if (applyResult !== abi.ERROR_SUCCESS) throwWin32(api, "SetSecurityInfo", applyResult, `handle ${handle}`);
-	if (!isNullPtr(freed)) throwLastError(api, "LocalFree", "label ACL");
+	if (cleanup.failed) throw cleanup.error;
 }
 
 /**
@@ -197,6 +204,13 @@ export function exemptMultiLinkImages(api, root, mediumLabelSidPtr) {
 		if (statSync(path).nlink <= 1) return; // the store shares only multi-link images
 		const handle = openSecurityHandle(api, path, abi.READ_CONTROL | abi.WRITE_OWNER);
 		let descriptor = null;
+		const free = () => freeSecurityDescriptor(api, descriptor, () => { descriptor = null; });
+		let openHandle = handle;
+		const close = () => {
+			if (openHandle === null) return;
+			if (api.closeHandle(openHandle) === 0) throwLastError(api, "CloseHandle", path);
+			openHandle = null;
+		};
 		try {
 			const security = readHandleSecurity(api, handle);
 			descriptor = security.descriptor;
@@ -206,26 +220,14 @@ export function exemptMultiLinkImages(api, root, mediumLabelSidPtr) {
 			exempted += 1;
 		} catch (error) {
 			// Cleanup must not mask what the body reported: release and close
-			// best-effort (their results are deliberately ignored, like
-			// withPathLock's failure path), then rethrow the original error so
-			// walkTree records the reason the candidate was not exempted.
-			if (descriptor !== null) api.localFree(descriptor);
-			api.closeHandle(handle);
+			// both run, then the original error is rethrown for walkTree.
+			runCleanupSteps([free, close]);
 			throw error;
 		}
-		// The descriptor owns the ACL pointers read above, so it is released
-		// before the handle is closed; both run on every successful path, and
-		// the FIRST cleanup failure is the one reported — a failed close must
-		// not replace a failed descriptor release.
-		let releaseError = null;
-		try {
-			freeSecurityDescriptor(api, descriptor);
-		} catch (error) {
-			releaseError = error;
-		}
-		const closeCode = api.closeHandle(handle) === 0 ? api.getLastError() : 0;
-		if (releaseError !== null) throw releaseError;
-		if (closeCode !== 0) throwWin32(api, "CloseHandle", closeCode, path);
+		// Free the descriptor before closing the handle. Both steps run even if
+		// one throws; with no body error in flight, report the FIRST cleanup error.
+		const cleanup = runCleanupSteps([free, close]);
+		if (cleanup.failed) throw cleanup.error;
 	});
 	return { exempted, failures };
 }

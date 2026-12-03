@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as abi from "../src/win32/abi.js";
 import { hasCapabilityAce, readAces } from "../src/win32/acl.js";
-import { decodeBytes, decodeSidAt, decodeUint16At } from "../src/win32/ffi.js";
-import { main, release } from "../src/win32/release.js";
+import { decodeBytes, decodeSidAt, decodeUint16At, fromNtPath } from "../src/win32/ffi.js";
+import { inspectEntry, main, release } from "../src/win32/release.js";
 import { fakeAcl, labelAcl, LOW_SID, makeLabelApi, MEDIUM_SID, ownedWorkspaceSid, TEMP_SID, USER_SID, WORKSPACE_SID, WORLD_SID } from "./win32/fake-acl";
 
 const RELEASE = fileURLToPath(new URL("../src/win32/release.js", import.meta.url));
@@ -131,6 +131,20 @@ it("counts residual labels, residual ACEs and unopenable entries after release",
 	expect(report).toMatchObject({ residualLow: 1, residualAces: 1, unopenable: 1, unopenablePaths: [join(ws, "locked.txt")] });
 	expect(report?.notes).toEqual(["1 entries still carry a Low label", "1 entries still carry a sandbox capability ACE", "1 entries could not be inspected"]);
 });
+it("includes the released root itself in read-only residual inspection", () => {
+	const ws = mkdtempSync(join(root, "root-residual-"));
+	const canonical = realpathSync.native(ws);
+	const { api, calls } = makeLabelApi({
+		tempRoot: root,
+		rootSecurity: { dacl: fakeAcl([ownedCapabilityAllow(ws), FOREIGN_CAPABILITY_ALLOW, USER_ALLOW]), sacl: null },
+		securityOf: (path) => fromNtPath(path) === canonical ? { dacl: fakeAcl([FOREIGN_CAPABILITY_ALLOW]), sacl: null } : { dacl: null, sacl: null },
+	});
+	const report = release(api as never, ws);
+	expect(report).toMatchObject({ residualAces: 1 });
+	const rootOpen = calls.find((call) => call.name === "createFileW" && fromNtPath(String(call.args[0])) === canonical);
+	expect(rootOpen?.args[1]).toBe(abi.READ_CONTROL);
+	expect(calls.some((call) => call.name === "setSecurityInfo")).toBe(false);
+});
 it("takes the per-path lock around the read-modify-write", () => {
 	const ws = mkdtempSync(join(root, "locked-"));
 	const { api, calls } = makeLabelApi({ tempRoot: root, rootSecurity: { dacl: grantedDacl(ws, [USER_ALLOW]), sacl: labelAcl(LOW_SID, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) } });
@@ -163,6 +177,26 @@ it("reports a Win32 failure with the API name, code and path", () => {
 	const canonical = realpathSync.native(ws);
 	expect(release(api as never, ws)).toEqual({ path: canonical, error: `Win32 SetNamedSecurityInfoW failed (5): Access is denied. [release(${canonical})]` });
 });
+it("preserves the apply failure when cleanup bindings throw and still closes the lock", () => {
+	const ws = mkdtempSync(join(root, "apply-cleanup-"));
+	const { api, calls } = makeLabelApi({ tempRoot: root, applyStatus: 5, freeThrow: "all", rootSecurity: { dacl: grantedDacl(ws, [USER_ALLOW]), sacl: labelAcl(LOW_SID, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) } });
+	const canonical = realpathSync.native(ws);
+	expect(release(api as never, ws)).toEqual({ path: canonical, error: `Win32 SetNamedSecurityInfoW failed (5): Access is denied. [release(${canonical})]` });
+	expect(calls.some((call) => call.name === "setNamedSecurityInfoW")).toBe(true);
+	expect(calls.filter((call) => call.name === "closeHandle")).toHaveLength(1);
+});
+it("preserves an inspect body failure when closing the handle throws", () => {
+	const ws = mkdtempSync(join(root, "inspect-body-"));
+	const { api, calls } = makeLabelApi({ tempRoot: root, getSecurityFailure: /inspect-body-/u, closeThrow: true });
+	expect(() => inspectEntry(api as never, ws)).toThrowError(/GetSecurityInfo/u);
+	expect(calls.filter((call) => call.name === "closeHandle")).toHaveLength(1);
+});
+it("reports the first inspect cleanup failure and still closes the handle", () => {
+	const ws = mkdtempSync(join(root, "inspect-cleanup-"));
+	const { api, calls } = makeLabelApi({ tempRoot: root, freeThrow: "descriptor", closeThrow: true });
+	expect(() => inspectEntry(api as never, ws)).toThrowError("LocalFree binding failed");
+	expect(calls.filter((call) => call.name === "closeHandle")).toHaveLength(1);
+});
 it("reports a failure releasing the descriptor returned by the named security read", () => {
 	const ws = mkdtempSync(join(root, "free-"));
 	const { api } = makeLabelApi({ tempRoot: root, freeFailure: "descriptor", rootSecurity: { dacl: grantedDacl(ws, [USER_ALLOW]), sacl: labelAcl(LOW_SID, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) } });
@@ -179,12 +213,15 @@ describe("release main", () => {
 		});
 		const lines: string[] = [];
 		const stdout = { write: (line: string) => { lines.push(line); } };
-		expect(await main([granted], { api, stdout })).toBe(0);
 		expect(await main([granted, plain], { api, stdout })).toBe(1);
-		expect(lines).toHaveLength(3);
+		expect(lines).toHaveLength(2);
 		expect(JSON.parse(lines[0])).not.toHaveProperty("error");
-		expect(JSON.parse(lines[1])).not.toHaveProperty("error");   // 再次释放同一根：幂等成功
-		expect(JSON.parse(lines[2])).toEqual({ path: realpathSync.native(plain), error: "not a sandbox authorization root" });
+		expect(JSON.parse(lines[1])).toEqual({ path: realpathSync.native(plain), error: "not a sandbox authorization root" });
+		const freshLines: string[] = [];
+		const freshStdout = { write: (line: string) => { freshLines.push(line); } };
+		expect(await main([granted], { api, stdout: freshStdout })).toBe(0);
+		expect(freshLines).toHaveLength(1);
+		expect(JSON.parse(freshLines[0])).not.toHaveProperty("error");
 	});
 	it("rejects relative paths and an empty argv without touching Win32", async () => {
 		const lines: string[] = []; const err: string[] = [];

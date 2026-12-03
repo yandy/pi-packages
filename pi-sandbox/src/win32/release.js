@@ -31,8 +31,9 @@ import {
 	allocUint32,
 	decodePtr,
 	decodeUint16At,
+	freeLocalAllocation,
 	fromNtPath,
-	isNullPtr,
+	runCleanupSteps,
 	throwLastError,
 	throwWin32,
 	win32,
@@ -110,31 +111,29 @@ function readDescriptorControl(api, descriptor, path) {
  * handle exactly once. On a body failure both cleanup calls are best-effort so
  * they cannot replace the error that walkTree needs to record.
  */
-function inspectEntry(api, path) {
-	const handle = openSecurityHandle(api, path, abi.READ_CONTROL);
+export function inspectEntry(api, path) {
+	let handle = openSecurityHandle(api, path, abi.READ_CONTROL);
 	let descriptor = null;
 	let low = false;
 	let capability = false;
+	const free = () => freeSecurityDescriptor(api, descriptor, () => { descriptor = null; });
+	const close = () => {
+		if (handle === null) return;
+		if (api.closeHandle(handle) === 0) throwLastError(api, "CloseHandle", path);
+		handle = null;
+	};
 	try {
 		const security = readHandleSecurity(api, handle);
 		descriptor = security.descriptor;
 		low = labelLevels(security.sacl).includes(abi.INTEGRITY_LOW_RID);
 		capability = hasCapabilityAce(security.dacl);
 	} catch (error) {
-		if (descriptor !== null) api.localFree(descriptor);
-		api.closeHandle(handle);
+		runCleanupSteps([free, close]);
 		throw error;
 	}
 
-	let releaseError = null;
-	try {
-		freeSecurityDescriptor(api, descriptor);
-	} catch (error) {
-		releaseError = error;
-	}
-	const closeCode = api.closeHandle(handle) === 0 ? api.getLastError() : 0;
-	if (releaseError !== null) throw releaseError;
-	if (closeCode !== 0) throwWin32(api, "CloseHandle", closeCode, path);
+	const cleanup = runCleanupSteps([free, close]);
+	if (cleanup.failed) throw cleanup.error;
 	return { low, capability };
 }
 
@@ -147,11 +146,19 @@ function inspectEntry(api, path) {
 export function inspectTree(api, root) {
 	let residualLow = 0;
 	let residualAces = 0;
-	const { failures } = walkTree(root, (path) => {
+	const inspect = (path) => {
 		const result = inspectEntry(api, path);
 		if (result.low) residualLow += 1;
 		if (result.capability) residualAces += 1;
-	});
+	};
+	const failures = [];
+	try {
+		inspect(root);
+	} catch (error) {
+		failures.push({ path: root, error });
+	}
+	const { failures: descendantFailures } = walkTree(root, inspect);
+	failures.push(...descendantFailures);
 	return {
 		residualLow,
 		residualAces,
@@ -162,10 +169,10 @@ export function inspectTree(api, root) {
 
 /**
  * Release one canonical path while its per-path lock is held. Owned native
- * allocations are nulled as each LocalFree is issued, so an error can never
- * cause a second free. As in mergeAndApply, the descriptor dies before the
- * apply; the new DACL and label die afterwards, and an apply failure wins over
- * every cleanup failure.
+ * allocations are cleared only after each LocalFree succeeds, so an outer
+ * cleanup pass can retry a failed free but cannot double free a successful
+ * one. As in mergeAndApply, the descriptor dies before the apply; the new DACL
+ * and label die afterwards, and an apply failure wins over every cleanup failure.
  */
 function releaseLocked(api, path, ownedSidPtrs) {
 	const { oldAcl, descriptor: readDescriptor } = readCurrentSecurity(api, path);
@@ -175,13 +182,13 @@ function releaseLocked(api, path, ownedSidPtrs) {
 	let capabilityAcesRemoved = 0;
 	let denyAceRemoved = false;
 	let report;
+	const freeDescriptor = () => freeLocalAllocation(api, descriptor, () => { descriptor = null; }, `release(${path}) descriptor`);
+	const freeNewAcl = () => freeLocalAllocation(api, newAcl, () => { newAcl = null; }, `release(${path}) new ACL`);
+	const freeMediumLabel = () => freeLocalAllocation(api, mediumLabelAcl, () => { mediumLabelAcl = null; }, `release(${path}) label ACL`);
 	try {
 		if (!hasExplicitOwnedCapabilityAce(oldAcl, ownedSidPtrs)) {
-			if (descriptor !== null) {
-				const freedDescriptor = api.localFree(descriptor);
-				descriptor = null;
-				if (!isNullPtr(freedDescriptor)) throwLastError(api, "LocalFree", `release(${path}) descriptor`);
-			}
+			const cleanup = runCleanupSteps([freeDescriptor]);
+			if (cleanup.failed) throw cleanup.error;
 			return { path, error: NOT_A_ROOT };
 		}
 
@@ -200,22 +207,15 @@ function releaseLocked(api, path, ownedSidPtrs) {
 		});
 
 		if (oldAcl !== null && decodeUint16At(newAcl, 4) === 0) {
-			const freedNew = api.localFree(newAcl);
-			newAcl = null;
-			const freedDescriptor = descriptor !== null ? api.localFree(descriptor) : null;
-			descriptor = null;
-			if (!isNullPtr(freedNew)) throwLastError(api, "LocalFree", `release(${path}) new ACL`);
-			if (freedDescriptor !== null && !isNullPtr(freedDescriptor)) {
-				throwLastError(api, "LocalFree", `release(${path}) descriptor`);
-			}
+			const cleanup = runCleanupSteps([freeNewAcl, freeDescriptor]);
+			if (cleanup.failed) throw cleanup.error;
 			return { path, error: EMPTY_DACL };
 		}
 
 		const mediumLabelSid = makeWellKnownSid(api, abi.WinMediumLabelSid);
 		mediumLabelAcl = buildLabelAcl(api, mediumLabelSid, 0);
 		const control = oldAcl === null ? 0 : readDescriptorControl(api, descriptor, path);
-		const freedDescriptor = descriptor !== null ? api.localFree(descriptor) : null;
-		descriptor = null;
+		const descriptorCleanup = runCleanupSteps([freeDescriptor]);
 
 		let information = abi.LABEL_SECURITY_INFORMATION;
 		if (oldAcl !== null) {
@@ -231,18 +231,12 @@ function releaseLocked(api, path, ownedSidPtrs) {
 			newAcl,
 			mediumLabelAcl,
 		);
-		const freedNew = newAcl !== null ? api.localFree(newAcl) : null;
-		newAcl = null;
-		const freedLabel = api.localFree(mediumLabelAcl);
-		mediumLabelAcl = null;
+		const applyCleanup = runCleanupSteps([freeNewAcl, freeMediumLabel]);
 		if (applyResult !== abi.ERROR_SUCCESS) {
 			throwWin32(api, "SetNamedSecurityInfoW", applyResult, `release(${path})`);
 		}
-		if (freedDescriptor !== null && !isNullPtr(freedDescriptor)) {
-			throwLastError(api, "LocalFree", `release(${path}) descriptor`);
-		}
-		if (freedNew !== null && !isNullPtr(freedNew)) throwLastError(api, "LocalFree", `release(${path}) new ACL`);
-		if (!isNullPtr(freedLabel)) throwLastError(api, "LocalFree", `release(${path}) label ACL`);
+		if (descriptorCleanup.failed) throw descriptorCleanup.error;
+		if (applyCleanup.failed) throw applyCleanup.error;
 
 		report = {
 			path,
@@ -251,9 +245,7 @@ function releaseLocked(api, path, ownedSidPtrs) {
 			...inspectTree(api, path),
 		};
 	} catch (error) {
-		if (descriptor !== null) api.localFree(descriptor);
-		if (newAcl !== null) api.localFree(newAcl);
-		if (mediumLabelAcl !== null) api.localFree(mediumLabelAcl);
+		runCleanupSteps([freeDescriptor, freeNewAcl, freeMediumLabel]);
 		throw error;
 	}
 
@@ -289,9 +281,9 @@ export function release(api, dir) {
 	} finally {
 		// The three ConvertStringSidToSidW allocations are process-local evidence,
 		// not ACE memory. Release them after the lock and inspection have finished.
-		for (const sid of ownedSidPtrs) {
+		for (let index = 0; index < ownedSidPtrs.length; index += 1) {
 			try {
-				api.localFree(sid);
+				freeLocalAllocation(api, ownedSidPtrs[index], () => { ownedSidPtrs[index] = null; }, "owned capability SID");
 			} catch {
 				// A cleanup binding failure must not replace the directory's report.
 			}

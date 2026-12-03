@@ -318,9 +318,10 @@ function expectInheritedLowLabel(path: string, what: string): void {
 
 /**
  * Whether THIS (Medium integrity) process can open `dir` for FILE_ALL_ACCESS.
- * The grant's inherited Low label carries the no-write-up policy, so a granted
- * tree is only reachable READ_CONTROL|WRITE_OWNER and this full open fails with
- * ERROR_ACCESS_DENIED (5); once the release restored the label it succeeds.
+ * The inherited Everyone (CI)(DENY)(S,DC) ACE removes FILE_DELETE_CHILD, which
+ * FILE_ALL_ACCESS includes, so this full open fails with ERROR_ACCESS_DENIED
+ * (5); NO_WRITE_UP does not block a Medium subject from opening a Low object.
+ * Once release removes the inherited deny the open succeeds.
  * Bound directly through koffi — the two calls this probe needs, nothing else —
  * because the e2e file must not import the win32 modules by path.
  */
@@ -527,9 +528,9 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		const granted = runConfined("workspace-write", nodeScript("process.exit(0);"));
 		expect(granted.status, granted.stderr).toBe(0);
 		expect(icaclsText(workspace)).toContain("S-1-4-");
-		// The inherited Low label carries the no-write-up policy: a Medium opener
-		// cannot take FILE_ALL_ACCESS until the release restores the label.
-		expect(opensWithFullControl(child), `${child} must not open for FILE_ALL_ACCESS while it inherits Low`).toBe(
+		// FILE_ALL_ACCESS includes FILE_DELETE_CHILD, which the inherited
+		// Everyone (CI)(DENY)(S,DC) ACE removes until release.
+		expect(opensWithFullControl(child), `${child} must not open for FILE_ALL_ACCESS while the inherited Everyone deny removes FILE_DELETE_CHILD`).toBe(
 			false,
 		);
 

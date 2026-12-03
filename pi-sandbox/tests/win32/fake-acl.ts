@@ -146,6 +146,10 @@ export interface LabelApiOptions {
 	 * `"all"` 包括标签 ACL。缺省永不失败。
 	 */
 	freeFailure?: "descriptor" | "all";
+	/** `localFree` 直接抛错（模拟绑定层异常）的分配类型。 */
+	freeThrow?: "descriptor" | "all";
+	/** `closeHandle` 直接抛错（模拟绑定层异常）。 */
+	closeThrow?: boolean;
 	/** `closeHandle` 报告失败（返回 0）。 */
 	closeFailure?: boolean;
 	/** 命名读取返回的静态安全状态，或按路径计算；缺省为无 DACL、无标签。 */
@@ -189,8 +193,9 @@ export function makeLabelApi(options: LabelApiOptions) {
 		localAlloc: record("localAlloc", (_flags: unknown, size: number) => allocBytes(Buffer.alloc(size))),
 		localFree: (pointer: bigint) => {
 			calls.push({ name: "localFree", args: [pointer] });
-			const failed = options.freeFailure === "all" || (options.freeFailure === "descriptor" && descriptors.has(pointer));
-			return failed ? pointer : null;
+			const selected = (kind: "descriptor" | "all" | undefined) => kind === "all" || (kind === "descriptor" && descriptors.has(pointer));
+			if (selected(options.freeThrow)) throw new Error("LocalFree binding failed");
+			return selected(options.freeFailure) ? pointer : null;
 		},
 		getLengthSid: record("getLengthSid", 12),
 		isValidSid: record("isValidSid", 1),
@@ -259,6 +264,7 @@ export function makeLabelApi(options: LabelApiOptions) {
 		},
 		closeHandle: (handle: bigint) => {
 			calls.push({ name: "closeHandle", args: [handle] });
+			if (options.closeThrow === true) throw new Error("CloseHandle binding failed");
 			return options.closeFailure === true ? 0 : 1;
 		},
 		lockFileEx: record("lockFileEx", 1),

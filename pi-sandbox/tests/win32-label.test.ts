@@ -91,6 +91,13 @@ describe("win32 image exemption", () => {
 		expect(report.failures[0]?.error).toMatchObject({ name: "Win32Error", api: "SetSecurityInfo", code: 5 });
 		expect(calls.filter((c) => c.name === "closeHandle")).toHaveLength(1);
 	});
+	it("preserves the body error when cleanup bindings throw and still closes the handle", () => {
+		const ws = join(root, "ws"); mkdirSync(ws); plantImage(root, ws, "tool.exe");
+		const { api, calls } = makeLabelApi({ tempRoot: root, setFailure: /tool\.exe$/u, freeThrow: "all", closeThrow: true });
+		const report = exemptMultiLinkImages(api as never, ws, MEDIUM_SID);
+		expect(report.failures[0]?.error).toMatchObject({ name: "Win32Error", api: "SetSecurityInfo", code: 5 });
+		expect(calls.filter((c) => c.name === "closeHandle")).toHaveLength(1);
+	});
 	it("reports a descriptor release failure once the label was applied", () => {
 		const ws = join(root, "ws"); mkdirSync(ws); plantImage(root, ws, "tool.exe");
 		const { api, calls } = makeLabelApi({ tempRoot: root, freeFailure: "descriptor" });
