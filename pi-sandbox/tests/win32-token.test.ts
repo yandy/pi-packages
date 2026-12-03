@@ -49,7 +49,7 @@ describe("win32 restricted token", () => {
 		const { count } = restrictingSlot(api.calls);
 		expect(count).toBe(2); // logon SID + Everyone
 		const flags = api.calls.find((c) => c.name === "createRestrictedToken")?.args[1] as number;
-		expect(flags).toBe(abi.WRITE_RESTRICTED | abi.DISABLE_MAX_PRIVILEGE | abi.LUA_TOKEN);
+		expect(flags).toBe(abi.WRITE_RESTRICTED | abi.DISABLE_MAX_PRIVILEGE);
 	});
 
 	it("adds every capability SID in workspace-write mode", () => {

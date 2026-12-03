@@ -48,7 +48,7 @@ describe("win32 abi constants", () => {
 		expect([abi.TokenGroups, abi.TokenDefaultDacl, abi.TokenIntegrityLevel]).toEqual([2, 6, 25]);
 		expect(abi.WRITE_RESTRICTED).toBe(0x8);
 		expect(abi.DISABLE_MAX_PRIVILEGE).toBe(0x1);
-		expect(abi.LUA_TOKEN).toBe(0x4);
+		expect("LUA_TOKEN" in abi).toBe(false);
 		expect(abi.SYSTEM_MANDATORY_LABEL_NO_WRITE_UP).toBe(0x1);
 		expect(abi.SYSTEM_MANDATORY_LABEL_ACE_TYPE).toBe(0x11);
 		expect(abi.SE_GROUP_INTEGRITY).toBe(0x20);

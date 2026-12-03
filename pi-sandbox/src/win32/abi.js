@@ -13,6 +13,14 @@
  * The reference values were verified against MinGW headers by
  * packages/sandbox/sandbox-windows-acl/verify/abi-probe.cpp (printf probe plus
  * static_asserts) on the x64 ABI. Do not recompute them here.
+ *
+ * The handle, descriptor, and integrity-label constants (WinMediumLabelSid,
+ * MANDATORY_LABEL_AUTHORITY, INTEGRITY_LOW_RID, INTEGRITY_MEDIUM_RID,
+ * READ_CONTROL, WRITE_OWNER, FILE_SHARE_DELETE, OPEN_EXISTING,
+ * FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, INHERITED_ACE,
+ * SE_DACL_PROTECTED, PROTECTED_DACL_SECURITY_INFORMATION) are not part of that
+ * port or its probe; they are taken directly from the Windows headers
+ * (winnt.h / winbase.h).
  * @module
  */
 
@@ -43,8 +51,6 @@ export const TokenIntegrityLevel = 25;
 
 /** CreateRestrictedToken flag that disables maximum privileges. */
 export const DISABLE_MAX_PRIVILEGE = 0x1;
-/** CreateRestrictedToken limited-user flag. */
-export const LUA_TOKEN = 0x4;
 /** Restrict write access to the listed restricting SIDs. */
 export const WRITE_RESTRICTED = 0x8;
 
