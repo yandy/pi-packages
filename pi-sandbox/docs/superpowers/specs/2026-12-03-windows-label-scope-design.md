@@ -104,7 +104,7 @@
 
 释放的范围：本包写入的显式能力 ACE、那条环境性删除拒绝项，以及子树里**继承**来的 ACE 与 Low 标签。子对象上的**显式**标签一律保留，包括 §4 补写的显式 Medium：显式 Medium（`NO_WRITE_UP`）与缺省状态行为等价，且无法与用户或其它工具设置的同类标签区分。除对根目录的那一次写入外，释放不修改子树，第 7 步只读。
 
-输出：每个目录一行 JSON（`path`、`capabilityAcesRemoved`、`denyAceRemoved`、`residualLow`、`residualAces`、`unopenable`、`unopenablePaths`（打不开对象的前 10 条）、`notes`、`error`）；被拒绝或失败的目录只带 `path` 与 `error`。相对路径或空参数不产生目录行：stderr 给用法，退出码 1。退出码只反映第 1–6 步：全部成功 0；任一目录失败或被拒绝 1。复核数字不影响退出码：`residualLow`、`residualAces` 或 `unopenable` 非零时该行带 `notes` 说明，斜杠命令以 warning 级别提示（被释放的树里本来就可能有不属于本包的 Low 目录，如 `%TEMP%` 下的 `Low`），否则 info；被拒绝（不是授权根、会留下空 DACL）按 warning，执行失败按 error。Win32 失败携带 API 名、错误码、系统文本与路径。
+输出：每个目录一行 JSON（`path`、`capabilityAcesRemoved`、`denyAceRemoved`、`residualLow`、`residualAces`、`unopenable`、`unopenablePaths`（打不开对象的前 10 条）、`notes`、`error`）；被拒绝或失败的目录只带 `path` 与 `error`。相对路径按目录处理：输出一行 `path` 与 `error: "absolute path required: <dir>"`，退出码 1；空参数不产生目录行：stderr 给用法，退出码 1。退出码只反映第 1–6 步：全部成功 0；任一目录失败或被拒绝 1。复核数字不影响退出码：`residualLow`、`residualAces` 或 `unopenable` 非零时该行带 `notes` 说明，斜杠命令以 warning 级别提示（被释放的树里本来就可能有不属于本包的 Low 目录，如 `%TEMP%` 下的 `Low`），否则 info；被拒绝（不是授权根、会留下空 DACL）按 warning，执行失败按 error。Win32 失败携带 API 名、错误码、系统文本与路径。
 
 接线：新增斜杠命令 `/sandbox-release <path>+`，只在 win32 注册（与诊断技能同一门控）。参数按空白切分，含空格的路径用双引号包裹；只接受绝对路径，以 `process.execPath` 调用入口，经 `ctx.ui.notify` 显示摘要：每个目录一行，整体级别取最严重的一档。输出注明：若该目录是当前工作区且模式为 `workspace-write`，下一条受限命令会重新授权。UI 能力表（README 的 `## UI 能力` / `## UI surface`）各加一行。`diagnose-windows-sandbox-acl` 技能的脚本继续保留标签，`SKILL.md` 加一句把标签问题指向本命令。
 
