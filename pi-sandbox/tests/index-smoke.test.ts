@@ -39,6 +39,15 @@ async function withPlatform<T>(platform: string, run: () => Promise<T> | T): Pro
 	}
 }
 
+/**
+ * 命令注册面：win32 上多一条 `/sandbox-release`（平台门控见 index.ts 的 `process.platform === "win32"`）。
+ * 与 `registeredToolNames()` 同理每次现读 `process.platform`（`withPlatform()` 会临时改写它）；
+ * 注册顺序固定为 /permission 在前。
+ */
+function registeredCommandNames(): string[] {
+	return process.platform === "win32" ? ["permission", "sandbox-release"] : ["permission"];
+}
+
 let dir: string;
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "idx-"));
@@ -146,7 +155,7 @@ describe("extension activate", () => {
 		const activate = (await import("../index")).default;
 		activate(fakePi as never);
 		expect(tools.sort()).toEqual(registeredToolNames());
-		expect(commands).toEqual(["permission"]);
+		expect(commands).toEqual(registeredCommandNames());
 		// T15 起多一个 resources_discover（技能平台门控）；扣款提醒起多 context_with_system / message_end；其余注册面不变。
 		expect(Object.keys(hooks).sort()).toEqual(["context_with_system", "message_end", "resources_discover", "session_shutdown", "session_start"]);
 		expect(Object.keys(channels).sort()).toEqual(["subagents:child:disposed", "subagents:child:session-created"]);
@@ -183,7 +192,7 @@ describe("extension activate", () => {
 		const activate = (await import("../index")).default;
 		expect(() => activate(fakePi as never)).not.toThrow();
 		expect(tools.sort()).toEqual(registeredToolNames());
-		expect(commands).toEqual(["permission"]);
+		expect(commands).toEqual(registeredCommandNames());
 		// 告警不直接写终端：先进缓冲，等 session_start 拿到 ctx 再发（spec 2026-11-18）
 		expect(takeConfigWarnings().join(" ")).toMatch(/falling back to defaults/u);
 	});
@@ -597,6 +606,22 @@ describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
 		expect(text).toContain("sandbox mode: danger-full-access (/permission override)");
 		expect(text).toContain("shell: powershell only (activation unknown)");
 		expect(text).not.toContain("(not activated)");
+	});
+
+	it("registers /sandbox-release only on win32", async () => {
+		const made: [string, string[]][] = [];
+		for (const platform of ["win32", "linux"]) {
+			vi.resetModules();
+			const fake = makeFakePi();
+			await withPlatform(platform, async () => {
+				(await import("../index")).default(fake.fakePi as never);
+			});
+			made.push([platform, fake.commands]);
+		}
+		expect(made).toEqual([
+			["win32", ["permission", "sandbox-release"]],
+			["linux", ["permission"]],
+		]);
 	});
 
 	it("陈旧 ctx：getActiveTools 抛错 → /permission 不抛且状态行标注 activation unknown", async () => {

@@ -15,6 +15,7 @@ import { announceApproval } from "./src/notification";
 import { createPermissionCommand, processPermissionState } from "./src/permission";
 import { canonicalPath, isWindowsAclPlatformChain } from "./src/policy";
 import { selectRunner } from "./src/runners";
+import { createSandboxReleaseCommand } from "./src/sandbox-release";
 import { createSessionTemp } from "./src/session-temp";
 import { detectedToolStorageProfiles } from "./src/tool-storage/index";
 import { createSandboxTools } from "./src/tools";
@@ -216,6 +217,9 @@ export default function (pi: ExtensionAPI) {
 			},
 		}),
 	);
+	// 手工释放常设授权面（spec §6）：入口是独立 JS（Task 10），win32 之外没有能力 ACE / Low 标签可释放，
+	// 所以只在 win32 注册。有效模式与 /permission 同源（进程级覆盖 > 配置默认）。
+	if (process.platform === "win32") pi.registerCommand("sandbox-release", createSandboxReleaseCommand());
 
 	// 提权审批转发（spec 2026-09-30 §4.5）：子会话 hasUI=false，其提权请求经 broker 路由到父会话弹窗。
 	// broker 挂 globalThis——父子是各自独立的 jiti 实例，模块单例不共享。
