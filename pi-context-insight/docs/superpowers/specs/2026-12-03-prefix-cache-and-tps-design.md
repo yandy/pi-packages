@@ -72,7 +72,7 @@ lost      = reusable − cacheRead            // 未命中 token
 - 会话的第一次请求没有参照，不求值，不计入保持率与未命中的汇总。它的 `cacheRead` / `cacheWrite` 计入缓存读 / 写总量与「写入是否上报」的判断。
 - 加权保持率 = Σ`reused` ÷ Σ`reusable`，只对求值过的请求求和。`reused` 是截断后的命中量，原始值仍在 `actual.cacheRead`。
 
-**未命中成本**：`lost × 单价`，单价 = `nonCachedCost ÷ (prompt − cacheRead)`，分母为 0 或单价为 0 时为 `null`。汇总成本是所有可估算事件的成本之和；没有任何一条可估算时为 `null`。成本一律标注"估算"。
+**未命中成本**：`lost × 单价`，单价 = `nonCachedCost ÷ (prompt − cacheRead)`，分母为 0 或单价为 0 时为 `null`。汇总成本是事件列表里所有可估算事件的成本之和；没有任何一条可估算时为 `null`。未进入事件列表的请求（包括有单价的完全命中）不参与成本汇总，避免把未知的正丢失成本变成 0。成本一律标注"估算"。
 
 ### 分档
 
@@ -84,7 +84,7 @@ lost      = reusable − cacheRead            // 未命中 token
 
 ### 未命中事件
 
-满足 `retention < 0.95` 且 `lost ≥ 1024` token 的求值请求进入事件列表，按请求顺序排列，最多展示 50 行，超出部分登记为 `rows` 截断条目。
+满足 `retention < 0.95` 且 `lost ≥ 1024` token 的求值请求进入事件列表，按请求顺序排列，最多展示 50 行，超出部分登记为 `rows` 截断条目（`actual` 为被截断的行数，与说明文字的口径一致）。
 
 归因对每个事件独立检测，全部命中者都列出：
 

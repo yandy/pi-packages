@@ -42,6 +42,8 @@ describe("renderCacheCard", () => {
 		expect(cacheMetric(html, "lostCost")).toBe("$0.80");
 		expect(cacheMetric(html, "write")).toContain('data-i18n="cache.writeReported"');
 		expect(html).toContain("read 2.8k · write 1.0k");
+		expect(html).toContain("36.4% of reusable");
+		expect(html).not.toContain("%%");
 		expect(html).toContain("data-cache-bands");
 		expect([...html.matchAll(/data-band="(\w+)"/g)].map((match) => match[1])).toEqual(["full", "partial", "miss"]);
 	});
@@ -119,6 +121,7 @@ describe("renderCacheCard", () => {
 		const html = renderCacheCard(reportOf([assistantEntry({ content: [], usage: usage(1000, 10, 0, 0, 0), durationMs: 500, timestamp: 1000 })]));
 		expect(cacheMetric(html, "retention")).toBe("—");
 		expect(cacheMetric(html, "bands")).toBe("0 / 0 / 0");
+		expect(html).toContain("— of reusable");
 		expect(html).not.toContain("data-cache-bands");
 		expect(html).not.toContain("data-cache-events");
 		expect(html).not.toContain("NaN");
@@ -189,6 +192,36 @@ describe("renderSpeedCard", () => {
 		const html = renderSpeedCard(reportOf([assistantEntry({ content: [], durationMs: 500, timestamp: 1000 })]));
 		expect(html).toContain('data-empty="speed"');
 		expect(html).not.toContain("<table");
+	});
+	it("says so when every request with usage lacks a positive duration", () => {
+		resetEntryIds();
+		const html = renderSpeedCard(
+			reportOf([
+				assistantEntry({ content: [], usage: usage(1000, 100, 0, 0, 0), durationMs: 0, timestamp: 1000 }),
+				assistantEntry({ content: [], usage: usage(1000, 100, 0, 0, 0), durationMs: -1, timestamp: 3000 }),
+			]),
+		);
+		expect(html).toContain('data-empty="speed"');
+		expect(html).toContain("No request has usage with a positive model duration.");
+	});
+	it("labels a request without a model as unknown", () => {
+		resetEntryIds();
+		const bare = assistantEntry({ content: [], usage: usage(5000, 300, 0, 0, 0), durationMs: 1000, timestamp: 3000 }) as {
+			message: Record<string, unknown>;
+		};
+		delete bare.message.provider;
+		delete bare.message.model;
+		const html = renderSpeedCard(
+			reportOf([
+				assistantEntry({ content: [], usage: usage(10_000, 300, 0, 0, 0), durationMs: 1000, timestamp: 1000 }),
+				bare as SessionEntry,
+			]),
+		);
+		expect(tableBody(html, "model")).toContain("unknown model");
+	});
+	it("labels the group column of the hit-versus-miss table", () => {
+		const html = renderSpeedCard(reportOf(speedFixture(), "zh"));
+		expect(html.slice(html.indexOf('data-speed-by="cache"'))).toContain("分组");
 	});
 
 	it("localizes the card", () => {

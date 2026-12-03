@@ -72,6 +72,7 @@ function timedEnd(start: number, durationMs: unknown): number | null {
 }
 
 export interface AssistantRequest {
+	/** The request start, taken from the message: the entry is stamped only once the message is appended. */
 	start: number;
 	/** `start + durationMs`, or null when the message records no valid duration. */
 	end: number | null;
@@ -82,7 +83,8 @@ export function assistantRequests(entries: readonly SessionEntry[]): AssistantRe
 	const requests: AssistantRequest[] = [];
 	for (const entry of entries) {
 		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-		const start = Date.parse(entry.timestamp);
+		const own = entry.message.timestamp;
+		const start = Number.isFinite(own) ? own : Date.parse(entry.timestamp);
 		if (!Number.isFinite(start)) continue;
 		requests.push({ start, end: timedEnd(start, entry.message.durationMs) });
 	}

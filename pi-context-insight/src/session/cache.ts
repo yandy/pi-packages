@@ -62,6 +62,7 @@ export interface PrefixCacheReport {
 	reusableTokens: number;
 	retention: number | null;
 	lostTokens: number;
+	/** Sum over the listed events that carry a price; null when none of them does. */
 	lostCost: number | null;
 	/** Sums over every request with usage on the branch, the first one included. */
 	cacheReadTokens: number;
@@ -242,10 +243,14 @@ export function computePrefixCache(args: {
 			target.reusedTokens += reused;
 			target.reusableTokens += reusable;
 			target.lostTokens += lost;
-			target.lostCost = addCost(target.lostCost, lostCost);
 			countBand(target, retention);
 		}
-		if (isCacheEvent(sample)) cacheEvents.push({ stepIndex: index, referenceIndex: index - 1, sample });
+		// Only listed events carry a cost: a priced full hit must not turn an unknown loss into zero.
+		if (isCacheEvent(sample)) {
+			cacheEvents.push({ stepIndex: index, referenceIndex: index - 1, sample });
+			totals.lostCost = addCost(totals.lostCost, lostCost);
+			row.lostCost = addCost(row.lostCost, lostCost);
+		}
 	}
 
 	const byModel = [...rows.values()].map((row) => ({

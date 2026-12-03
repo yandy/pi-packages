@@ -26,7 +26,7 @@ import {
 	type Msg,
 } from "./model";
 import type { Item } from "./session/categorize";
-import { computePrefixCache, type PrefixCacheReport } from "./session/cache";
+import { CACHE_EVENT_ROW_LIMIT, computePrefixCache, type PrefixCacheReport } from "./session/cache";
 import { buildMilestones, collectEvents, type InsightEvent, type Milestone } from "./session/events";
 import { computeSpeed, type SpeedReport } from "./session/speed";
 import { applyDetailWindow, buildSteps, DETAIL_WINDOW_STEPS, type Step, type Turn } from "./session/steps";
@@ -227,9 +227,13 @@ export function buildSessionReport(input: SessionInput): SessionReport {
 	if (usage.items.length > USAGE_ROW_LIMIT) {
 		truncation.push({ kind: "usageRows", limit: USAGE_ROW_LIMIT, actual: usage.items.length });
 	}
+	// `actual` is the number of dropped rows, which is how the notes phrase it.
 	// The per-request table lists the same window as the timeline.
 	if (steps.length > TIMELINE_MAX_STEPS) {
-		truncation.push({ kind: "rows", limit: TIMELINE_MAX_STEPS, actual: steps.length });
+		truncation.push({ kind: "rows", limit: TIMELINE_MAX_STEPS, actual: steps.length - TIMELINE_MAX_STEPS });
+	}
+	if (cache.events.length > CACHE_EVENT_ROW_LIMIT) {
+		truncation.push({ kind: "rows", limit: CACHE_EVENT_ROW_LIMIT, actual: cache.events.length - CACHE_EVENT_ROW_LIMIT });
 	}
 
 	const first = entries[0]?.timestamp ?? new Date(0).toISOString();

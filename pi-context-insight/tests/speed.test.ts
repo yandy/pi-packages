@@ -136,6 +136,15 @@ describe("buildReport", () => {
 		);
 		const report = buildReport(fakeContext({ entries }), { mode: "full", lang: "en" });
 		expect(report.steps).toHaveLength(4001);
-		expect(report.truncation).toContainEqual({ kind: "rows", limit: 4000, actual: 4001 });
+		expect(report.truncation).toContainEqual({ kind: "rows", limit: 4000, actual: 1 });
 	}, 30_000);
+	it("records the cache event cap as a rows truncation", () => {
+		resetEntryIds();
+		const entries = Array.from({ length: 52 }, (_, index) =>
+			assistantEntry({ content: [], usage: usage(10_000, 10, 0, 0, 0), timestamp: index + 1 }),
+		);
+		const report = buildReport(fakeContext({ entries }), { mode: "full", lang: "en" });
+		expect(report.cache.events).toHaveLength(51);
+		expect(report.truncation).toContainEqual({ kind: "rows", limit: 50, actual: 1 });
+	});
 });

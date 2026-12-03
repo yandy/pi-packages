@@ -33,6 +33,7 @@ interface Runtime {
 	}>;
 	itemsInRanges: (index: Record<number, unknown>, ranges: Array<[number, number]>) => Array<{ id: number }>;
 	appendPolylineSegments: (points: unknown) => unknown;
+	appendPolyline: (doc: unknown, svg: unknown, points: unknown, color: string, markers: boolean) => void;
 	groupLabelFor: (dicts: unknown, lang: string, group: string) => string;
 	catLabelFor: (dicts: unknown, lang: string, cat: string) => string;
 	applyLanguageFromDoc: (doc: unknown, lang: string, dicts: unknown, meta?: unknown) => void;
@@ -195,6 +196,25 @@ describe("timeline geometry in the client", () => {
 	it("splits an overlay line at missing values", () => {
 		const segments = load().appendPolylineSegments([[0, 1], null, [2, 3], [4, 5], null]);
 		expect(segments).toEqual([[[0, 1]], [[2, 3], [4, 5]]]);
+	});
+
+	it("draws a lone point only for a series that asks for markers", () => {
+		const made: Array<{ name: string }> = [];
+		const doc = {
+			createElementNS: (_ns: string, name: string) => {
+				const node = { name, setAttribute() {} };
+				made.push(node);
+				return node;
+			},
+		};
+		const svg = { appended: [] as unknown[], appendChild(node: unknown) {
+			this.appended.push(node);
+		} };
+		load().appendPolyline(doc, svg, [[0, 1]], "red", false);
+		expect(svg.appended).toHaveLength(0);
+		load().appendPolyline(doc, svg, [[0, 1]], "red", true);
+		load().appendPolyline(doc, svg, [null, [1, 2], [3, 4]], "red", false);
+		expect(svg.appended.map((node) => (node as { name: string }).name)).toEqual(["circle", "polyline"]);
 	});
 
 	it("aggregates turn-level tps and retention from the sample sums", () => {

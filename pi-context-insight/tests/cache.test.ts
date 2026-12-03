@@ -137,6 +137,58 @@ describe("computePrefixCache", () => {
 		expect(steps[1]?.prefixCache).toMatchObject({ idleMs: null, causes: [] });
 	});
 
+	it("measures idle from the previous request's own start and duration", () => {
+		resetEntryIds();
+		// The host stamps the entry when the finished message is appended, not when the request started.
+		const first = assistantEntry({ content: [], usage: usage(2000, 10, 0, 0, 0), durationMs: 600_000, timestamp: 1000 });
+		first.timestamp = new Date(601_000).toISOString();
+		const second = assistantEntry({ content: [], usage: usage(3000, 10, 0, 0, 0), timestamp: 961_000 });
+		const { steps } = run([first, second]);
+		expect(steps[1]?.prefixCache).toMatchObject({ idleMs: 360_000, causes: ["idle"] });
+	});
+
+	it("does not score a request whose predecessor has no usage", () => {
+		resetEntryIds();
+		const { steps, report } = run([
+			assistantEntry({ content: [], durationMs: 1000, timestamp: 1000 }),
+			assistantEntry({ content: [], usage: usage(3000, 10, 0, 0, 0), timestamp: 3000 }),
+		]);
+		expect(steps[1]?.prefixCache).toBeUndefined();
+		expect(report).toMatchObject({ evaluated: 0, retention: null, lostTokens: 0 });
+	});
+
+	it("keeps the missed cost unknown when only zero-loss samples carry a price", () => {
+		resetEntryIds();
+		const { steps, report } = run([
+			assistantEntry({ content: [], usage: usage(2000, 10, 0, 0, 1), durationMs: 1000, timestamp: 1000 }),
+			assistantEntry({ content: [], usage: usage(400, 10, 2000, 0, 2), durationMs: 1000, timestamp: 3000 }),
+			assistantEntry({
+				content: [],
+				usage: { input: 3000, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 3010, cost: { total: 0 } },
+				durationMs: 1000,
+				timestamp: 5000,
+			}),
+		]);
+		expect(steps[1]?.prefixCache?.lostCost).toBe(0);
+		expect(steps[2]?.prefixCache?.lostCost).toBeNull();
+		expect(report.lostTokens).toBe(2400);
+		expect(report.lostCost).toBeNull();
+	});
+
+	it("treats a non-finite cost component as zero", () => {
+		resetEntryIds();
+		const { steps } = run([
+			assistantEntry({ content: [], usage: usage(2000, 10, 0, 0, 0), timestamp: 1000 }),
+			assistantEntry({
+				content: [],
+				usage: { input: 3000, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 3010, cost: { input: Number.NaN, cacheWrite: Number.POSITIVE_INFINITY, total: 1 } },
+				timestamp: 3000,
+			}),
+		]);
+		expect(steps[1]?.actual?.nonCachedCost).toBe(0);
+		expect(steps[1]?.prefixCache?.lostCost).toBeNull();
+	});
+
 	it("detects each session-side cause", () => {
 		const cases: Array<[SessionEntry[], string[]]> = [
 			[causeBase([], { model: "m2" }), ["model"]],

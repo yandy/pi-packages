@@ -8,6 +8,10 @@ import { chip, i18nAttrs, section } from "./layout";
 
 type Head = [key: string, align: "" | "num"];
 
+function note(lang: Lang, key: string): string {
+	return `<span ${i18nAttrs(key)}>${esc(t(lang, { key }))}</span>`;
+}
+
 function cell(value: string): string {
 	return `<td class="num">${esc(value)}</td>`;
 }
@@ -47,7 +51,7 @@ function modelTable(report: InsightReport): string {
 	const rows = speed.byModel
 		.map(
 			(row) =>
-				`<tr data-speed-model="${esc(row.model)}"><td>${esc(row.model)}</td>${cell(String(row.requests))}${cell(fmtTokens(row.output))}${cell(fmtDuration(row.modelMs))}${cell(formatTps(row.weightedTps))}${cell(formatTps(row.medianTps))}${cell(row.p95ModelMs === null ? "—" : fmtDuration(row.p95ModelMs))}</tr>`,
+				`<tr data-speed-model="${esc(row.model)}"><td>${row.model === "" ? note(lang, "cache.unknownModel") : esc(row.model)}</td>${cell(String(row.requests))}${cell(fmtTokens(row.output))}${cell(fmtDuration(row.modelMs))}${cell(formatTps(row.weightedTps))}${cell(formatTps(row.medianTps))}${cell(row.p95ModelMs === null ? "—" : fmtDuration(row.p95ModelMs))}</tr>`,
 		)
 		.join("");
 	return table(
@@ -88,7 +92,7 @@ function cacheTable(report: InsightReport): string {
 		lang,
 		"cache",
 		"speed.byCache",
-		[["table.duration", ""], ...STAT_HEADS],
+		[["table.group", ""], ...STAT_HEADS],
 		`${group("speed.group.hit", hit)}${group("speed.group.miss", miss)}`,
 	);
 }

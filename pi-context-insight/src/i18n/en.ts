@@ -262,7 +262,7 @@ export const DICT_EN: Record<string, string> = {
 	"cache.retentionSub": "{n} requests with a reference",
 	"cache.bands": "Full / partial / miss",
 	"cache.lost": "Missed tokens",
-	"cache.lostSub": "{p}% of reusable",
+	"cache.lostSub": "{p} of reusable",
 	"cache.lostCost": "Missed cost (estimate)",
 	"cache.lostCostSub": "at each request's uncached unit price",
 	"cache.write": "Cache write (this branch's requests)",
@@ -301,7 +301,8 @@ export const DICT_EN: Record<string, string> = {
 	"speed.group.miss": "Miss (< 95%)",
 	"speed.note":
 		"TPS is output tokens divided by the whole request time, including the wait before the first token. Medians use only requests with at least 256 output tokens.",
-	"speed.empty": "No request in this session reported usage.",
+	"speed.empty": "No request has usage with a positive model duration.",
+	"table.group": "Group",
 	"table.output": "Output",
 	"table.modelTime": "Model time",
 	"table.weightedTps": "TPS (weighted)",

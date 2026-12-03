@@ -142,8 +142,8 @@ ${eventList(report)}
 }
 
 function lostShare(lang: Lang, cache: InsightReport["cache"]): string {
-	const share = fmtShare(cache.lostTokens, cache.reusableTokens);
-	return share === "—" ? "" : note(lang, "cache.lostSub", { p: share });
+	// fmtShare already carries the percent sign and the dash for an empty denominator.
+	return note(lang, "cache.lostSub", { p: fmtShare(cache.lostTokens, cache.reusableTokens) });
 }
 
 function writeBadge(lang: Lang, reported: boolean | null): string {
