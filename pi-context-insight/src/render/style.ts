@@ -66,6 +66,9 @@ a{color:var(--accent)}
 .throughput-grid .kpi-value{font-size:16px}
 .request-throughput{margin-top:12px}
 .request-throughput-scroll{max-height:320px}
+.cache-events{max-height:360px;overflow:auto}
+.cache-event-row{display:grid;grid-template-columns:64px minmax(0,auto) minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:5px 2px;border-bottom:1px solid var(--line);font-size:12px;cursor:pointer}
+.cache-event-row:last-child{border-bottom:none}
 .swatch{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
 
 /* bars and chips */
@@ -196,7 +199,7 @@ footer{color:var(--dim);font-size:11px;text-align:center;padding:8px 0 24px}
 }
 @media print{
 .rail,button,select,input[type="search"]{display:none!important}
-.scroll-list,.browser-scroll,.event-list{max-height:none;overflow:visible;border:none;padding:0}
+.scroll-list,.browser-scroll,.event-list,.cache-events{max-height:none;overflow:visible;border:none;padding:0}
 .shell{display:block;max-width:none;padding:0}
 .main{display:block}
 .card{break-inside:avoid;border-color:#ccc;margin-bottom:10px;background:#fff;color:#111}

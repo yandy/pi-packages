@@ -124,17 +124,24 @@ function countBand(counts: BandCounts, retention: number): void {
 }
 
 /** Whether the prompt head changed between two requests: the system text, or the tool list. */
-function headChanges(previous: ReplayedSystem | null, current: ReplayedSystem | null): { system: boolean; tools: boolean } {
+function headChanges(
+	previous: ReplayedSystem | null,
+	current: ReplayedSystem | null,
+): { system: boolean; tools: boolean } {
 	if (previous === current) return { system: false, tools: false };
 	if (previous === null || current === null) return { system: true, tools: true };
 	const sections = new Set([...Object.keys(previous.sections), ...Object.keys(current.sections)]);
 	const system =
-		previous.base !== current.base ||
-		[...sections].some((name) => previous.sections[name] !== current.sections[name]);
+		previous.base !== current.base || [...sections].some((name) => previous.sections[name] !== current.sections[name]);
 	return { system, tools: JSON.stringify(previous.tools) !== JSON.stringify(current.tools) };
 }
 
-function causesOf(step: Step, reference: Step, events: readonly InsightEvent[], idleMs: number | null): PrefixCacheCause[] {
+function causesOf(
+	step: Step,
+	reference: Step,
+	events: readonly InsightEvent[],
+	idleMs: number | null,
+): PrefixCacheCause[] {
 	const found = new Set<PrefixCacheCause>();
 	if (step.model !== reference.model) found.add("model");
 	for (const event of events) {
@@ -161,8 +168,22 @@ export function computePrefixCache(args: {
 }): PrefixCacheReport {
 	const { entries, steps, events } = args;
 	const requests = assistantRequests(entries);
-	const totals: BandCounts & { evaluated: number; reusedTokens: number; reusableTokens: number; lostTokens: number; lostCost: number | null } =
-		{ evaluated: 0, fullHits: 0, partialHits: 0, misses: 0, reusedTokens: 0, reusableTokens: 0, lostTokens: 0, lostCost: null };
+	const totals: BandCounts & {
+		evaluated: number;
+		reusedTokens: number;
+		reusableTokens: number;
+		lostTokens: number;
+		lostCost: number | null;
+	} = {
+		evaluated: 0,
+		fullHits: 0,
+		partialHits: 0,
+		misses: 0,
+		reusedTokens: 0,
+		reusableTokens: 0,
+		lostTokens: 0,
+		lostCost: null,
+	};
 	const rows = new Map<string, MutableRow>();
 	const cacheEvents: PrefixCacheEvent[] = [];
 	let cursor = -1;

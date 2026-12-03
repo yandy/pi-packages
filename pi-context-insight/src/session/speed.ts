@@ -49,10 +49,7 @@ export interface SpeedReport {
 /** A request counts as a sample only with usage and a finite, positive model duration. */
 export function inSpeedSample(step: Step): boolean {
 	return (
-		step.actual !== undefined &&
-		step.durationMs !== undefined &&
-		Number.isFinite(step.durationMs) &&
-		step.durationMs > 0
+		step.actual !== undefined && step.durationMs !== undefined && Number.isFinite(step.durationMs) && step.durationMs > 0
 	);
 }
 
@@ -105,5 +102,10 @@ export function computeSpeed(args: { steps: readonly Step[] }): SpeedReport {
 		const stats = speedStatsOf(buckets.get(bucket.label) ?? []);
 		return stats === null ? [] : [{ bucket, ...stats }];
 	});
-	return { sample: sample.length, byModel, byPromptBucket, byCacheState: { hit: speedStatsOf(hit), miss: speedStatsOf(miss) } };
+	return {
+		sample: sample.length,
+		byModel,
+		byPromptBucket,
+		byCacheState: { hit: speedStatsOf(hit), miss: speedStatsOf(miss) },
+	};
 }

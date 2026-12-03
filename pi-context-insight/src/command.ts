@@ -9,6 +9,7 @@ import { renderCurrentContext } from "./render/context";
 import { renderDocument } from "./render/document";
 import { renderEvents } from "./render/events";
 import { renderFamily } from "./render/family";
+import { renderCacheCard } from "./render/cache";
 import { renderOverview } from "./render/overview";
 import { buildPayload } from "./render/payload";
 import { renderTimelineSection } from "./render/timeline";
@@ -95,6 +96,7 @@ function bodyOf(report: ReturnType<typeof buildReport>): string {
 		renderOverview(report),
 		renderTokens(report),
 		renderTimingCard(report),
+		renderCacheCard(report),
 		renderCurrentContext(report),
 		renderTimelineSection(report),
 		renderBrowser(report),
