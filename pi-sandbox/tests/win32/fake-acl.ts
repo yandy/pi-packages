@@ -129,6 +129,13 @@ export interface LabelApiOptions {
 	openFailure?: RegExp;
 	/** `setSecurityInfo` 要报告失败（ERROR_ACCESS_DENIED）的路径。 */
 	setFailure?: RegExp;
+	/**
+	 * `localFree` 要报告失败（返回非 NULL）的分配：`"descriptor"` 只限安全描述符，
+	 * `"all"` 包括标签 ACL。缺省永不失败。
+	 */
+	freeFailure?: "descriptor" | "all";
+	/** `closeHandle` 报告失败（返回 0）。 */
+	closeFailure?: boolean;
 	/** 命名读取（`getNamedSecurityInfoW`）返回的安全状态；缺省为无 DACL、无标签。 */
 	rootSecurity?: LabelSecurity;
 	/** `getSecurityDescriptorControl` 报告的控件位。 */
@@ -146,6 +153,8 @@ export function makeLabelApi(options: LabelApiOptions) {
 	const calls: Array<{ name: string; args: unknown[] }> = [];
 	const handles = new Map<bigint, string>();
 	const wellKnown = new Map<number, bigint>();
+	/** `getSecurityInfo` 分配的描述符指针：`freeFailure` 据此区分描述符与标签 ACL。 */
+	const descriptors = new Set<bigint>();
 	let nextHandle = 0x100n;
 	const record = (name: string, result: unknown) => (...args: unknown[]) => {
 		calls.push({ name, args });
@@ -164,7 +173,11 @@ export function makeLabelApi(options: LabelApiOptions) {
 			return Math.min(path.length, length);
 		},
 		localAlloc: record("localAlloc", (_flags: unknown, size: number) => allocBytes(Buffer.alloc(size))),
-		localFree: record("localFree", null),
+		localFree: (pointer: bigint) => {
+			calls.push({ name: "localFree", args: [pointer] });
+			const failed = options.freeFailure === "all" || (options.freeFailure === "descriptor" && descriptors.has(pointer));
+			return failed ? pointer : null;
+		},
 		getLengthSid: record("getLengthSid", 12),
 		isValidSid: record("isValidSid", 1),
 		createWellKnownSid: (type: number, _reserved: unknown, sid: bigint) => {
@@ -187,7 +200,9 @@ export function makeLabelApi(options: LabelApiOptions) {
 			const security = options.securityOf?.(handles.get(handle) ?? "") ?? { dacl: null, sacl: null };
 			fillSlot(daclSlot, security.dacl ?? 0n);
 			fillSlot(saclSlot, security.sacl ?? 0n);
-			fillSlot(descriptorSlot, allocBytes(Buffer.alloc(8)));
+			const descriptor = allocBytes(Buffer.alloc(8));
+			descriptors.add(descriptor);
+			fillSlot(descriptorSlot, descriptor);
 			return 0;
 		},
 		setSecurityInfo: (handle: bigint, type: unknown, info: unknown, owner: unknown, group: unknown, dacl: unknown, sacl: unknown) => {
@@ -211,7 +226,10 @@ export function makeLabelApi(options: LabelApiOptions) {
 			koffi.encode(revisionSlot as never, "uint32", 1);
 			return 1;
 		},
-		closeHandle: record("closeHandle", 1),
+		closeHandle: (handle: bigint) => {
+			calls.push({ name: "closeHandle", args: [handle] });
+			return options.closeFailure === true ? 0 : 1;
+		},
 		lockFileEx: record("lockFileEx", 1),
 		unlockFileEx: record("unlockFileEx", 1),
 	};

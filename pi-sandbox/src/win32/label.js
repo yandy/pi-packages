@@ -203,16 +203,28 @@ export function exemptMultiLinkImages(api, root, mediumLabelSidPtr) {
 				writeLabel(api, handle, mediumLabelSidPtr, 0);
 			}
 			exempted += 1;
-		} finally {
-			// The descriptor owns the ACL pointers read above, so it is released
-			// first, and the handle is closed on every path — including a throwing
-			// body, whose error then propagates to walkTree's failure list.
-			try {
-				freeSecurityDescriptor(api, descriptor);
-			} finally {
-				if (api.closeHandle(handle) === 0) throwLastError(api, "CloseHandle", path);
-			}
+		} catch (error) {
+			// Cleanup must not mask what the body reported: release and close
+			// best-effort (their results are deliberately ignored, like
+			// withPathLock's failure path), then rethrow the original error so
+			// walkTree records the reason the candidate was not exempted.
+			if (descriptor !== null) api.localFree(descriptor);
+			api.closeHandle(handle);
+			throw error;
 		}
+		// The descriptor owns the ACL pointers read above, so it is released
+		// before the handle is closed; both run on every successful path, and
+		// the FIRST cleanup failure is the one reported — a failed close must
+		// not replace a failed descriptor release.
+		let releaseError = null;
+		try {
+			freeSecurityDescriptor(api, descriptor);
+		} catch (error) {
+			releaseError = error;
+		}
+		const closeCode = api.closeHandle(handle) === 0 ? api.getLastError() : 0;
+		if (releaseError !== null) throw releaseError;
+		if (closeCode !== 0) throwWin32(api, "CloseHandle", closeCode, path);
 	});
 	return { exempted, failures };
 }

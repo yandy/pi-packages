@@ -81,6 +81,32 @@ describe("win32 image exemption", () => {
 		expect(report.failures[0]?.error).toMatchObject({ name: "Win32Error", api: "CreateFileW", code: 5 });
 		expect(calls.filter((c) => c.name === "setSecurityInfo")).toHaveLength(1);
 	});
+	it("reports the body error and not a cleanup failure, and still closes the handle", () => {
+		const ws = join(root, "ws"); mkdirSync(ws); plantImage(root, ws, "tool.exe");
+		const { api, calls } = makeLabelApi({ tempRoot: root, setFailure: /tool\.exe$/u, freeFailure: "all", closeFailure: true });
+		const report = exemptMultiLinkImages(api as never, ws, MEDIUM_SID);
+		expect(report.exempted).toBe(0);
+		expect(report.failures).toHaveLength(1);
+		// 原始的 SetSecurityInfo 失败不得被描述符释放/关闭句柄的失败顶掉
+		expect(report.failures[0]?.error).toMatchObject({ name: "Win32Error", api: "SetSecurityInfo", code: 5 });
+		expect(calls.filter((c) => c.name === "closeHandle")).toHaveLength(1);
+	});
+	it("reports a descriptor release failure once the label was applied", () => {
+		const ws = join(root, "ws"); mkdirSync(ws); plantImage(root, ws, "tool.exe");
+		const { api, calls } = makeLabelApi({ tempRoot: root, freeFailure: "descriptor" });
+		const report = exemptMultiLinkImages(api as never, ws, MEDIUM_SID);
+		expect(report.exempted).toBe(1);
+		expect(report.failures[0]?.error).toMatchObject({ name: "Win32Error", api: "LocalFree", code: 5 });
+		expect(calls.filter((c) => c.name === "closeHandle")).toHaveLength(1);
+	});
+	it("reports the first cleanup failure when the release and the close both fail", () => {
+		const ws = join(root, "ws"); mkdirSync(ws); plantImage(root, ws, "tool.exe");
+		const { api, calls } = makeLabelApi({ tempRoot: root, freeFailure: "descriptor", closeFailure: true });
+		const report = exemptMultiLinkImages(api as never, ws, MEDIUM_SID);
+		expect(report.failures[0]?.error).toMatchObject({ name: "Win32Error", api: "LocalFree", code: 5 });
+		// 释放失败也不能让句柄关不上
+		expect(calls.filter((c) => c.name === "closeHandle")).toHaveLength(1);
+	});
 	it("formats the non-fatal stderr line with the first failed path", () => {
 		expect(formatExemptionLine({ exempted: 3, failures: [{ path: String.raw`\\?\C:\ws\a.exe`, error: new Error("x") }] }))
 			.toBe("windows-acl-label: exempted 3 multi-link image(s); 1 not exempted, first: C:\\ws\\a.exe");
