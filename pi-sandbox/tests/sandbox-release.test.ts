@@ -117,4 +117,39 @@ describe("handler", () => {
 		await empty.command.handler("C:\\ws", second as never);
 		expect(second.ui.notify).toHaveBeenCalledWith("sandbox-release: release failed: windows-acl-release: boom", "error");
 	});
+
+	it("stays immune to a ctx that goes stale while the entry runs", async () => {
+		// 复核遍历可达数十秒，期间 /reload 会让 ctx 取值器开始抛错（index.ts 记录过这个行为）。
+		// 释放已经落盘、不可逆，所以 cwd 必须在 await 之前读完，摘要不能因为陈旧 ctx 而丢掉。
+		let stale = false;
+		const spawn = vi.fn(async (): Promise<ReleaseRun> => {
+			stale = true;
+			return { status: 0, stdout: `${JSON.stringify(ok())}\n`, stderr: "" };
+		});
+		const command = createSandboxReleaseCommand({ spawn, effectiveMode: () => "workspace-write" });
+		const notify = vi.fn();
+		const ctx = {
+			ui: { notify },
+			get cwd(): string {
+				if (stale) throw new Error("This extension ctx is stale after session replacement or reload.");
+				return "C:\\ws";
+			},
+		};
+		await expect(command.handler("C:\\ws", ctx as never)).resolves.toBeUndefined();
+		expect(spawn).toHaveBeenCalledTimes(1);
+		expect(notify).toHaveBeenCalledWith(
+			summarizeRelease([ok()], { workspaceRoot: "C:\\ws", mode: "workspace-write" }).text,
+			"info",
+		);
+	});
+
+	it("resolves when the host's notify throws after the release ran", async () => {
+		const { spawn, command } = withSpawn(0, `${JSON.stringify(ok())}\n`);
+		const notify = vi.fn(() => {
+			throw new Error("This extension ctx is stale after session replacement or reload.");
+		});
+		await expect(command.handler("C:\\ws", { ui: { notify }, cwd: "C:\\ws" } as never)).resolves.toBeUndefined();
+		expect(spawn).toHaveBeenCalledTimes(1);
+		expect(notify).toHaveBeenCalledTimes(1);
+	});
 });

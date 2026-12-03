@@ -212,6 +212,11 @@ export function createSandboxReleaseCommand(deps: SandboxReleaseDeps = {}) {
 				ctx.ui.notify(`sandbox-release: paths must be absolute: ${relative.join(", ")}`, "error");
 				return;
 			}
+			// ctx 的每个成员都是先 assertActive() 的取值器：会话替换 / reload 之后读取会抛。入口运行可达数十秒，
+			// 这期间 reload 很常见，而释放一旦落盘就不可逆——所以 ctx 与生效模式必须在 await 之前读完：
+			// 陈旧 ctx 应该在动手之前失败，而不是在动手之后把摘要连着结果一起丢掉。
+			const workspaceRoot = canonicalPath(ctx.cwd ?? process.cwd());
+			const mode = effectiveMode();
 			const run = await runEntry(node, [RELEASE_ENTRY, ...paths]);
 			const reports = parseReleaseReports(run.stdout);
 			// 入口对每个目录都会写一行报告（含被拒绝/失败），退出码只在全部成功时为 0。所以“一行报告都没有”
@@ -220,12 +225,12 @@ export function createSandboxReleaseCommand(deps: SandboxReleaseDeps = {}) {
 				ctx.ui.notify(`sandbox-release: release failed: ${releaseFailureDetail(run)}`, "error");
 				return;
 			}
-			const summary = summarizeRelease(reports, {
-				// 会话 cwd 才是“当前 workspace”（C2：pi 从不 chdir，只能经 ctx.cwd 拿到）。
-				workspaceRoot: canonicalPath(ctx.cwd ?? process.cwd()),
-				mode: effectiveMode(),
-			});
-			ctx.ui.notify(summary.text, summary.level);
+			const summary = summarizeRelease(reports, { workspaceRoot, mode });
+			try {
+				ctx.ui.notify(summary.text, summary.level);
+			} catch {
+				// 摘要出口是 best-effort：陈旧 ctx 或宿主 UI 报错不能把一次已完成的释放变成 rejected handler。
+			}
 		},
 	};
 }
