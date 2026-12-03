@@ -316,4 +316,6 @@ export const DICT_EN: Record<string, string> = {
 	"timing.requestLost": "Missed",
 	"toggle.tps": "TPS",
 	"toggle.cache": "Cache",
+	"family.tps": "TPS",
+	"family.retention": "Prefix retention",
 };

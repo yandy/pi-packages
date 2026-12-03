@@ -1,8 +1,8 @@
-import { fmtDuration, fmtTokens } from "../format";
+import { fmtDuration, fmtTokens, formatPercent, formatTps } from "../format";
 import { t } from "../i18n";
 import type { InsightReport } from "../report";
 import { esc } from "./escape";
-import { chip, microbar, section } from "./layout";
+import { chip, i18nAttrs, microbar, section } from "./layout";
 
 function labelOf(report: InsightReport, member: { id: string; record?: { description: string } }): string {
 	if (report.mode === "short") return member.id;
@@ -74,6 +74,8 @@ ${record?.modelName === undefined ? "" : `<div class="kpi-sub dim">${esc(record.
 <tr><th>${t(lang, { key: "table.tokens" })}</th><td>${fmtTokens(child.report.kpis.tokens)}</td></tr>
 <tr><th>${t(lang, { key: "kpi.calls" })}</th><td>${child.report.kpis.modelCalls}</td></tr>
 <tr><th>${t(lang, { key: "kpi.active" })}</th><td>${fmtDuration(child.report.kpis.activeMs)}</td></tr>
+<tr><th ${i18nAttrs("family.tps")}>${t(lang, { key: "family.tps" })}</th><td data-child-metric="tps">${formatTps(child.report.timing.tps)}</td></tr>
+<tr><th ${i18nAttrs("family.retention")}>${t(lang, { key: "family.retention" })}</th><td data-child-metric="retention">${formatPercent(child.report.cache.retention)}</td></tr>
 </tbody></table></details>`,
 		)
 		.join("");

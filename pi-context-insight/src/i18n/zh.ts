@@ -307,4 +307,6 @@ export const DICT_ZH: Record<string, string> = {
 	"timing.requestLost": "未命中",
 	"toggle.tps": "TPS",
 	"toggle.cache": "缓存",
+	"family.tps": "TPS",
+	"family.retention": "前缀保持率",
 };

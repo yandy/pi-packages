@@ -1,4 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { formatTps } from "../src/format";
+import { renderFamily } from "../src/render/family";
 import { describe, expect, it } from "vitest";
 import { renderCacheCard } from "../src/render/cache";
 import { renderSpeedCard } from "../src/render/speed";
@@ -192,5 +194,22 @@ describe("renderSpeedCard", () => {
 	it("localizes the card", () => {
 		const html = renderSpeedCard(reportOf(speedFixture(), "zh"));
 		for (const text of ["速度分解", "按上下文大小", "命中 vs 未命中", "请求数", "加权 TPS"]) expect(html).toContain(text);
+	});
+});
+
+describe("compact child reports", () => {
+	it("adds tps and retention to the child table", () => {
+		const child = reportOf(steady());
+		resetEntryIds();
+		const parent = reportOf([userEntry("q", 1)]);
+		const member = { id: "a1", parentId: "s1", depth: 1, status: "completed" as const, steps: 3 };
+		const html = renderFamily({
+			...parent,
+			family: { members: [member], children: [{ member, report: { ...child, generatedAt: "", family: { members: [], children: [] } } }] },
+		});
+		expect(html.match(/data-child-metric="tps">([^<]+)</)?.[1]).toBe(formatTps(child.timing.tps));
+		expect(html).toContain("500 tok/s");
+		expect(html).toContain('data-child-metric="retention">63.6%');
+		expect(html).toContain('data-i18n="family.retention"');
 	});
 });
