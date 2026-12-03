@@ -44,11 +44,19 @@ describe("renderTimeline", () => {
 	});
 	it("offers only the wired switches", () => {
 		const html = renderTimeline(report(2));
-		for (const value of ["total", "delta", "step", "turn", "duration", "overview"]) {
+		for (const value of ["total", "delta", "step", "turn", "duration", "tps", "cache", "overview"]) {
 			expect(html).toContain(`data-value="${value}"`);
 		}
 		expect(html).not.toContain('data-value="adaptive"');
 		expect(html).not.toContain('data-toggle="dna"');
+	});
+	it("ships the overlay legend hidden by default", () => {
+		const html = renderTimeline(report(2));
+		const start = html.indexOf("data-overlay-legend");
+		const legend = html.slice(start, html.indexOf("</div>", start));
+		expect(legend).toContain(" hidden>");
+		for (const key of ["duration", "tps", "cache"]) expect(legend).toContain(`data-overlay-key="${key}"`);
+		expect((legend.match(/data-i18n="toggle\./g) ?? []).length).toBe(3);
 	});
 	it("widens bars for short sessions and narrows them for long ones", () => {
 		expect(timelineGeometry(10).barW).toBe(24);

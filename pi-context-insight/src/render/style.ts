@@ -54,6 +54,7 @@ a{color:var(--accent)}
 .legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:11px;color:var(--dim);margin-top:10px}
 .legend>.row{display:inline-flex;align-items:center;gap:6px;padding:1px 2px;border-radius:4px}
 .legend>.row .dot{width:9px;height:9px;border-radius:2px;display:inline-block}
+.overlay-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:var(--dim);margin-top:6px}
 .occupancy-row{display:flex;align-items:baseline;gap:12px}
 .occupancy{font-size:22px;font-weight:600}
 .occupancy-share{margin-left:auto;font-size:26px;font-weight:600;color:var(--accent)}

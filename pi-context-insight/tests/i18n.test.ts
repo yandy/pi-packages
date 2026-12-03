@@ -17,6 +17,11 @@ describe("i18n", () => {
 		expect(DICT.en["detail.cache"]).toBe("cached share {p}%");
 		expect(DICT.zh["timing.requests"]).toBe("逐请求明细（{count} 次）");
 	});
+	it("labels the timeline overlays in both languages", () => {
+		expect(DICT.zh["toggle.tps"]).toBe("TPS");
+		expect(DICT.zh["toggle.cache"]).toBe("缓存");
+		expect(DICT.en["toggle.cache"]).toBe("Cache");
+	});
 	it("defines every cache cause in both languages", () => {
 		for (const cause of ["model", "system", "tools", "compaction", "contextEdit", "branch", "idle", "none"]) {
 			expect(DICT.en[`cache.cause.${cause}`]).toBeDefined();

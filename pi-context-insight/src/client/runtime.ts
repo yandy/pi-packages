@@ -212,6 +212,25 @@ export const CLIENT_RUNTIME = `
     return points;
   }
 
+  /** Splits an overlay series at its missing values; each run of points becomes a segment. */
+  function appendPolylineSegments(points) {
+    var segments = [];
+    var current = null;
+    for (var i = 0; i < points.length; i++) {
+      var point = points[i];
+      if (point === null) {
+        current = null;
+        continue;
+      }
+      if (current === null) {
+        current = [];
+        segments.push(current);
+      }
+      current.push(point);
+    }
+    return segments;
+  }
+
   function buildTimeline(allSteps, geo, opts) {
     var mode = opts.mode === "delta" ? "delta" : "total";
     var cap = opts.cap || ${TIMELINE_MAX_STEPS};
@@ -422,6 +441,8 @@ export const CLIENT_RUNTIME = `
       dna: false,
       overview: false,
       duration: false,
+      tps: false,
+      cache: false,
       lang: resolveLang(load("insight.lang"), payload.lang),
       group: null,
       filters: { files: "all", commands: "all", events: "all" }
@@ -481,6 +502,22 @@ export const CLIENT_RUNTIME = `
       return deltas;
     }
 
+    /** Draws one overlay series as separate polylines, breaking where a bucket has no value. */
+    function appendPolyline(svg, points, color) {
+      if (!points) return;
+      var segments = appendPolylineSegments(points);
+      for (var i = 0; i < segments.length; i++) {
+        var segment = segments[i];
+        if (segment.length === 1) {
+          svg.appendChild(svgEl(doc, "circle", { cx: segment[0][0], cy: segment[0][1], r: 3, fill: color }));
+          continue;
+        }
+        var coords = [];
+        for (var p = 0; p < segment.length; p++) coords.push(segment[p][0].toFixed(1) + "," + segment[p][1].toFixed(1));
+        svg.appendChild(svgEl(doc, "polyline", { points: coords.join(" "), fill: "none", stroke: color, "stroke-width": 1.5 }));
+      }
+    }
+
     function redrawTimeline() {
       var svg = doc.querySelector("[data-timeline-svg]");
       if (!svg) return;
@@ -501,6 +538,8 @@ export const CLIENT_RUNTIME = `
         mode: state.mode,
         granularity: state.granularity,
         duration: state.duration,
+        tps: state.tps,
+        cache: state.cache,
         eventKinds: kinds
       });
       while (svg.firstChild) svg.removeChild(svg.firstChild);
@@ -592,14 +631,9 @@ export const CLIENT_RUNTIME = `
         svg.appendChild(label);
       }
 
-      if (data.line) {
-        var points = [];
-        for (var p = 0; p < data.line.length; p++) points.push(data.line[p][0].toFixed(1) + "," + data.line[p][1].toFixed(1));
-        svg.appendChild(svgEl(doc, "polyline", { points: points.join(" "), fill: "none", stroke: "var(--warn)", "stroke-width": 1.5 }));
-      } else if (data.marker) {
-        var marker = svgEl(doc, "circle", { cx: data.marker[0], cy: data.marker[1], r: 3, fill: "var(--warn)" });
-        svg.appendChild(marker);
-      }
+      appendPolyline(svg, data.line || (data.marker ? [data.marker] : null), "var(--warn)");
+      appendPolyline(svg, data.tpsLine, "var(--accent)");
+      appendPolyline(svg, data.cacheLine, "var(--ok)");
     }
 
     function flagKindLabel(kind, lang) {
@@ -625,6 +659,14 @@ export const CLIENT_RUNTIME = `
       var overview = doc.querySelector("[data-timeline-overview]");
       if (overview) setHidden(overview, !state.overview);
       redrawTimeline();
+      var overlayLegend = doc.querySelector("[data-overlay-legend]");
+      if (overlayLegend) {
+        setHidden(overlayLegend, !(state.duration || state.tps || state.cache));
+        var overlayKeys = overlayLegend.querySelectorAll("[data-overlay-key]");
+        for (var o = 0; o < overlayKeys.length; o++) {
+          setHidden(overlayKeys[o], !state[overlayKeys[o].getAttribute("data-overlay-key")]);
+        }
+      }
     }
 
     function renderCategoryRows(step) {
@@ -1001,6 +1043,7 @@ export const CLIENT_RUNTIME = `
       nextIndex: nextIndex,
       resolveLang: resolveLang,
       itemsInRanges: itemsInRanges,
+      appendPolylineSegments: appendPolylineSegments,
       buildTimeline: buildTimeline,
       timelineGeometry: timelineGeometry,
       turnBuckets: turnBuckets,

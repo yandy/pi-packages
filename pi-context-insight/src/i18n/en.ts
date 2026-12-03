@@ -314,4 +314,6 @@ export const DICT_EN: Record<string, string> = {
 	"timing.requestPrompt": "Prompt",
 	"timing.requestCache": "Cache retention",
 	"timing.requestLost": "Missed",
+	"toggle.tps": "TPS",
+	"toggle.cache": "Cache",
 };

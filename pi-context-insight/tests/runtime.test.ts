@@ -32,6 +32,7 @@ interface Runtime {
 		reusable: number;
 	}>;
 	itemsInRanges: (index: Record<number, unknown>, ranges: Array<[number, number]>) => Array<{ id: number }>;
+	appendPolylineSegments: (points: unknown) => unknown;
 	groupLabelFor: (dicts: unknown, lang: string, group: string) => string;
 	catLabelFor: (dicts: unknown, lang: string, cat: string) => string;
 	applyLanguageFromDoc: (doc: unknown, lang: string, dicts: unknown, meta?: unknown) => void;
@@ -189,6 +190,11 @@ describe("timeline geometry in the client", () => {
 		expect(on.tpsLine[2]?.[1]).toBe(geo.axisY - geo.chartH / 2);
 		expect(on.cacheLine[0]?.[1]).toBe(geo.axisY - geo.chartH);
 		expect(on.cacheLine[2]?.[1]).toBe(geo.axisY - geo.chartH / 2);
+	});
+
+	it("splits an overlay line at missing values", () => {
+		const segments = load().appendPolylineSegments([[0, 1], null, [2, 3], [4, 5], null]);
+		expect(segments).toEqual([[[0, 1]], [[2, 3], [4, 5]]]);
 	});
 
 	it("aggregates turn-level tps and retention from the sample sums", () => {

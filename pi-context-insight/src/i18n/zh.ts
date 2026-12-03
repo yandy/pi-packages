@@ -305,4 +305,6 @@ export const DICT_ZH: Record<string, string> = {
 	"timing.requestPrompt": "prompt",
 	"timing.requestCache": "缓存保持率",
 	"timing.requestLost": "未命中",
+	"toggle.tps": "TPS",
+	"toggle.cache": "缓存",
 };

@@ -164,11 +164,25 @@ function timelineBody(report: InsightReport): string {
 		["granularity", "step"],
 		["granularity", "turn"],
 		["duration", "duration"],
+		["tps", "tps"],
+		["cache", "cache"],
 		["overview", "overview"],
 	]
 		.map(
 			([name, value]) =>
 				`<button type="button" data-toggle="${name}" data-value="${value}" aria-pressed="${value === "total" || value === "step"}" ${i18nAttrs(`toggle.${value}`)}>${esc(t(lang, { key: `toggle.${value}` }))}</button>`,
+		)
+		.join("");
+
+	// Hidden until a client overlay switch is on; the runtime shows the entries that are active.
+	const overlays = [
+		["duration", "var(--warn)"],
+		["tps", "var(--accent)"],
+		["cache", "var(--ok)"],
+	]
+		.map(
+			([key, color]) =>
+				`<span data-overlay-key="${key}"><i class="swatch" style="background:${color}"></i><span ${i18nAttrs(`toggle.${key}`)}>${esc(t(lang, { key: `toggle.${key}` }))}</span></span>`,
 		)
 		.join("");
 
@@ -182,6 +196,7 @@ ${bars}${turns}${tickLabels}
 
 	return `<div class="toolbar">${toolbar}</div>
 <div class="legend">${legend}</div>
+<div class="overlay-legend" data-overlay-legend hidden>${overlays}</div>
 <div data-timeline-overview hidden style="margin-top:8px">${steps
 		.map(
 			(step) =>
