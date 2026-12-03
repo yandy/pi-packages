@@ -22,12 +22,13 @@
  *    the granted `--temp` root (one per session).
  *  - `fail` here only throws `RunnerFailure`; the entry branch prints exactly
  *    one `windows-acl-run: <detail>` line and owns the 127 exit.
- *  - Every granted root is exempted from the Low label before the grant is
- *    applied (`grantWrite`'s beforeApply hook, inside the same per-path lock):
- *    multi-hard-link images get an explicit Medium label first. Candidates
- *    that could not be exempted print ONE `windows-acl-label: …` stderr line —
- *    non-fatal by contract: it never changes the exit code and is not a
- *    runner failure. `read-only` grants nothing, so it exempts nothing.
+ *  - Every granted root is exempted from the Low label immediately before and
+ *    after the grant is applied (`grantWrite`'s hooks, inside the same per-path
+ *    lock): the post-apply pass repairs hard links created during propagation.
+ *    A failed pass leaves a marker that makes the exact-skip path retry once.
+ *    Candidates that could not be exempted print a non-fatal
+ *    `windows-acl-label: …` stderr line — never a runner failure. `read-only`
+ *    grants nothing, so it exempts nothing.
  *
  * Ordering that is load-bearing:
  *  - `assertGrantRootsDisjoint` runs before any Win32 call (workspace-write).
@@ -59,7 +60,7 @@ import * as abi from "./abi.js";
 import { grantWrite } from "./acl.js";
 import { isEntryPoint, parseArgs, requireDirectory, RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE, RunnerFailure } from "./cli.js";
 import { allocPtrSlot, decodePtr, throwLastError, win32 } from "./ffi.js";
-import { exemptMultiLinkImages, formatExemptionLine } from "./label.js";
+import { clearExemptionMarker, exemptMultiLinkImages, formatExemptionLine, readExemptionMarker, writeExemptionMarker } from "./label.js";
 import { spawnInheritedJobProcess, waitForProcessExit } from "./proc.js";
 import { assertGrantRootsDisjoint, canonicalSidInput, extraWriteSid, tempWriteSid, workspaceWriteSid } from "./sid.js";
 import {
@@ -141,21 +142,29 @@ export async function main(rawArgs, deps = {}) {
 	const lowLabelSid = makeWellKnownSid(api, abi.WinLowLabelSid);
 	const mediumLabelSid = makeWellKnownSid(api, abi.WinMediumLabelSid);
 	const worldSid = makeWellKnownSid(api, abi.WinWorldSid);
-	// Every granted root exempts its multi-hard-link images from the Low label
-	// BEFORE the apply writes it (the explicit Medium label survives the
-	// inheritable Low one). Best effort: unexempted candidates only produce the
-	// single non-fatal stderr line; the grant proceeds either way.
+	// Every granted root exempts its multi-hard-link images immediately BEFORE
+	// the apply and repairs links added during propagation immediately AFTER it.
+	// A failed pass leaves a per-root marker; the exact-skip path retries only
+	// while that marker exists. Diagnostics and marker I/O are best effort.
+	const exempt = (root) => {
+		const report = exemptMultiLinkImages(api, root, mediumLabelSid);
+		if (report.failures.length > 0) {
+			writeExemptionMarker(api, root, report);
+			try {
+				stderr.write(`${formatExemptionLine(report)}\n`);
+			} catch {
+				// Best effort by contract: a closed stderr must not block the command.
+			}
+		} else {
+			clearExemptionMarker(api, root);
+		}
+	};
 	const grant = (root, sidPtr) => {
 		grantWrite(api, root, sidPtr, lowLabelSid, worldSid, {
-			beforeApply: () => {
-				const report = exemptMultiLinkImages(api, root, mediumLabelSid);
-				if (report.failures.length > 0) {
-					try {
-						stderr.write(`${formatExemptionLine(report)}\n`);
-					} catch {
-						// Best effort by contract: a closed stderr must not block the command.
-					}
-				}
+			beforeApply: () => exempt(root),
+			afterApply: () => exempt(root),
+			afterSkip: () => {
+				if (readExemptionMarker(api, root) !== null) exempt(root);
 			},
 		});
 	};

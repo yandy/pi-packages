@@ -6,11 +6,11 @@
  * link is the same file object. Granting a workspace therefore lowers every
  * executable reachable from it — including copies that package-manager stores
  * share with the rest of the machine, which would then run at Low OUTSIDE the
- * sandbox. The fix is ordering: before the grant propagates its inheritable
- * Low label, every multi-hard-link image under the root receives an EXPLICIT,
- * non-inheritable Medium label. An explicit label survives the propagation
- * (verified on this machine); the store side of the same file object stays
- * Medium.
+ * sandbox. The grant therefore runs this exemption immediately before and
+ * after propagation: before it, every multi-hard-link image under the root
+ * receives an EXPLICIT, non-inheritable Medium label that survives the
+ * inheritable Low one; after it, a repair pass covers links created during
+ * propagation. A failed pass is marked for retry by the next confined command.
  *
  * The exemption is best effort: a candidate that cannot be opened, and a
  * directory that cannot be listed, are collected in the report instead of
@@ -26,10 +26,10 @@
  * @module
  */
 
-import { statSync } from "node:fs";
-import { extname } from "node:path";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, extname } from "node:path";
 
-import { buildLabelAcl, readAces } from "./acl.js";
+import { buildLabelAcl, lockFilePath, readAces } from "./acl.js";
 import * as abi from "./abi.js";
 import {
 	allocPtrSlot,
@@ -175,8 +175,9 @@ export function labelLevels(sacl, explicitOnly = false) {
 /**
  * Give every multi-hard-link image below `root` an explicit, non-inheritable
  * Medium label, so the grant that follows cannot lower it (and, through the
- * shared file object, the store-side copy). Runs BEFORE the grant's
- * inheritable Low label is applied, inside the grant's per-path lock.
+ * shared file object, the store-side copy). The runner invokes it immediately
+ * before and after the grant's inheritable Low label is applied, inside the
+ * grant's per-path lock; the second pass repairs links created during propagation.
  *
  * An image that already carries an EXPLICIT label at or above Medium is left
  * alone (never downgraded); an inherited label, an explicit Low, or no label
@@ -252,4 +253,58 @@ export function formatExemptionLine(report) {
 	const first = report.failures[0];
 	const firstPath = first === undefined ? "" : plainPath(first.path);
 	return `windows-acl-label: exempted ${report.exempted} multi-link image(s); ${report.failures.length} not exempted, first: ${firstPath}`;
+}
+
+/**
+ * Per-root pending marker for an exemption pass that left failures. It shares
+ * the grant lock's path digest and GetTempPathW directory, but not its suffix.
+ * @param {object} api - the binding table.
+ * @param {string} root - granted root.
+ * @returns {string} the marker path.
+ */
+export function exemptionMarkerPath(api, root) {
+	return lockFilePath(api, root).replace(/\.lock$/u, ".exempt");
+}
+
+/**
+ * Read a pending marker. Missing, unreadable, or otherwise unavailable marker
+ * state all mean "no usable marker" and never escape into a grant hook.
+ * @param {object} api - the binding table.
+ * @param {string} root - granted root.
+ * @returns {string|null} marker contents, or null when none can be read.
+ */
+export function readExemptionMarker(api, root) {
+	try {
+		return readFileSync(exemptionMarkerPath(api, root), "utf8");
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Record one failed path per line as UTF-8. The lock directory normally already
+ * exists; creating it here also makes the helper safe on its own. Best effort:
+ * marker I/O never changes the confined command's exit status.
+ * @param {object} api - the binding table.
+ * @param {string} root - granted root.
+ * @param {{failures: Array<{path: string, error: unknown}>}} report - failed exemption walk.
+ */
+export function writeExemptionMarker(api, root, report) {
+	try {
+		const marker = exemptionMarkerPath(api, root);
+		mkdirSync(dirname(marker), { recursive: true });
+		const content = report.failures.map((failure) => plainPath(failure.path)).join("\n");
+		writeFileSync(marker, content === "" ? "" : `${content}\n`, "utf8");
+	} catch {
+		// Marker persistence is advisory; the stderr line remains the diagnostic.
+	}
+}
+
+/** Clear a pending marker after a clean pass, ignoring every filesystem error. */
+export function clearExemptionMarker(api, root) {
+	try {
+		rmSync(exemptionMarkerPath(api, root), { force: true });
+	} catch {
+		// A stale marker only causes a later retry; it must not fail this command.
+	}
 }

@@ -1,15 +1,17 @@
 // pi-sandbox/tests/win32-runner.test.ts
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import koffi from "koffi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as abi from "../src/win32/abi.js";
+import { lockFilePath } from "../src/win32/acl.js";
 import { main } from "../src/win32/runner.js";
 import { RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE } from "../src/win32/cli.js";
-import { plantImage } from "./win32/fake-acl";
+import { canonicalSidInput, workspaceWriteSid } from "../src/win32/sid.js";
+import { allocBytes, fakeAcl, labelAcl, plantImage, sidBytes } from "./win32/fake-acl";
 
 const PVOID = koffi.pointer("void");
 
@@ -32,8 +34,8 @@ afterEach(() => {
 
 function makeDeps(overrides: Record<string, unknown> = {}) {
 	const calls: Array<{ name: string; args: unknown[] }> = [];
-	// 每个 SID 字符串一个可区分的哨兵指针：stub 里其他哨兵是 0x1/0x2/0x5000/0x9000/0xa000，
-	// 这里从 0x10000 起，保证能断言 DACL 合并里“写的是哪条 SID”而不是只能数调用。
+	// 每个 SDDL 对应一个稳定、带真实字节的原生 SID：授权合并断言可区分指针，
+	// 精确三元组跳过路径也能安全执行 sameSidAt。
 	const sidPointers = new Map<string, bigint>();
 	// makeWellKnownSid 返回的是它自己 allocBytes 的缓冲区；stub 收到的第 3 个实参就是该指针。
 	const wellKnownPointers = new Map<number, bigint>();
@@ -65,13 +67,20 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
 		getLengthSid: rec("getLengthSid", 12),
 		copySid: rec("copySid", 1),
 		convertStringSidToSidW: rec("convertStringSidToSidW", (sid: string, slot: unknown) => {
-			const existing = sidPointers.get(sid);
-			const pointer = existing === undefined ? 0x10000n + BigInt(sidPointers.size) : existing;
-			sidPointers.set(sid, pointer);
+			let pointer = sidPointers.get(sid);
+			if (pointer === undefined) {
+				const fields = sid.split("-");
+				pointer = allocBytes(sidBytes(Number(fields[2]), fields.slice(3).map(Number)));
+				sidPointers.set(sid, pointer);
+			}
 			koffi.encode(slot as never, PVOID, pointer);
 			return 1;
 		}),
 		createWellKnownSid: rec("createWellKnownSid", (type: number, _reserved: unknown, sid: unknown) => {
+			const bytes = type === abi.WinWorldSid ? sidBytes(1, [0])
+				: type === abi.WinLowLabelSid ? sidBytes(16, [0x1000])
+					: type === abi.WinMediumLabelSid ? sidBytes(16, [0x2000]) : undefined;
+			if (bytes !== undefined) koffi.encode(sid as never, "uint8", bytes, bytes.length);
 			wellKnownPointers.set(type, sid as bigint);
 			return 1;
 		}),
@@ -135,6 +144,28 @@ function defaultDaclTrustee(calls: Array<{ name: string; args: unknown[] }>) {
 
 function args(mode: string, command = ["pwsh.exe", "-NoProfile", "-Command", "echo hi"]) {
 	return ["--workspace", WS, "--temp", TMP, "--mode", mode, "--", ...command];
+}
+
+/** 让 workspace 的命名读取按条件返回本包精确 grant/deny/Low 三元组。 */
+function useExactWorkspaceTriple(deps: ReturnType<typeof makeDeps>, when: () => boolean) {
+	deps.api.getNamedSecurityInfoW = (path: string, type: unknown, info: unknown, owner: unknown, group: unknown, daclSlot: bigint, saclSlot: bigint, descriptorSlot: bigint) => {
+		deps.calls.push({ name: "getNamedSecurityInfoW", args: [path, type, info, owner, group, daclSlot, saclSlot, descriptorSlot] });
+		koffi.encode(daclSlot as never, PVOID, 0n);
+		koffi.encode(saclSlot as never, PVOID, 0n);
+		koffi.encode(descriptorSlot as never, PVOID, 0n);
+		if (when() && path === WS) {
+			const sid = deps.sidPointers.get(workspaceWriteSid(canonicalSidInput(WS)));
+			const world = deps.wellKnownPointers.get(abi.WinWorldSid);
+			const low = deps.wellKnownPointers.get(abi.WinLowLabelSid);
+			if (sid === undefined || world === undefined || low === undefined) throw new Error("exact-triple fixture SID missing");
+			koffi.encode(daclSlot as never, PVOID, fakeAcl([
+				{ type: abi.ACCESS_DENIED_ACE_TYPE, flags: abi.CONTAINER_INHERIT_ACE, mask: abi.FILE_DELETE_CHILD, sid: world },
+				{ type: abi.ACCESS_ALLOWED_ACE_TYPE, flags: abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT, mask: abi.GRANT_MASK, sid },
+			]));
+			koffi.encode(saclSlot as never, PVOID, labelAcl(low, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT));
+		}
+		return 0;
+	};
 }
 
 describe("windows-acl runner main", () => {
@@ -312,23 +343,24 @@ describe("windows-acl runner main", () => {
 		expect(defaultDaclTrustee(deps.calls)).toBe(deps.sidPointers.get(tempSid as string));
 	});
 
-	it("exempts a multi-hard-link image under the workspace before the grant is applied", async () => {
+	it("runs the image exemption before and after the workspace grant is applied", async () => {
 		const bin = join(WS, "bin"); mkdirSync(bin);
 		plantImage(root, bin, "tool.exe");
 		const deps = makeDeps();
 		let next = 0x9000n;
 		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return next++; };
 		await main(args("workspace-write"), deps as never);
-		const exempt = deps.calls.findIndex((c) => c.name === "setSecurityInfo");
+		const exemptions = deps.calls.map((call, index) => ({ call, index })).filter(({ call }) => call.name === "setSecurityInfo");
 		const grant = deps.calls.findIndex((c) => c.name === "setNamedSecurityInfoW");
-		expect(exempt).toBeGreaterThanOrEqual(0);
-		expect(exempt).toBeLessThan(grant);
+		expect(exemptions).toHaveLength(2);
+		expect(exemptions[0]?.index).toBeLessThan(grant);
+		expect(exemptions[1]?.index).toBeGreaterThan(grant);
 		// SetSecurityInfo(handle, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, ...)
-		expect(deps.calls[exempt]?.args[2]).toBe(abi.LABEL_SECURITY_INFORMATION);
+		expect(exemptions[0]?.call.args[2]).toBe(abi.LABEL_SECURITY_INFORMATION);
 		expect(deps.wellKnownPointers.has(abi.WinMediumLabelSid)).toBe(true);
 	});
 
-	it("writes one stderr line when a candidate cannot be exempted", async () => {
+	it("writes the non-fatal stderr line for each failed exemption pass", async () => {
 		const bin = join(WS, "bin"); mkdirSync(bin);
 		plantImage(root, bin, "locked.exe");
 		plantImage(root, bin, "other.exe");
@@ -337,8 +369,49 @@ describe("windows-acl runner main", () => {
 		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return /locked\.exe$/u.test(String(args[0])) ? -1n : next++; };
 		deps.stderr = { write: vi.fn() };
 		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
-		expect(deps.stderr.write).toHaveBeenCalledTimes(1);
+		expect(deps.stderr.write).toHaveBeenCalledTimes(2);
 		expect(deps.stderr.write.mock.calls[0][0]).toMatch(/^windows-acl-label: exempted 1 multi-link image\(s\); 1 not exempted, first: .*locked\.exe\n$/u);
+	});
+
+	it("keeps a failed-exemption marker and retries it on the exact-skip path", async () => {
+		const bin = join(WS, "bin"); mkdirSync(bin);
+		plantImage(root, bin, "tool.exe");
+		const deps = makeDeps();
+		let standing = false;
+		useExactWorkspaceTriple(deps, () => standing);
+		let failImage = true;
+		deps.api.setSecurityInfo = (...args: unknown[]) => {
+			deps.calls.push({ name: "setSecurityInfo", args });
+			return failImage ? 5 : 0;
+		};
+		let next = 0x9000n;
+		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return next++; };
+		deps.stderr = { write: vi.fn() };
+		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
+		const marker = lockFilePath(deps.api as never, WS).replace(/\.lock$/u, ".exempt");
+		expect(existsSync(marker)).toBe(true);
+		expect(deps.stderr.write).toHaveBeenCalled();
+
+		standing = true;
+		failImage = false;
+		deps.stderr.write.mockClear();
+		const secondRunStart = deps.calls.length;
+		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
+		const secondRun = deps.calls.slice(secondRunStart);
+		expect(secondRun.filter((call) => call.name === "setSecurityInfo")).toHaveLength(1);
+		expect(secondRun.some((call) => call.name === "setNamedSecurityInfoW" && call.args[0] === WS)).toBe(false);
+		expect(existsSync(marker)).toBe(false);
+		expect(deps.stderr.write).not.toHaveBeenCalled();
+	});
+
+	it("does not traverse on an exact skip when no exemption marker exists", async () => {
+		const bin = join(WS, "bin"); mkdirSync(bin);
+		plantImage(root, bin, "tool.exe");
+		const deps = makeDeps();
+		useExactWorkspaceTriple(deps, () => true);
+		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
+		expect(deps.calls.some((call) => call.name === "getSecurityInfo" || call.name === "setSecurityInfo")).toBe(false);
+		expect(deps.calls.some((call) => call.name === "createFileW" && String(call.args[0]).includes("tool.exe"))).toBe(false);
 	});
 
 	it("mirrors the child exit code when the best-effort exemption stderr write throws", async () => {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as abi from "../src/win32/abi.js";
 import { fromNtPath } from "../src/win32/ffi.js";
-import { exemptMultiLinkImages, formatExemptionLine } from "../src/win32/label.js";
+import { clearExemptionMarker, exemptMultiLinkImages, exemptionMarkerPath, formatExemptionLine, readExemptionMarker, writeExemptionMarker } from "../src/win32/label.js";
 import { HIGH_SID, labelAcl, LOW_SID, MEDIUM_SID, makeLabelApi, plantImage } from "./win32/fake-acl";
 
 let root: string;
@@ -106,6 +106,19 @@ describe("win32 image exemption", () => {
 		expect(report.failures[0]?.error).toMatchObject({ name: "Win32Error", api: "LocalFree", code: 5 });
 		// 释放失败也不能让句柄关不上
 		expect(calls.filter((c) => c.name === "closeHandle")).toHaveLength(1);
+	});
+	it("writes, reads and clears the pending exemption marker, tolerating a missing file", () => {
+		const ws = join(root, "ws"); mkdirSync(ws);
+		const { api } = makeLabelApi({ tempRoot: root });
+		const marker = exemptionMarkerPath(api as never, ws);
+		expect(marker).toMatch(/dsh-acl-locks[\\/][0-9a-f]{16}\.exempt$/u);
+		expect(readExemptionMarker(api as never, ws)).toBeNull();
+		const first = join(ws, "first.exe"); const second = join(ws, "second.exe");
+		writeExemptionMarker(api as never, ws, { exempted: 0, failures: [{ path: first, error: new Error("x") }, { path: second, error: new Error("y") }] });
+		expect(readExemptionMarker(api as never, ws)).toBe(`${first}\n${second}\n`);
+		clearExemptionMarker(api as never, ws);
+		expect(readExemptionMarker(api as never, ws)).toBeNull();
+		expect(() => clearExemptionMarker(api as never, ws)).not.toThrow();
 	});
 	it("formats the non-fatal stderr line with the first failed path", () => {
 		expect(formatExemptionLine({ exempted: 3, failures: [{ path: String.raw`\\?\C:\ws\a.exe`, error: new Error("x") }] }))

@@ -549,13 +549,17 @@ export function hasExplicitOwnedCapabilityAce(acl, ownedSidPtrs) {
  * not overwritten by the inheritable Low one). It runs inside the try block
  * that owns the descriptor allocation: a throwing hook releases it once and
  * the original error propagates, like a throwing `buildLabelAcl`. The exact
- * triple skip never calls it — nothing is about to be written.
+ * triple skip calls neither `beforeApply` nor `afterApply`.
+ * `hooks.afterApply` runs inside the same lock after mergeAndApply succeeds,
+ * so a caller can repair objects linked into the tree during the apply. On the
+ * exact-skip path `hooks.afterSkip` runs after the descriptor is freed; the
+ * return value remains `{ applied: false }`. Any throwing hook propagates.
  * @param {object} api - the binding table.
  * @param {string} path - the directory whose DACL and label gain the grant (the workspace or temp root).
  * @param {bigint} sidPtr - the capability SID the ACE names.
  * @param {bigint} lowLabelSidPtr - the Low integrity SID the mandatory label names.
  * @param {bigint} worldSidPtr - the Everyone SID the ambient-delete deny names.
- * @param {{beforeApply?: () => void}} [hooks] - pre-apply hook, called only when the grant is applied.
+ * @param {{beforeApply?: () => void, afterApply?: () => void, afterSkip?: () => void}} [hooks] - grant lifecycle hooks, all called inside the lock.
  * @returns {{applied: boolean}} whether the security descriptor was written (`false` = the exact triple already stood).
  */
 export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr, hooks = {}) {
@@ -573,6 +577,7 @@ export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr, hooks
 				const freed = api.localFree(descriptor);
 				if (!isNullPtr(freed)) throwLastError(api, "LocalFree", `grantWrite(${path}) descriptor`);
 			}
+			hooks.afterSkip?.();
 			return { applied: false };
 		}
 		let label;
@@ -597,6 +602,7 @@ export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr, hooks
 			descriptor,
 			"grantWrite",
 		);
+		hooks.afterApply?.();
 		return { applied: true };
 	});
 }
