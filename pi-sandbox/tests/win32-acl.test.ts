@@ -5,7 +5,7 @@ import { join, sep } from "node:path";
 import koffi from "koffi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as abi from "../src/win32/abi.js";
-import { buildExplicitAccess, buildLabelAcl, grantWrite, hasCapabilityAce, hasExplicitCapabilityAce, lockFilePath, readAces, withPathLock } from "../src/win32/acl.js";
+import { buildExplicitAccess, buildLabelAcl, grantWrite, hasCapabilityAce, lockFilePath, readAces, withPathLock } from "../src/win32/acl.js";
 import { EXTRA_SID, fakeAcl, TEMP_SID, USER_SID } from "./win32/fake-acl";
 
 const PVOID = koffi.pointer("void");
@@ -293,14 +293,6 @@ describe("win32 acl layer", () => {
 		sid.writeUInt8(16, 1); // SubAuthorityCount > SID_MAX_SUB_AUTHORITIES
 		const acl = fakeAcl([{ type: abi.ACCESS_ALLOWED_ACE_TYPE, flags: 0, mask: abi.GRANT_MASK, sid }]);
 		expect(hasCapabilityAce(acl)).toBe(false);
-	});
-
-	it("reads a corrupt inline SID as no explicit capability ACE", () => {
-		const sid = Buffer.alloc(8);
-		sid.writeUInt8(1, 0);
-		sid.writeUInt8(16, 1); // SubAuthorityCount > SID_MAX_SUB_AUTHORITIES
-		const acl = fakeAcl([{ type: abi.ACCESS_DENIED_ACE_TYPE, flags: 0, mask: abi.GRANT_MASK, sid }]);
-		expect(hasExplicitCapabilityAce(acl)).toBe(false);
 	});
 
 	it("builds a label ACL carrying one ACE with the requested inheritance", () => {

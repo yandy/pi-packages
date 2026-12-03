@@ -17,8 +17,9 @@ import * as abi from "./abi.js";
 import {
 	buildLabelAcl,
 	hasCapabilityAce,
-	hasExplicitCapabilityAce,
+	hasExplicitOwnedCapabilityAce,
 	isExactDenyAce,
+	isOwnedCapabilityAce,
 	readCurrentSecurity,
 	rebuildAcl,
 	withPathLock,
@@ -26,8 +27,9 @@ import {
 import { isEntryPoint } from "./cli.js";
 import {
 	allocBytes,
+	allocPtrSlot,
 	allocUint32,
-	decodeSidAt,
+	decodePtr,
 	decodeUint16At,
 	fromNtPath,
 	isNullPtr,
@@ -36,7 +38,7 @@ import {
 	win32,
 } from "./ffi.js";
 import { freeSecurityDescriptor, labelLevels, openSecurityHandle, readHandleSecurity } from "./label.js";
-import { isCapabilitySidShape } from "./sid.js";
+import { canonicalSidInput, extraWriteSid, tempWriteSid, workspaceWriteSid } from "./sid.js";
 import { makeWellKnownSid } from "./token.js";
 import { walkTree } from "./walk.js";
 
@@ -69,6 +71,25 @@ function locateRoot(dir) {
 }
 
 /**
+ * Parse the three exact capability identities this package could have granted
+ * for one canonical directory. ConvertStringSidToSidW allocates each native
+ * SID; the caller owns and LocalFree's every pointer appended to `owned`.
+ * @param {object} api - the binding table.
+ * @param {string} path - canonical directory path.
+ * @param {bigint[]} owned - destination that also supports cleanup after a partial parse failure.
+ */
+function parseOwnedCapabilitySids(api, path, owned) {
+	const canonical = canonicalSidInput(path);
+	for (const sddl of [workspaceWriteSid(canonical), tempWriteSid(canonical), extraWriteSid(canonical)]) {
+		const slot = allocPtrSlot();
+		if (api.convertStringSidToSidW(sddl, slot) === 0) throwLastError(api, "ConvertStringSidToSidW", sddl);
+		const sid = decodePtr(slot);
+		if (sid === null) throwLastError(api, "ConvertStringSidToSidW", sddl);
+		owned.push(sid);
+	}
+}
+
+/**
  * Read the descriptor control needed to preserve DACL inheritance protection.
  * @param {object} api - the binding table.
  * @param {bigint|null} descriptor - security descriptor returned by the named read.
@@ -82,20 +103,6 @@ function readDescriptorControl(api, descriptor, path) {
 		throwLastError(api, "GetSecurityDescriptorControl", path);
 	}
 	return decodeUint16At(controlSlot, 0);
-}
-
-/**
- * Whether an ACE names one of this package's capability SID shapes. Garbage
- * in an inline SID is not package evidence and must not abort the rebuild.
- */
-function isPackageCapabilityAce(acl, ace) {
-	if (ace.type !== abi.ACCESS_ALLOWED_ACE_TYPE && ace.type !== abi.ACCESS_DENIED_ACE_TYPE) return false;
-	try {
-		return isCapabilitySidShape(decodeSidAt(acl, ace.sidOffset));
-	} catch (error) {
-		if (error instanceof RangeError) return false;
-		throw error;
-	}
 }
 
 /**
@@ -160,8 +167,8 @@ export function inspectTree(api, root) {
  * apply; the new DACL and label die afterwards, and an apply failure wins over
  * every cleanup failure.
  */
-function releaseLocked(api, path) {
-	const { oldAcl, labelAcl: oldLabelAcl, descriptor: readDescriptor } = readCurrentSecurity(api, path);
+function releaseLocked(api, path, ownedSidPtrs) {
+	const { oldAcl, descriptor: readDescriptor } = readCurrentSecurity(api, path);
 	let descriptor = readDescriptor;
 	let newAcl = null;
 	let mediumLabelAcl = null;
@@ -169,7 +176,7 @@ function releaseLocked(api, path) {
 	let denyAceRemoved = false;
 	let report;
 	try {
-		if (!hasExplicitCapabilityAce(oldAcl) && !labelLevels(oldLabelAcl, true).includes(abi.INTEGRITY_LOW_RID)) {
+		if (!hasExplicitOwnedCapabilityAce(oldAcl, ownedSidPtrs)) {
 			if (descriptor !== null) {
 				const freedDescriptor = api.localFree(descriptor);
 				descriptor = null;
@@ -181,7 +188,7 @@ function releaseLocked(api, path) {
 		const worldSid = makeWellKnownSid(api, abi.WinWorldSid);
 		newAcl = rebuildAcl(api, oldAcl, (ace) => {
 			if ((ace.flags & abi.INHERITED_ACE) !== 0) return true;
-			if (isPackageCapabilityAce(oldAcl, ace)) {
+			if (isOwnedCapabilityAce(oldAcl, ace, ownedSidPtrs)) {
 				capabilityAcesRemoved += 1;
 				return false;
 			}
@@ -273,10 +280,22 @@ export function release(api, dir) {
 	} catch (error) {
 		return { path: dir, error: errorMessage(error) };
 	}
+	const ownedSidPtrs = [];
 	try {
-		return withPathLock(api, path, () => releaseLocked(api, path));
+		parseOwnedCapabilitySids(api, path, ownedSidPtrs);
+		return withPathLock(api, path, () => releaseLocked(api, path, ownedSidPtrs));
 	} catch (error) {
 		return { path, error: errorMessage(error) };
+	} finally {
+		// The three ConvertStringSidToSidW allocations are process-local evidence,
+		// not ACE memory. Release them after the lock and inspection have finished.
+		for (const sid of ownedSidPtrs) {
+			try {
+				api.localFree(sid);
+			} catch {
+				// A cleanup binding failure must not replace the directory's report.
+			}
+		}
 	}
 }
 

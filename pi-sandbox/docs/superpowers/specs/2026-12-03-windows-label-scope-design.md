@@ -96,8 +96,8 @@
 
 1. 规范化为真实路径；目录本身是重解析点、不存在、或不是目录 → 该目录失败。
 2. 在该路径的 per-path 锁内读取 DACL 与标签。
-3. **拒绝条件**：目录自身的显式 DACL 里没有本包形状的 ACE，且目录不带**显式** Low 标签 → 不做任何改动，报告「不是沙箱授权根」。只从祖先继承来的 ACE 或标签不算证据：授权树内部的子目录因此被拒。能力 ACE 的形状：受托人 SID 的 authority 为 4，子权威 2 个，或 3 个且末位为 1 或 2（`sid.js` 的三种派生）；允许与拒绝 ACE 都算。
-4. 从 DACL 里移除：所有本包形状的显式 ACE（允许与拒绝都算）；与 `grantWrite` 写入的完全相同的那条环境性删除拒绝（Deny、Everyone、掩码恰为 `FILE_DELETE_CHILD`、标志恰为 `CONTAINER_INHERIT_ACE`，且非继承）。其它 ACE（含继承项）一律保留，顺序不变。移除后不再含任何 ACE → 拒绝且零改动（报告 `releasing would leave an empty DACL`）。
+3. **拒绝条件**：目录自身的显式 DACL 里没有本包为**该目录的规范路径**派生的能力 ACE → 不做任何改动，报告「不是沙箱授权根」。对 `workspaceWriteSid(canonicalSidInput(path))`、`tempWriteSid(canonicalSidInput(path))`、`extraWriteSid(canonicalSidInput(path))` 三条 SDDL 分别调用 `ConvertStringSidToSidW`，Allow/Deny ACE 的受托人 SID 与其中任意一条原生 SID 完全相等即为该目录所有；显式（非 `INHERITED_ACE`）的所属 ACE 至少一条才授权释放。显式 Low 标签不再是证据，其它路径派生的 SID 与外来同形 SID 也不是证据；只从祖先继承来的 ACE 同样不算，授权树内部的子目录因此被拒。
+4. 从 DACL 里移除：上述 owned 显式 ACE（允许与拒绝都算）；与 `grantWrite` 写入的完全相同的那条环境性删除拒绝（Deny、Everyone、掩码恰为 `FILE_DELETE_CHILD`、标志恰为 `CONTAINER_INHERIT_ACE`，且非继承）。其它 ACE（含继承项）一律保留，顺序不变；外来或陈旧的本包形状 ACE 也因此保留，并在复核的形状统计中计入 `residualAces`。移除后不再含任何 ACE → 拒绝且零改动（报告 `releasing would leave an empty DACL`）。
 5. 标签设为显式、不可继承的 Medium。
 6. DACL 与标签在同一次 `SetNamedSecurityInfoW` 中应用（DACL 原本受保护时附带 `PROTECTED_DACL_SECURITY_INFORMATION`，保护状态不变）；传播随即清掉子树里继承的能力 ACE、拒绝项与 Low 标签。
 7. 复核：遍历子树（不跟随重解析点，长路径用句柄读），统计仍带 Low 标签（显式或继承）或本包形状 ACE（显式或继承）的条目数，记录打不开的对象。

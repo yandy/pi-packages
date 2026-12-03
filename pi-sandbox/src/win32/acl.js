@@ -491,15 +491,36 @@ export function hasCapabilityAce(acl) {
 }
 
 /**
- * True when the DACL carries an explicit (not inherited) Allow or Deny ACE
- * whose trustee has this package's capability SID shape. Only this explicit
- * evidence authorizes release of the directory itself.
- * @param {bigint|Buffer|null} acl - the current DACL pointer.
- * @returns {boolean} whether an explicit capability-shaped trustee is present.
+ * True when an Allow/Deny record names one of the exact capability SIDs derived
+ * for the directory being released. Shape alone is not ownership: foreign
+ * software can use the same SID shape, and a SID derived for another path is
+ * not evidence for this one.
+ * @param {bigint|Buffer} acl - the ACL pointer the record was read from.
+ * @param {{type: number, flags: number, mask: number, sidOffset: number}} ace - one ACE record.
+ * @param {bigint[]} ownedSidPtrs - native SIDs derived from this directory's canonical path.
+ * @returns {boolean} whether the trustee exactly matches an owned capability SID.
  */
-export function hasExplicitCapabilityAce(acl) {
+export function isOwnedCapabilityAce(acl, ace, ownedSidPtrs) {
+	if (ace.type !== abi.ACCESS_ALLOWED_ACE_TYPE && ace.type !== abi.ACCESS_DENIED_ACE_TYPE) return false;
+	try {
+		return ownedSidPtrs.some((sidPtr) => sameSidAt(acl, ace.sidOffset, sidPtr, 0));
+	} catch (error) {
+		if (error instanceof RangeError) return false;
+		throw error;
+	}
+}
+
+/**
+ * True when the DACL carries an explicit (not inherited) Allow or Deny ACE
+ * naming one of the exact path-derived capability SIDs. Only this evidence
+ * authorizes release of the directory itself.
+ * @param {bigint|Buffer|null} acl - the current DACL pointer.
+ * @param {bigint[]} ownedSidPtrs - native SIDs derived from this directory's canonical path.
+ * @returns {boolean} whether an explicit owned capability ACE is present.
+ */
+export function hasExplicitOwnedCapabilityAce(acl, ownedSidPtrs) {
 	return readAces(acl).some(
-		(ace) => (ace.flags & abi.INHERITED_ACE) === 0 && isCapabilityAce(acl, ace),
+		(ace) => (ace.flags & abi.INHERITED_ACE) === 0 && isOwnedCapabilityAce(acl, ace, ownedSidPtrs),
 	);
 }
 

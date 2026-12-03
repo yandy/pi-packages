@@ -1,10 +1,11 @@
 // pi-sandbox/tests/win32/fake-acl.ts
 // 后续 win32 用例共用的原生 ACL/SID 夹具：把 Win32 的字节布局（ACL 头、ACE 头 +
-// 掩码 + 内联 SID、SID 记录）打包进 koffi 分配的原生内存。刻意不 import src/：
-// 夹具自己写死布局，才能独立于被测代码钉住字节形状。
+// 掩码 + 内联 SID、SID 记录）打包进 koffi 分配的原生内存。ACL 布局刻意不 import
+// src/；只有路径派生 SID 的夹具复用纯函数，保证测试与释放入口使用同一身份。
 import { linkSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import koffi from "koffi";
+import { canonicalSidInput, workspaceWriteSid } from "../../src/win32/sid.js";
 
 const PVOID = koffi.pointer("void");
 
@@ -37,6 +38,17 @@ export function sidBytes(authority: number, subAuthorities: readonly number[]): 
 		bytes.writeUInt32LE(subAuthorities[index], 8 + index * 4); // SubAuthority（小端）
 	}
 	return bytes;
+}
+
+/** 把 SDDL SID 转成独立的原生 SID 分配。 */
+function nativeSidFromSddl(sddl: string): bigint {
+	const fields = sddl.split("-");
+	return allocBytes(sidBytes(Number(fields[2]), fields.slice(3).map(Number)));
+}
+
+/** 返回 release 会为这个精确路径识别的 workspace 能力 SID。 */
+export function ownedWorkspaceSid(path: string): bigint {
+	return nativeSidFromSddl(workspaceWriteSid(canonicalSidInput(path)));
 }
 
 /** 读出原生 SID 的完整字节（8 字节头 + 每条子权威 4 字节）。 */
@@ -154,6 +166,7 @@ export function makeLabelApi(options: LabelApiOptions) {
 	const calls: Array<{ name: string; args: unknown[] }> = [];
 	const handles = new Map<bigint, string>();
 	const wellKnown = new Map<number, bigint>();
+	const convertedSids = new Map<string, bigint>();
 	/** 两种安全读取分配的描述符指针：`freeFailure` 据此区分描述符与标签 ACL。 */
 	const descriptors = new Set<bigint>();
 	let nextHandle = 0x100n;
@@ -181,6 +194,16 @@ export function makeLabelApi(options: LabelApiOptions) {
 		},
 		getLengthSid: record("getLengthSid", 12),
 		isValidSid: record("isValidSid", 1),
+		convertStringSidToSidW: (sddl: string, slot: bigint) => {
+			calls.push({ name: "convertStringSidToSidW", args: [sddl, slot] });
+			let sid = convertedSids.get(sddl);
+			if (sid === undefined) {
+				sid = nativeSidFromSddl(sddl);
+				convertedSids.set(sddl, sid);
+			}
+			writeSlot(slot, sid);
+			return 1;
+		},
 		createWellKnownSid: (type: number, _reserved: unknown, sid: bigint) => {
 			calls.push({ name: "createWellKnownSid", args: [type, _reserved, sid] });
 			const bytes = type === 1 ? sidBytes(1, [0])
