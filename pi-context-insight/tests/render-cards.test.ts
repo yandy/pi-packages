@@ -188,7 +188,7 @@ describe("renderTimingCard", () => {
 		const html = renderTimingCard(throughputReport("zh"));
 		expect(html).toContain("活跃时间 TPS");
 		expect(html).toContain("请求 TPS 中位数");
-		expect(html).toContain("逐请求吞吐");
+		expect(html).toContain("逐请求明细");
 	});
 	it("does not render non-finite values for an invalid model duration", () => {
 		resetEntryIds();

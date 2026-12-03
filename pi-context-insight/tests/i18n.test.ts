@@ -12,4 +12,9 @@ describe("i18n", () => {
 	it("falls back to the key itself", () => {
 		expect(t("en", { key: "missing.key" })).toBe("missing.key");
 	});
+	it("renames the cached-share wording without renaming the keys", () => {
+		expect(DICT.zh["kpi.cacheHit"]).toBe("缓存占本轮 prompt");
+		expect(DICT.en["detail.cache"]).toBe("cached share {p}%");
+		expect(DICT.zh["timing.requests"]).toBe("逐请求明细（{count} 次）");
+	});
 });
