@@ -4,6 +4,7 @@ import { computePrefixCache } from "../src/session/cache";
 import { collectEvents } from "../src/session/events";
 import { bucketOf, computeSpeed, PROMPT_BUCKETS, speedStatsOf } from "../src/session/speed";
 import { buildSteps, type Step } from "../src/session/steps";
+import { buildReport } from "../src/report";
 import { fakeContext } from "./helpers/ctx";
 import { assistantEntry, resetEntryIds, usage, userEntry } from "./helpers/entries";
 
@@ -119,4 +120,22 @@ describe("computeSpeed", () => {
 		expect(computeSpeed({ steps: [] })).toEqual({ sample: 0, byModel: [], byPromptBucket: [], byCacheState: { hit: null, miss: null } });
 		expect(speedStatsOf([])).toBeNull();
 	});
+});
+
+describe("buildReport", () => {
+	it("attaches the prefix cache and speed reports", () => {
+		const report = buildReport(fakeContext({ entries: fixture() }), { mode: "full", lang: "en" });
+		expect(report.speed.sample).toBe(3);
+		expect(report.cache).toMatchObject({ evaluated: 2, fullHits: 1, partialHits: 1, misses: 0 });
+		expect(report.steps[1]?.prefixCache?.retention).toBe(1);
+	});
+	it("records the per-request table cap as a rows truncation", () => {
+		resetEntryIds();
+		const entries = Array.from({ length: 4001 }, (_, index) =>
+			assistantEntry({ content: [], usage: usage(1, 1, 0, 0, 0), timestamp: index + 1 }),
+		);
+		const report = buildReport(fakeContext({ entries }), { mode: "full", lang: "en" });
+		expect(report.steps).toHaveLength(4001);
+		expect(report.truncation).toContainEqual({ kind: "rows", limit: 4000, actual: 4001 });
+	}, 30_000);
 });
