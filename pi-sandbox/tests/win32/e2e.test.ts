@@ -274,6 +274,48 @@ function icaclsText(path: string): string {
 	return result.stdout ?? "";
 }
 
+/** One trimmed `icacls` stdout line per mandatory-label ACE the object carries. */
+function labelLines(text: string): string[] {
+	return text
+		.split(/\r?\n/u)
+		.map((line) => line.trim())
+		.filter((line) => line.includes("Mandatory Label"));
+}
+
+/**
+ * The two label renderings spec §4 distinguishes. The exemption writes exactly
+ * one EXPLICIT, non-inheritable Medium ACE — `(NW)` and no inheritance flag —
+ * while an ordinary entry inherits the grant's Low ACE, and `icacls` marks an
+ * inherited ACE with `(I)`. Pinning the whole line (not a substring) is what
+ * separates "exempt" from "explicit Medium next to an inherited Low" and from
+ * a duplicated Medium ACE.
+ */
+const EXPLICIT_MEDIUM_LABEL = String.raw`Mandatory Label\Medium Mandatory Level:(NW)`;
+const INHERITED_LOW_LABEL = String.raw`Mandatory Label\Low Mandatory Level:(I)(NW)`;
+
+/**
+ * Assert the spec §4 image SACL shape on one path: EXACTLY one label ACE, and
+ * that ACE is the explicit non-inheritable Medium one. An image that also
+ * inherited Low, or that carries the Medium ACE twice, is a different SACL —
+ * array equality rejects both, a substring search would not.
+ */
+function expectExemptImageLabel(path: string): void {
+	const lines = labelLines(icaclsText(path));
+	expect(lines, `${path} must carry exactly one label ACE, the explicit Medium one`).toEqual([EXPLICIT_MEDIUM_LABEL]);
+	expect(lines.join("\n"), `${path} must not keep any Low label`).not.toContain("Low Mandatory Level");
+}
+
+/**
+ * Assert an ordinary entry carries EXACTLY the one inherited Low ACE — an
+ * unlabeled entry, an explicit Low, or an extra label is not the grant's
+ * ordinary result.
+ */
+function expectInheritedLowLabel(path: string, what: string): void {
+	expect(labelLines(icaclsText(path)), `${what} (${path}) must carry exactly the inherited Low label`).toEqual([
+		INHERITED_LOW_LABEL,
+	]);
+}
+
 /**
  * Whether THIS (Medium integrity) process can open `dir` for FILE_ALL_ACCESS.
  * The grant's inherited Low label carries the no-write-up policy, so a granted
@@ -436,15 +478,15 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		// Every candidate was exempted: the non-fatal line only appears when one
 		// could not be labeled.
 		expect(first.stderr, `no exemption should fail here:\n${first.stderr}`).not.toContain("windows-acl-label:");
-		expect(icaclsText(image), `${image} must carry an explicit non-inheritable Medium label`).toContain(
-			"Medium Mandatory Level:(NW)",
-		);
-		// The store side is the same file object seen through the other hard link.
-		expect(icaclsText(join(store, "tool.exe")), "the store-side hard link is the same file object").toContain(
-			"Medium Mandatory Level:(NW)",
-		);
-		expect(icaclsText(join(bin, "plain.txt"))).toContain("Low Mandatory Level");
-		expect(icaclsText(join(bin, "shared.dat"))).toContain("Low Mandatory Level");
+		// The store side is the same file object seen through the other hard link, so
+		// the exemption has to be visible through BOTH spellings.
+		expectExemptImageLabel(image);
+		expectExemptImageLabel(join(store, "tool.exe"));
+		// Everything else inherits the grant's Low label — including the
+		// multi-hard-link file that is not an image. The inherited Low ACE on a FILE
+		// is `(I)(NW)` (no OI/CI: those are directory-inheritance flags).
+		expectInheritedLowLabel(join(bin, "plain.txt"), "a plain file");
+		expectInheritedLowLabel(join(bin, "shared.dat"), "a multi-link non-image");
 
 		// Writing the Medium image from the Low child is denied by the label, not by
 		// the DACL: the same directory accepts the neighbour write below.
@@ -470,7 +512,12 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		expect(second.stderr, `a standing grant must not re-report exemptions:\n${second.stderr}`).not.toContain(
 			"windows-acl-label:",
 		);
-		expect(icaclsText(image)).toContain("Medium Mandatory Level:(NW)");
+		// The exact-skip path must leave the whole shape intact, not merely keep a
+		// Medium substring: repeat the full label assertion for every entry.
+		expectExemptImageLabel(image);
+		expectExemptImageLabel(join(store, "tool.exe"));
+		expectInheritedLowLabel(join(bin, "plain.txt"), "a plain file");
+		expectInheritedLowLabel(join(bin, "shared.dat"), "a multi-link non-image");
 	});
 
 	it("release.js restores a granted root and refuses a directory that was never granted", { timeout: E2E_TIMEOUT }, () => {
