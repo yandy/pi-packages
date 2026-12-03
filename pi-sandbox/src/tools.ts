@@ -36,10 +36,16 @@ import { getEscalationBroker } from "./escalation-broker";
 import { assertWriteAllowed, FenceDenialError, type FencePolicy } from "./fence";
 import { announceApproval, type EmitEvent } from "./notification";
 import { type PermissionState, readSessionId } from "./permission";
-import { canonicalPath, resolveEffectiveMode, type SandboxMode } from "./policy";
+import { canonicalPath, isWindowsAclPlatformChain, resolveEffectiveMode, type SandboxMode } from "./policy";
 import { createSandboxPowerShellOps } from "./powershell-ops";
 import { getProactiveEscalationLimiter } from "./proactive-escalation-limiter";
-import { selectRunner, type RunnerHooks } from "./runners";
+import {
+	type ExtraRootCapability,
+	FENCE_EXTRA_ROOTS,
+	PROCESS_EXTRA_ROOTS,
+	type RunnerHooks,
+	selectRunner,
+} from "./runners";
 import type { SessionTemp } from "./session-temp";
 import { toolStorageRoots } from "./tool-storage/index";
 
@@ -116,22 +122,31 @@ function configForCall(deps: SandboxToolDeps): SandboxConfig {
 	return deps.getConfig?.() ?? getSandboxConfig();
 }
 
-/** Manual and built-in roots share one call-level view; non-workspace modes never touch detection. */
+/**
+ * 一次调用向某个授予面提供的额外根。两个判定输入（spec §3）：授予面（进程 argv / 围栏）与
+ * 能力表行（`capability`，按 runner 种类声明一次）。非 workspace-write 仍返回手工目录——
+ * 围栏与其他模式不读 extraRoots，行为不变。
+ *
+ * workspace-write 下：内置工具存储只在 `capability.toolStorage` 为真时解析（windows-acl 下
+ * 连 `_toolStorageRoots` 都不读）；配置目录只在 `capability.configuredDirs` 为真时出现。
+ */
 function extraRootsForCall(
 	deps: SandboxToolDeps,
 	workspaceRoot: string,
 	config: SandboxConfig,
 	mode: SandboxMode,
+	capability: ExtraRootCapability,
 ): readonly string[] {
 	const manual = deps._extraRoots ?? config.extraWritableDirs;
 	if (mode !== "workspace-write") return manual;
-	const builtin =
-		deps._toolStorageRoots !== undefined
+	const builtin = !capability.toolStorage
+		? []
+		: deps._toolStorageRoots !== undefined
 			? deps._toolStorageRoots
 			: config.toolStorage
 				? toolStorageRoots(workspaceRoot)
 				: [];
-	return [...manual, ...builtin];
+	return [...(capability.configuredDirs ? manual : []), ...builtin];
 }
 
 /** 提权参数对（三个工具共用）。
@@ -493,17 +508,24 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		return sessionId === null ? undefined : () => getDenialLedger().record(sessionId, kind);
 	};
 
-	/** 命令类工具的可写根与 runner 选择；M3：配置了自定义 runnerCommand 时跳过链探测。 */
+	/** 命令类工具的可写根与 runner 选择；M3：配置了自定义 runnerCommand 时跳过链探测。
+	 *  进程侧能力行按**实际选中的 runner** 查；未选受限 runner（danger-full-access、配置了
+	 *  runnerCommand——自定义 runner 自担其责，或 unavailable——confine 会先抛错）时按 bwrap 行。 */
 	function shellOptions(prepared: PreparedCall, subject: "command" | "operation") {
+		const selected =
+			prepared.mode === "danger-full-access" || (prepared.config.runnerCommand?.length ?? 0) > 0
+				? undefined
+				: (deps.selected ?? selectRunner(prepared.config.probeTimeoutMs, deps.hooks));
+		const capability =
+			selected === undefined || selected.runner === "unavailable"
+				? PROCESS_EXTRA_ROOTS.bwrap
+				: PROCESS_EXTRA_ROOTS[selected.runner];
 		return {
 			mode: prepared.mode,
 			workspaceRoot: prepared.workspaceRoot,
 			tempRoot: prepared.tempRoot,
-			extraRoots: extraRootsForCall(deps, prepared.workspaceRoot, prepared.config, prepared.mode),
-			selected:
-				prepared.mode === "danger-full-access" || (prepared.config.runnerCommand?.length ?? 0) > 0
-					? undefined
-					: (deps.selected ?? selectRunner(prepared.config.probeTimeoutMs, deps.hooks)),
+			extraRoots: extraRootsForCall(deps, prepared.workspaceRoot, prepared.config, prepared.mode, capability),
+			selected,
 			platform,
 			runnerCommand: prepared.config.runnerCommand,
 			runnerFailureSignatures: prepared.config.runnerFailureSignatures,
@@ -514,12 +536,22 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		};
 	}
 
-	/** 文件类工具与围栏共用同一份可写根推导，防止围栏与授予语义漂移。 */
+	/** 文件类工具与围栏共用同一份可写根推导，防止围栏与授予语义漂移。
+	 *  围栏侧按**平台链**而不是实际选中的 runner 判定（spec §3）：win32 无自定义 runner 时
+	 *  围栏就是 windows-acl 的口径（配置目录保留、内置存储不授予），而不是 bwrap 的全授予。 */
 	const fencePolicyOf = (prepared: PreparedCall): FencePolicy => ({
 		mode: prepared.mode,
 		workspaceRoot: prepared.workspaceRoot,
 		tempRoot: prepared.tempRoot,
-		extraRoots: extraRootsForCall(deps, prepared.workspaceRoot, prepared.config, prepared.mode),
+		extraRoots: extraRootsForCall(
+			deps,
+			prepared.workspaceRoot,
+			prepared.config,
+			prepared.mode,
+			isWindowsAclPlatformChain(platform, prepared.config.runnerCommand)
+				? FENCE_EXTRA_ROOTS["windows-acl"]
+				: FENCE_EXTRA_ROOTS.bwrap,
+		),
 	});
 
 	/** 结算：按需追加"已批准提权"或"额度耗尽"标记；其余字段原样保留。 */

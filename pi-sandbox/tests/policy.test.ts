@@ -2,7 +2,15 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { canonicalPath, canonicalRoots, isSandboxMode, resolveEffectiveMode, SANDBOX_MODES, writableRoots } from "../src/policy";
+import {
+	canonicalPath,
+	canonicalRoots,
+	isSandboxMode,
+	isWindowsAclPlatformChain,
+	resolveEffectiveMode,
+	SANDBOX_MODES,
+	writableRoots,
+} from "../src/policy";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "policy-")); });
@@ -70,6 +78,16 @@ describe("isSandboxMode", () => {
 		for (const m of SANDBOX_MODES) expect(isSandboxMode(m)).toBe(true);
 		expect(isSandboxMode("nope")).toBe(false);
 		expect(isSandboxMode(undefined)).toBe(false);
+	});
+});
+
+describe("isWindowsAclPlatformChain", () => {
+	it("windows-acl is the platform chain's sole candidate only on win32 without a custom runner", () => {
+		expect(isWindowsAclPlatformChain("win32", null)).toBe(true);
+		expect(isWindowsAclPlatformChain("win32", undefined)).toBe(true);
+		expect(isWindowsAclPlatformChain("win32", ["custom-runner"])).toBe(false);
+		expect(isWindowsAclPlatformChain("linux", null)).toBe(false);
+		expect(isWindowsAclPlatformChain("darwin", null)).toBe(false);
 	});
 });
 

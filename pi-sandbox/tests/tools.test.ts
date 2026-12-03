@@ -1341,6 +1341,67 @@ describe("windows tool wiring", () => {
 			rmSync(builtin, { recursive: true, force: true });
 		}
 	});
+
+	it("windows-acl: the confined command receives no extra roots and built-in storage is never resolved", async () => {
+		const manual = realpathSync.native(mkdtempSync(join(tmpdir(), "tools-extra-")));
+		try {
+			const { deps } = makeDeps({
+				platform: "win32",
+				_hostCreatePowerShellToolDefinition: fakePowerShellBuilder(),
+				selected: { runner: "windows-acl" as const, enforcement: "partial" as const },
+				_extraRoots: [manual],
+			});
+			// 纯测试注入：getter 一被读到就抛错。windows-acl 的进程侧能力表不允许任何额外根，
+			// 所以既不得碰 _toolStorageRoots，也不得把手工目录交给 argv。
+			Object.defineProperty(deps, "_toolStorageRoots", {
+				get() {
+					throw new Error("built-in roots must not be resolved under windows-acl");
+				},
+			});
+			const { powershell } = createSandboxTools(deps);
+			await powershell!.execute("pwsh-win-acl", { command: "Get-ChildItem" }, undefined, undefined, toolCtx());
+			expect(createSandboxPowerShellOpsMock).toHaveBeenLastCalledWith(expect.objectContaining({ extraRoots: [] }));
+		} finally {
+			rmSync(manual, { recursive: true, force: true });
+		}
+	});
+
+	it("windows-acl: write/edit keep sandbox-writable.json dirs but are fenced out of built-in storage", async () => {
+		const manual = join(dir, "manual");
+		const builtin = join(dir, "builtin");
+		mkdirSync(manual);
+		mkdirSync(builtin);
+		const { deps } = makeDeps({ platform: "win32", _extraRoots: [manual], _toolStorageRoots: [builtin] });
+		const { write } = createSandboxTools(deps);
+		await write.execute("w-manual", { path: join(manual, "ok.txt"), content: "ok" }, undefined, undefined, toolCtx() as never);
+		expect(readFileSync(join(manual, "ok.txt"), "utf8")).toBe("ok");
+		await expect(write.execute("w-builtin", { path: join(builtin, "denied.txt"), content: "x" }, undefined, undefined, toolCtx() as never))
+			.rejects.toThrowError(FenceDenialError);
+	});
+
+	it("a custom runnerCommand on win32 keeps manual and built-in roots on both sides", async () => {
+		const manual = join(dir, "manual");
+		const builtin = join(dir, "builtin");
+		mkdirSync(manual);
+		mkdirSync(builtin);
+		const { deps } = makeDeps({
+			platform: "win32",
+			_hostCreatePowerShellToolDefinition: fakePowerShellBuilder(),
+			_extraRoots: [manual],
+			_toolStorageRoots: [builtin],
+			getConfig: () => ({ ...DEFAULT_SANDBOX_CONFIG, runnerCommand: ["custom-runner"], runnerFailureSignatures: ["custom: "] }),
+		});
+		const { powershell, write } = createSandboxTools(deps);
+		await powershell!.execute("pwsh-custom", { command: "Get-ChildItem" }, undefined, undefined, toolCtx());
+		// 自定义 runner 不在平台链上：进程侧按 bwrap 行（全授予）——argv 交给自定义 runner 自己负责。
+		expect(createSandboxPowerShellOpsMock).toHaveBeenLastCalledWith(expect.objectContaining({
+			extraRoots: [realpathSync.native(manual), realpathSync.native(builtin)],
+			runnerCommand: ["custom-runner"],
+		}));
+		// 围栏侧同样按 bwrap 行：内置存储仍可写。
+		await write.execute("w-builtin", { path: join(builtin, "ok.txt"), content: "ok" }, undefined, undefined, toolCtx() as never);
+		expect(readFileSync(join(builtin, "ok.txt"), "utf8")).toBe("ok");
+	});
 });
 
 describe("extraWritableDirs 接线", () => {

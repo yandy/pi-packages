@@ -13,6 +13,17 @@ export function isSandboxMode(value: unknown): value is SandboxMode {
 }
 
 /**
+ * win32 平台链（spec §3）是否以 windows-acl 为唯一候选：宿在 win32 且未配置自定义 runnerCommand。
+ * 两侧额外根能力表的判定输入之一：自定义 runner 由配置者自己负责，不再受 windows-acl 授予面约束。
+ */
+export function isWindowsAclPlatformChain(
+	platform: string,
+	runnerCommand: readonly string[] | null | undefined,
+): boolean {
+	return platform === "win32" && (runnerCommand?.length ?? 0) === 0;
+}
+
+/**
  * 把授予根解析到强制层实际比较的路径（symlink 已解）；解析失败保留原拼写——
  * 不存在的根匹配不到任何路径，是保守结果（与 deepseek roots.ts 一致）。
  */

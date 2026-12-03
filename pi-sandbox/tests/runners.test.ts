@@ -4,7 +4,9 @@ import { join, win32 } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
 	bwrapProfileArgs,
+	FENCE_EXTRA_ROOTS,
 	landlockProfileArgs,
+	PROCESS_EXTRA_ROOTS,
 	nodeExecutableOnPath,
 	resetRunnerCache,
 	runnerInvocation,
@@ -279,9 +281,17 @@ describe("extra writable roots", () => {
 		const profile = seatbeltProfileArgs({ ...wsWrite, extraRoots: ["/srv/x"] })[1];
 		expect(profile).toContain('(subpath "/srv/x")');
 	});
-	it("windows-acl: 可重复 --writable，仅 workspace-write", () => {
-		const argv = windowsAclRunnerArgv(extras, { node: "node", runner: "runner.js" });
-		expect(argv.slice(6)).toEqual(["--writable", "/srv/a", "--writable", "/srv/b", "--mode", "workspace-write"]);
-		expect(windowsAclRunnerArgv({ ...ro, extraRoots: ["/srv/a"] }, { node: "node", runner: "runner.js" })).not.toContain("--writable");
+	it("windows-acl: never emits --writable, whatever extraRoots the policy carries", () => {
+		const availability = { node: "node", runner: "runner.js" };
+		expect(windowsAclRunnerArgv(extras, availability)).toEqual(["node", "runner.js", "--workspace", WS, "--temp", TEMP, "--mode", "workspace-write"]);
+		expect(runnerInvocation({ runner: "windows-acl", enforcement: "partial" }, extras, {}, availability)).not.toContain("--writable");
+	});
+	it("declares the extra-root capability per runner", () => {
+		for (const kind of ["bwrap", "landlock", "seatbelt"] as const) {
+			expect(PROCESS_EXTRA_ROOTS[kind]).toEqual({ toolStorage: true, configuredDirs: true });
+			expect(FENCE_EXTRA_ROOTS[kind]).toEqual({ toolStorage: true, configuredDirs: true });
+		}
+		expect(PROCESS_EXTRA_ROOTS["windows-acl"]).toEqual({ toolStorage: false, configuredDirs: false });
+		expect(FENCE_EXTRA_ROOTS["windows-acl"]).toEqual({ toolStorage: false, configuredDirs: true });
 	});
 });
