@@ -311,4 +311,7 @@ export const DICT_EN: Record<string, string> = {
 	"table.medianLatency": "Median latency",
 	"table.p95Latency": "P95 latency",
 	"table.promptBucket": "Prompt",
+	"timing.requestPrompt": "Prompt",
+	"timing.requestCache": "Cache retention",
+	"timing.requestLost": "Missed",
 };

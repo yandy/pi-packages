@@ -66,6 +66,7 @@ a{color:var(--accent)}
 .throughput-grid .kpi-value{font-size:16px}
 .request-throughput{margin-top:12px}
 .request-throughput-scroll{max-height:320px}
+.request-throughput tbody tr{cursor:pointer}
 .cache-events{max-height:360px;overflow:auto}
 .cache-event-row{display:grid;grid-template-columns:64px minmax(0,auto) minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:5px 2px;border-bottom:1px solid var(--line);font-size:12px;cursor:pointer}
 .cache-event-row:last-child{border-bottom:none}

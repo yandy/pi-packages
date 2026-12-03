@@ -41,7 +41,7 @@ function metricValue(html: string, key: string): string | undefined {
 }
 
 function requestRow(html: string, index: number): string {
-	return html.match(new RegExp(`<tr data-request-step="${index}">[\\s\\S]*?</tr>`))?.[0] ?? "";
+	return html.match(new RegExp(`<tr data-request-step="${index}"[\\s\\S]*?</tr>`))?.[0] ?? "";
 }
 
 describe("renderTokens", () => {
@@ -141,14 +141,63 @@ describe("renderTimingCard", () => {
 		expect(metricValue(html, "fastestTps")).toBe("500 tok/s");
 		expect(metricValue(html, "slowestTps")).toBe("400 tok/s");
 	});
-	it("renders per-request output, model time, and tps", () => {
+	it("renders per-request prompt, cache, output, model time, and tps", () => {
 		const html = renderTimingCard(throughputReport());
-		expect(html).toContain("data-request-throughput");
-		for (const header of ["Step", "Output", "Model time", "TPS"]) expect(html).toContain(header);
-		expect(requestRow(html, 0)).toContain("100 tok/s");
-		expect(requestRow(html, 0)).toContain("1.0s");
+		const table = html.slice(html.indexOf("data-request-throughput"));
+		for (const header of ["Step", "Prompt", "Cache retention", "Missed", "Output", "Model time", "TPS"]) {
+			expect(table).toContain(header);
+		}
+		expect(table).not.toContain(">Model<");
+		const first = requestRow(html, 0);
+		expect(first).toContain('data-locate-step="0"');
+		expect(first).toContain('<td class="num">0</td>');
+		expect(first.match(/—/g)).toHaveLength(2);
+		expect(first).toContain("100 tok/s");
+		expect(first).toContain("1.0s");
 		expect(requestRow(html, 1)).toContain("25 tok/s");
 		expect(requestRow(html, 1)).toContain("2.0s");
+	});
+	it("shows the model column only when the session used several models", () => {
+		resetEntryIds();
+		const entries = [
+			userEntry("hello", 0),
+			assistantEntry({ content: [], usage: usage(0, 100, 0, 0, 0), durationMs: 1000, timestamp: 1000 }),
+			assistantEntry({ content: [], usage: usage(0, 50, 0, 0, 0), durationMs: 2000, timestamp: 2000, model: "m2" }),
+		];
+		const html = renderTimingCard(buildReport(fakeContext({ entries }), { mode: "full", lang: "en" }));
+		expect(html.slice(html.indexOf("data-request-throughput"))).toContain(">Model<");
+		expect(requestRow(html, 1)).toContain("p/m2");
+	});
+	it("shows the retention and missed tokens of a request", () => {
+		resetEntryIds();
+		const entries = [
+			assistantEntry({ content: [], usage: usage(1000, 300, 0, 1000, 1), durationMs: 1000, timestamp: 10_000 }),
+			assistantEntry({ content: [], usage: usage(400, 500, 2000, 0, 2), durationMs: 1000, timestamp: 20_000 }),
+			assistantEntry({ content: [], usage: usage(1600, 700, 800, 0, 1.6), durationMs: 1000, timestamp: 30_000 }),
+		];
+		const html = renderTimingCard(buildReport(fakeContext({ entries }), { mode: "full", lang: "en" }));
+		const row = requestRow(html, 2);
+		expect(row).toContain("2.4k");
+		expect(row).toContain("33.3%");
+		expect(row).toContain("1.6k");
+	});
+	it("lists at most 4000 requests", () => {
+		resetEntryIds();
+		const base = buildReport(
+			fakeContext({
+				entries: [
+					userEntry("hello", 0),
+					assistantEntry({ content: [], usage: usage(0, 100, 0, 0, 0), durationMs: 1000, timestamp: 1000 }),
+				],
+			}),
+			{ mode: "full", lang: "en" },
+		);
+		const step = base.steps[0];
+		if (step === undefined) throw new Error("fixture produced no step");
+		const steps = Array.from({ length: 4001 }, (_, index) => ({ ...step, index }));
+		const html = renderTimingCard({ ...base, steps });
+		expect(html.match(/data-request-step="/g)).toHaveLength(4000);
+		expect(html).toContain("Per-request detail (4000)");
 	});
 	it("renders missing request values and marks estimated model time", () => {
 		resetEntryIds();
@@ -158,7 +207,7 @@ describe("renderTimingCard", () => {
 			}),
 			{ mode: "full", lang: "en" },
 		);
-		expect(requestRow(renderTimingCard(missing), 0).match(/—/g)).toHaveLength(2);
+		expect(requestRow(renderTimingCard(missing), 0).match(/—/g)).toHaveLength(5);
 
 		resetEntryIds();
 		const estimated = buildReport(
@@ -182,7 +231,7 @@ describe("renderTimingCard", () => {
 			}),
 			{ mode: "full", lang: "en" },
 		);
-		expect(requestRow(renderTimingCard(zero), 0).match(/—/g)).toHaveLength(2);
+		expect(requestRow(renderTimingCard(zero), 0).match(/—/g)).toHaveLength(4);
 	});
 	it("localizes the new throughput metrics", () => {
 		const html = renderTimingCard(throughputReport("zh"));

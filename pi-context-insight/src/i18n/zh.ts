@@ -302,4 +302,7 @@ export const DICT_ZH: Record<string, string> = {
 	"table.medianLatency": "延迟中位数",
 	"table.p95Latency": "P95 延迟",
 	"table.promptBucket": "prompt 区间",
+	"timing.requestPrompt": "prompt",
+	"timing.requestCache": "缓存保持率",
+	"timing.requestLost": "未命中",
 };

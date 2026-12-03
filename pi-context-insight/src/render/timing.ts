@@ -1,5 +1,6 @@
-import { fmtDuration, fmtShare, fmtTokens, formatTps } from "../format";
+import { fmtDuration, fmtShare, fmtTokens, formatPercent, formatTps } from "../format";
 import { t } from "../i18n";
+import { TIMELINE_MAX_STEPS } from "../model";
 import type { InsightReport } from "../report";
 import { stepOutputTps } from "../session/timing";
 import { donut } from "./charts";
@@ -83,20 +84,47 @@ ${renderRequestThroughput(report)}`;
 	return section({ id: "timing", titleKey: "timing.title", lang, span: 6, meta, body });
 }
 
+/** The model column appears only when the requests with usage name more than one model. */
+function requestModels(report: InsightReport): boolean {
+	const models = new Set<string>();
+	for (const step of report.steps) {
+		if (step.actual !== undefined && step.model !== undefined) models.add(step.model);
+	}
+	return models.size >= 2;
+}
+
 function renderRequestThroughput(report: InsightReport): string {
 	const lang = report.lang;
 	if (report.steps.length === 0) return "";
-	const rows = report.steps
+	// The same window as the timeline: the most recent requests.
+	const rendered = report.steps.length > TIMELINE_MAX_STEPS ? report.steps.slice(-TIMELINE_MAX_STEPS) : report.steps;
+	const withModel = requestModels(report);
+	const head: Array<[key: string, align: "" | "num"]> = [
+		["timing.requestStep", ""],
+		...(withModel ? ([["table.model", ""]] as Array<[string, "" | "num"]>) : []),
+		["timing.requestPrompt", "num"],
+		["timing.requestCache", "num"],
+		["timing.requestLost", "num"],
+		["timing.requestOutput", "num"],
+		["timing.requestModelMs", "num"],
+		["timing.requestTps", "num"],
+	];
+	const headers = head
+		.map(([key, align]) => `<th${align === "num" ? ' class="num"' : ""} ${i18nAttrs(key)}>${esc(t(lang, { key }))}</th>`)
+		.join("");
+	const rows = rendered
 		.map((step) => {
-			const output = step.actual === undefined ? "—" : fmtTokens(step.actual.output);
+			const actual = step.actual;
+			const cache = step.prefixCache;
 			const duration =
 				step.durationMs === undefined ? "—" : `${step.durationEstimated ? "≈" : ""}${fmtDuration(step.durationMs)}`;
 			const label = `${t(lang, { key: "label.turn", params: { t: step.turn } })} · ${t(lang, { key: "label.step", params: { s: step.stepInTurn } })}`;
-			return `<tr data-request-step="${step.index}"><td>${esc(label)}</td><td class="num">${esc(output)}</td><td class="num">${esc(duration)}</td><td class="num">${esc(formatTps(stepOutputTps(step)))}</td></tr>`;
+			return `<tr data-request-step="${step.index}" data-locate-step="${step.index}"><td>${esc(label)}</td>${withModel ? `<td>${esc(step.model ?? "—")}</td>` : ""}<td class="num">${esc(actual === undefined ? "—" : fmtTokens(actual.prompt))}</td><td class="num">${esc(formatPercent(cache?.retention ?? null))}</td><td class="num">${esc(cache === undefined ? "—" : fmtTokens(cache.lost))}</td><td class="num">${esc(actual === undefined ? "—" : fmtTokens(actual.output))}</td><td class="num">${esc(duration)}</td><td class="num">${esc(formatTps(stepOutputTps(step)))}</td></tr>`;
 		})
 		.join("");
-	return `<details class="request-throughput" data-request-throughput><summary ${i18nAttrs("timing.requests", { count: report.steps.length })}>${esc(t(lang, { key: "timing.requests", params: { count: report.steps.length } }))}</summary>
-<div class="scroll-list request-throughput-scroll"><table><thead><tr><th ${i18nAttrs("timing.requestStep")}>${t(lang, { key: "timing.requestStep" })}</th><th class="num" ${i18nAttrs("timing.requestOutput")}>${t(lang, { key: "timing.requestOutput" })}</th><th class="num" ${i18nAttrs("timing.requestModelMs")}>${t(lang, { key: "timing.requestModelMs" })}</th><th class="num" ${i18nAttrs("timing.requestTps")}>${t(lang, { key: "timing.requestTps" })}</th></tr></thead><tbody>${rows}</tbody></table></div>
+	const count = rendered.length;
+	return `<details class="request-throughput" data-request-throughput><summary ${i18nAttrs("timing.requests", { count })}>${esc(t(lang, { key: "timing.requests", params: { count } }))}</summary>
+<div class="scroll-list request-throughput-scroll"><table><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table></div>
 <p class="dim" ${i18nAttrs("timing.requestNote")}>${esc(t(lang, { key: "timing.requestNote" }))}</p></details>`;
 }
 
