@@ -85,10 +85,8 @@ function eventRow(report: InsightReport, event: PrefixCacheEvent): string {
 	const lang = report.lang;
 	const sample = event.sample;
 	const step = report.steps[event.stepIndex];
-	const label =
-		step === undefined
-			? ""
-			: `${t(lang, { key: "label.turn", params: { t: step.turn } })} · ${t(lang, { key: "label.step", params: { s: step.stepInTurn } })}`;
+	// The compact step label of the timeline ticks; language-neutral like the flow text.
+	const label = step === undefined ? "" : `T${step.turn} · S${step.stepInTurn}`;
 	// The flow text is numbers and arrows only, so it needs no translation.
 	const flow = t(lang, {
 		key: "cache.eventFlow",
@@ -111,7 +109,7 @@ function eventRow(report: InsightReport, event: PrefixCacheEvent): string {
 		sample.causes.length === 0
 			? `<span class="chip" data-cache-cause="none" ${i18nAttrs("cache.cause.none")}>${esc(t(lang, { key: "cache.cause.none" }))}</span>`
 			: sample.causes.map((cause) => causeChip(lang, cause, event, report)).join("");
-	return `<div class="cache-event-row" data-cache-event="${event.stepIndex}" data-locate-step="${event.stepIndex}"><span class="event-clock">${step === undefined ? "—" : fmtClock(step.timestamp)}</span><span>${esc(label)}</span><span>${esc(flow)}</span><span>${chip({ text: t(lang, { key: "cache.eventLost", params: { lost } }), i18n: "cache.eventLost", params: { lost } })}${cost}</span><span>${causes}</span></div>`;
+	return `<div class="cache-event-row" data-cache-event="${event.stepIndex}" data-locate-step="${event.stepIndex}"><span class="event-clock">${step === undefined ? "—" : fmtClock(step.timestamp)}</span><span>${esc(label)}</span><span>${esc(flow)}</span>${chip({ text: t(lang, { key: "cache.eventLost", params: { lost } }), i18n: "cache.eventLost", params: { lost } })}${cost}${causes}</div>`;
 }
 
 function eventList(report: InsightReport): string {
@@ -130,7 +128,7 @@ export function renderCacheCard(report: InsightReport): string {
 	const body =
 		cache.byModel.length === 0
 			? `<p class="dim" data-empty="cache" ${i18nAttrs("cache.empty")}>${esc(t(lang, { key: "cache.empty" }))}</p>`
-			: `<div class="throughput-grid">
+			: `<div class="throughput-grid cache-grid">
 ${tile(lang, "retention", "cache.retention", esc(formatPercent(cache.retention)), note(lang, "cache.retentionSub", { n: cache.evaluated }))}
 ${tile(lang, "bands", "cache.bands", esc(bandsText(cache)), bandStack(cache))}
 ${tile(lang, "lost", "cache.lost", esc(fmtTokens(cache.lostTokens)), lostShare(lang, cache))}

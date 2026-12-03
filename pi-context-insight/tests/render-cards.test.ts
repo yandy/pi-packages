@@ -144,7 +144,7 @@ describe("renderTimingCard", () => {
 	it("renders per-request prompt, cache, output, model time, and tps", () => {
 		const html = renderTimingCard(throughputReport());
 		const table = html.slice(html.indexOf("data-request-throughput"));
-		for (const header of ["Step", "Prompt", "Cache retention", "Missed", "Output", "Model time", "TPS"]) {
+		for (const header of ["Step", "Prompt", "Retention", "Missed", "Output", "Model time", "TPS"]) {
 			expect(table).toContain(header);
 		}
 		expect(table).not.toContain(">Model<");

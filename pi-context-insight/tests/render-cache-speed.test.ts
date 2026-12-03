@@ -50,7 +50,7 @@ describe("renderCacheCard", () => {
 		const html = renderCacheCard(reportOf(steady()));
 		const row = eventRow(html, 2);
 		expect(row).toContain('data-locate-step="2"');
-		expect(row).toContain("Turn 1 · Step 3");
+		expect(row).toContain("T1 · S3");
 		expect(row).toContain("2.4k → 800 (33.3%)");
 		expect(row).toContain('data-cache-cause="none"');
 		expect(row).toContain("missed 1.6k");

@@ -103,10 +103,10 @@ function renderRequestThroughput(report: InsightReport): string {
 		["timing.requestStep", ""],
 		...(withModel ? ([["table.model", ""]] as Array<[string, "" | "num"]>) : []),
 		["timing.requestPrompt", "num"],
-		["timing.requestCache", "num"],
-		["timing.requestLost", "num"],
-		["timing.requestOutput", "num"],
-		["timing.requestModelMs", "num"],
+		["table.retention", "num"],
+		["table.missed", "num"],
+		["table.output", "num"],
+		["table.modelTime", "num"],
 		["timing.requestTps", "num"],
 	];
 	const headers = head
@@ -118,7 +118,8 @@ function renderRequestThroughput(report: InsightReport): string {
 			const cache = step.prefixCache;
 			const duration =
 				step.durationMs === undefined ? "—" : `${step.durationEstimated ? "≈" : ""}${fmtDuration(step.durationMs)}`;
-			const label = `${t(lang, { key: "label.turn", params: { t: step.turn } })} · ${t(lang, { key: "label.step", params: { s: step.stepInTurn } })}`;
+			// The same compact step label as the timeline ticks, so the eight columns stay on one line.
+			const label = `T${step.turn} · S${step.stepInTurn}`;
 			return `<tr data-request-step="${step.index}" data-locate-step="${step.index}"><td>${esc(label)}</td>${withModel ? `<td>${esc(step.model ?? "—")}</td>` : ""}<td class="num">${esc(actual === undefined ? "—" : fmtTokens(actual.prompt))}</td><td class="num">${esc(formatPercent(cache?.retention ?? null))}</td><td class="num">${esc(cache === undefined ? "—" : fmtTokens(cache.lost))}</td><td class="num">${esc(actual === undefined ? "—" : fmtTokens(actual.output))}</td><td class="num">${esc(duration)}</td><td class="num">${esc(formatTps(stepOutputTps(step)))}</td></tr>`;
 		})
 		.join("");
