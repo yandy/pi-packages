@@ -292,4 +292,23 @@ export const DICT_EN: Record<string, string> = {
 	"table.requests": "Requests",
 	"table.retention": "Retention",
 	"table.missed": "Missed",
+	// --- speed breakdown ---
+	"anchor.speed": "Speed",
+	"speed.title": "Speed breakdown",
+	"speed.sampleChip": "{n} requests",
+	"speed.byModel": "By model",
+	"speed.byPrompt": "By prompt size",
+	"speed.byCache": "Cache hit vs miss",
+	"speed.group.hit": "Hit (≥ 95%)",
+	"speed.group.miss": "Miss (< 95%)",
+	"speed.note":
+		"TPS is output tokens divided by the whole request time, including the wait before the first token. Medians use only requests with at least 256 output tokens.",
+	"speed.empty": "No request in this session reported usage.",
+	"table.output": "Output",
+	"table.modelTime": "Model time",
+	"table.weightedTps": "TPS (weighted)",
+	"table.medianTps": "Median TPS",
+	"table.medianLatency": "Median latency",
+	"table.p95Latency": "P95 latency",
+	"table.promptBucket": "Prompt",
 };

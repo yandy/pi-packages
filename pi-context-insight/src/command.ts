@@ -7,11 +7,12 @@ import { renderActivity } from "./render/activity";
 import { renderBrowser } from "./render/browser";
 import { renderCurrentContext } from "./render/context";
 import { renderDocument } from "./render/document";
+import { renderCacheCard } from "./render/cache";
 import { renderEvents } from "./render/events";
 import { renderFamily } from "./render/family";
-import { renderCacheCard } from "./render/cache";
 import { renderOverview } from "./render/overview";
 import { buildPayload } from "./render/payload";
+import { renderSpeedCard } from "./render/speed";
 import { renderTimelineSection } from "./render/timeline";
 import { renderTimingCard } from "./render/timing";
 import { renderTokens } from "./render/tokens";
@@ -96,6 +97,7 @@ function bodyOf(report: ReturnType<typeof buildReport>): string {
 		renderOverview(report),
 		renderTokens(report),
 		renderTimingCard(report),
+		renderSpeedCard(report),
 		renderCacheCard(report),
 		renderCurrentContext(report),
 		renderTimelineSection(report),

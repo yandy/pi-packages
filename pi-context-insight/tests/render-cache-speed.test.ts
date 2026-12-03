@@ -1,6 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { renderCacheCard } from "../src/render/cache";
+import { renderSpeedCard } from "../src/render/speed";
 import { buildReport } from "../src/report";
 import { fakeContext } from "./helpers/ctx";
 import { assistantEntry, resetEntryIds, systemEntry, tool, usage, userEntry } from "./helpers/entries";
@@ -133,5 +134,63 @@ describe("renderCacheCard", () => {
 		for (const text of ["前缀保持率", "按模型", "未命中事件", "换模型 → p/m"]) expect(several).toContain(text);
 		const single = renderCacheCard(reportOf(steady(), "zh"));
 		expect(single).toContain("会话侧未发现原因");
+	});
+});
+
+/** Four consecutive requests: 10k, 30k and 60k prompt tokens, then one without usage. */
+function speedFixture() {
+	resetEntryIds();
+	return [
+		userEntry("q", 1),
+		assistantEntry({ content: [], usage: usage(10_000, 300, 0, 0, 0), durationMs: 3000, timestamp: 1000 }),
+		assistantEntry({ content: [], usage: usage(2000, 600, 28_000, 0, 0), durationMs: 4000, timestamp: 5000 }),
+		assistantEntry({ content: [], usage: usage(45_000, 100, 15_000, 0, 0), durationMs: 2000, timestamp: 9000, model: "m2" }),
+		assistantEntry({ content: [], durationMs: 1000, timestamp: 12_000 }),
+	];
+}
+
+function tableBody(html: string, by: string): string {
+	return html.match(new RegExp(`<table data-speed-by="${by}"[\\s\\S]*?<tbody>([\\s\\S]*?)</tbody>`))?.[1] ?? "";
+}
+
+describe("renderSpeedCard", () => {
+	it("renders the three breakdowns", () => {
+		const html = renderSpeedCard(reportOf(speedFixture()));
+		expect(html).toContain('class="card span-6" id="speed"');
+		expect(html).toContain("3 requests");
+		const byModel = tableBody(html, "model");
+		expect(byModel).toContain("p/m2");
+		expect(byModel).toContain("129 tok/s");
+		expect(byModel).toContain("125 tok/s");
+		const byPrompt = tableBody(html, "prompt");
+		for (const label of ["&lt; 25k", "25k–50k", "50k–100k"]) expect(byPrompt).toContain(label);
+		expect(byPrompt).not.toContain("100k–200k");
+		const byCache = tableBody(html, "cache");
+		expect(byCache).toContain("Hit (≥ 95%)");
+		expect(byCache).toContain("Miss (&lt; 95%)");
+		expect(byCache).toContain("150 tok/s");
+		expect(byCache).toContain("50 tok/s");
+		expect(byCache).toContain("—");
+	});
+
+	it("hides the per-model table for a single-model session", () => {
+		const entries = speedFixture();
+		entries[3] = assistantEntry({ content: [], usage: usage(45_000, 100, 15_000, 0, 0), durationMs: 2000, timestamp: 9000 });
+		const html = renderSpeedCard(reportOf(entries));
+		expect(html).not.toContain('data-speed-by="model"');
+		expect(html).toContain('data-speed-by="prompt"');
+		expect(html).toContain('data-speed-by="cache"');
+	});
+
+	it("renders an empty state without usage", () => {
+		resetEntryIds();
+		const html = renderSpeedCard(reportOf([assistantEntry({ content: [], durationMs: 500, timestamp: 1000 })]));
+		expect(html).toContain('data-empty="speed"');
+		expect(html).not.toContain("<table");
+	});
+
+	it("localizes the card", () => {
+		const html = renderSpeedCard(reportOf(speedFixture(), "zh"));
+		for (const text of ["速度分解", "按上下文大小", "命中 vs 未命中", "请求数", "加权 TPS"]) expect(html).toContain(text);
 	});
 });
