@@ -164,11 +164,11 @@
 - 释放要求没有会话正在使用该工作区；没有自动回收，崩溃残留靠人工或下次释放。
 - Windows 上 `write` / `edit` 不再能写内置工具存储，受限命令不再能写手工额外目录与内置工具存储。
 
-## 12. 待真机验证
+## 12. 真机验证结论
 
-- 不授予 store 后，受限的 `pnpm install` 在哪个环节失败：锁目录写入、硬链接（已知 `EPERM`）还是靠复制跑通。决定 README 中该条的措辞，不影响设计。探针：在不受限的终端对临时工程执行 `<node> src/win32/runner.js --workspace <ws> --temp <tmp> --mode workspace-write -- <pnpm.exe> install --offline --ignore-scripts`，观察退出码、`node_modules` 里是否出现 `nlink = 1` 的 `.exe` 及其标签。
-- 去掉 `LUA_TOKEN` 后在 Windows 上跑 `tests/win32/e2e.test.ts`（越界写、删四种路径、Public 树、`C:\` 根建目录全部仍被拒）。
-- 豁免与释放的 e2e 在真实 Windows 10 / 11 上的结果。
+- 受限 `pnpm install --offline --frozen-lockfile --ignore-scripts` 在打开共享 store 的操作锁时被拒（`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`，os error 5），退出码为 1；未创建 `node_modules`，未进入硬链接或复制阶段。
+- 去掉 `LUA_TOKEN` 后，`tests/win32/e2e.test.ts` 在本机（Windows 10 19042）全部通过；越界写、四种删除路径、Public 树与 `C:\` 根建目录仍全部被拒。
+- 多硬链接镜像豁免与释放的 e2e 用例在本机全部通过。
 
 ## 13. 备选与被否
 
