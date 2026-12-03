@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import koffi from "koffi";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as abi from "../src/win32/abi.js";
 import { main } from "../src/win32/runner.js";
 import { RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE } from "../src/win32/cli.js";
+import { plantImage } from "./win32/fake-acl";
 
 const PVOID = koffi.pointer("void");
 
@@ -90,6 +91,17 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
 		addMandatoryAce: rec("addMandatoryAce", 1),
 		getNamedSecurityInfoW: rec("getNamedSecurityInfoW", 0),
 		setNamedSecurityInfoW: rec("setNamedSecurityInfoW", 0),
+		// 句柄版安全读写：豁免路径读当前标签、写 Medium 标签。三个出参槽写 NULL 即可
+		// （无 DACL、无标签、无描述符），标签判定因此总是落到写入路径。
+		getSecurityInfo: (handle: unknown, type: unknown, info: unknown, owner: unknown, group: unknown, daclSlot: bigint, saclSlot: bigint, descriptorSlot: bigint) => {
+			calls.push({ name: "getSecurityInfo", args: [handle, type, info, owner, group, daclSlot, saclSlot, descriptorSlot] });
+			koffi.encode(daclSlot as never, PVOID, 0n);
+			koffi.encode(saclSlot as never, PVOID, 0n);
+			koffi.encode(descriptorSlot as never, PVOID, 0n);
+			return 0;
+		},
+		setSecurityInfo: rec("setSecurityInfo", 0),
+		getSecurityDescriptorControl: rec("getSecurityDescriptorControl", 1),
 		getTempPathW: (length: number, buffer: Buffer) => { const p = `${root}${sep}`; buffer.write(p, 0, "utf16le"); return p.length },
 		createFileW: rec("createFileW", 0x6000n),
 		lockFileEx: rec("lockFileEx", 1),
@@ -100,7 +112,7 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
 		calls.push({ name: "spawn", args: [token, options] });
 		return { pid: 4242, process: 0x7000n, job: 0x7100n };
 	};
-	return { calls, api, sidPointers, spawn, wait: (process: unknown) => { calls.push({ name: "wait", args: [process] }); return 99 }, wellKnownPointers, ...overrides };
+	return { calls, api, sidPointers, spawn, stderr: undefined as { write: (chunk: string) => unknown } | undefined, wait: (process: unknown) => { calls.push({ name: "wait", args: [process] }); return 99 }, wellKnownPointers, ...overrides };
 }
 
 /** EXPLICIT_ACCESS_W 里 Trustee.ptstrName（SID 指针）的字节偏移。 */
@@ -298,5 +310,34 @@ describe("windows-acl runner main", () => {
 		const sids = deps.calls.filter((c) => c.name === "convertStringSidToSidW").map((c) => String(c.args[0]));
 		const tempSid = sids.find((sid) => sid.endsWith("-1"));
 		expect(defaultDaclTrustee(deps.calls)).toBe(deps.sidPointers.get(tempSid as string));
+	});
+
+	it("exempts a multi-hard-link image under the workspace before the grant is applied", async () => {
+		const bin = join(WS, "bin"); mkdirSync(bin);
+		plantImage(root, bin, "tool.exe");
+		const deps = makeDeps();
+		let next = 0x9000n;
+		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return next++; };
+		await main(args("workspace-write"), deps as never);
+		const exempt = deps.calls.findIndex((c) => c.name === "setSecurityInfo");
+		const grant = deps.calls.findIndex((c) => c.name === "setNamedSecurityInfoW");
+		expect(exempt).toBeGreaterThanOrEqual(0);
+		expect(exempt).toBeLessThan(grant);
+		// SetSecurityInfo(handle, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, ...)
+		expect(deps.calls[exempt]?.args[2]).toBe(abi.LABEL_SECURITY_INFORMATION);
+		expect(deps.wellKnownPointers.has(abi.WinMediumLabelSid)).toBe(true);
+	});
+
+	it("writes one stderr line when a candidate cannot be exempted", async () => {
+		const bin = join(WS, "bin"); mkdirSync(bin);
+		plantImage(root, bin, "locked.exe");
+		plantImage(root, bin, "other.exe");
+		const deps = makeDeps();
+		let next = 0x9000n;
+		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return /locked\.exe$/u.test(String(args[0])) ? -1n : next++; };
+		deps.stderr = { write: vi.fn() };
+		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
+		expect(deps.stderr.write).toHaveBeenCalledTimes(1);
+		expect(deps.stderr.write.mock.calls[0][0]).toMatch(/^windows-acl-label: exempted 1 multi-link image\(s\); 1 not exempted, first: .*locked\.exe\n$/u);
 	});
 });

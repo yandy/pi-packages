@@ -446,14 +446,24 @@ export function hasCapabilityAce(acl) {
  * caller AND grant WRITE_OWNER (the label lives in the SACL; owner-implicit
  * rights cover only READ_CONTROL and WRITE_DAC) — a Full-control workspace
  * satisfies both.
+ *
+ * `hooks.beforeApply` runs inside the lock, after the exact ACE/deny/label
+ * triple missed and BEFORE anything is written, so a caller can make edits
+ * that must survive the apply (an explicit Medium label on a shared image is
+ * not overwritten by the inheritable Low one). It runs inside the try block
+ * that owns the descriptor allocation: a throwing hook releases it once and
+ * the original error propagates, like a throwing `buildLabelAcl`. The exact
+ * triple skip never calls it — nothing is about to be written.
  * @param {object} api - the binding table.
  * @param {string} path - the directory whose DACL and label gain the grant (the workspace or temp root).
  * @param {bigint} sidPtr - the capability SID the ACE names.
  * @param {bigint} lowLabelSidPtr - the Low integrity SID the mandatory label names.
  * @param {bigint} worldSidPtr - the Everyone SID the ambient-delete deny names.
+ * @param {{beforeApply?: () => void}} [hooks] - pre-apply hook, called only when the grant is applied.
+ * @returns {{applied: boolean}} whether the security descriptor was written (`false` = the exact triple already stood).
  */
-export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr) {
-	withPathLock(api, path, () => {
+export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr, hooks = {}) {
+	return withPathLock(api, path, () => {
 		const { oldAcl, labelAcl, descriptor } = readCurrentSecurity(api, path);
 		if (
 			oldAcl !== null &&
@@ -467,14 +477,15 @@ export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr) {
 				const freed = api.localFree(descriptor);
 				if (!isNullPtr(freed)) throwLastError(api, "LocalFree", `grantWrite(${path}) descriptor`);
 			}
-			return;
+			return { applied: false };
 		}
 		let label;
 		try {
+			hooks.beforeApply?.();
 			label = buildLabelAcl(api, lowLabelSidPtr);
 		} catch (error) {
 			// The read already owns a descriptor allocation; release it before the
-			// label failure propagates.
+			// hook or label failure propagates.
 			if (descriptor !== null) api.localFree(descriptor);
 			throw error;
 		}
@@ -490,5 +501,6 @@ export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr) {
 			descriptor,
 			"grantWrite",
 		);
+		return { applied: true };
 	});
 }

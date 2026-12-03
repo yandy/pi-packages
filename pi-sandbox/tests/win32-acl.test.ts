@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import koffi from "koffi";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as abi from "../src/win32/abi.js";
 import { buildExplicitAccess, buildLabelAcl, grantWrite, hasCapabilityAce, lockFilePath, readAces, withPathLock } from "../src/win32/acl.js";
 import { EXTRA_SID, fakeAcl, TEMP_SID, USER_SID } from "./win32/fake-acl";
@@ -169,6 +169,30 @@ describe("win32 acl layer", () => {
 		const frees = calls.filter((c) => c.name === "localFree");
 		expect(frees).toHaveLength(1);
 		expect(frees[0]?.args[0]).toBe(descriptor);
+	});
+
+	it("runs the pre-apply hook under the lock and before SetNamedSecurityInfoW, never on the exact-skip path", () => {
+		const order: string[] = [];
+		const applying = makeApi({
+			getNamedSecurityInfoW: (_p: unknown, _t: unknown, _i: unknown, _o: unknown, _g: unknown, dacl: bigint, sacl: bigint, sd: bigint) => { writeSlot(dacl, 0n); writeSlot(sacl, 0n); writeSlot(sd, 0n); return 0; },
+			lockFileEx: () => { order.push("lock"); return 1; },
+			setNamedSecurityInfoW: () => { order.push("set"); return 0; },
+			unlockFileEx: () => { order.push("unlock"); return 1; },
+		});
+		expect(grantWrite(applying as never, "C:\\work\\demo", WORKSPACE_SID as never, LOW_SID as never, WORLD_SID as never, { beforeApply: () => { order.push("hook"); } })).toEqual({ applied: true });
+		expect(order).toEqual(["lock", "hook", "set", "unlock"]);
+		const hook = vi.fn();
+		const exact = makeApi({
+			// 精确三元组：与「skips the security-descriptor write」同款（该文件本地的 buildAcl / allocBytes / writeSlot）
+			getNamedSecurityInfoW: (_p: unknown, _t: unknown, _i: unknown, _o: unknown, _g: unknown, dacl: bigint, sacl: bigint, sd: bigint) => {
+				writeSlot(dacl, buildAcl({ grant: true, deny: true }));
+				writeSlot(sacl, buildAcl({ label: true }));
+				writeSlot(sd, allocBytes(Buffer.alloc(64)));
+				return 0;
+			},
+		});
+		expect(grantWrite(exact as never, "C:\\work\\demo", WORKSPACE_SID as never, LOW_SID as never, WORLD_SID as never, { beforeApply: hook })).toEqual({ applied: false });
+		expect(hook).not.toHaveBeenCalled();
 	});
 
 	it("applies grant + deny + label in ONE SetNamedSecurityInfoW call", () => {

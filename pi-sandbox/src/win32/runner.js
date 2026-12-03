@@ -22,6 +22,12 @@
  *    the granted `--temp` root (one per session).
  *  - `fail` here only throws `RunnerFailure`; the entry branch prints exactly
  *    one `windows-acl-run: <detail>` line and owns the 127 exit.
+ *  - Every granted root is exempted from the Low label before the grant is
+ *    applied (`grantWrite`'s beforeApply hook, inside the same per-path lock):
+ *    multi-hard-link images get an explicit Medium label first. Candidates
+ *    that could not be exempted print ONE `windows-acl-label: …` stderr line —
+ *    non-fatal by contract: it never changes the exit code and is not a
+ *    runner failure. `read-only` grants nothing, so it exempts nothing.
  *
  * Ordering that is load-bearing:
  *  - `assertGrantRootsDisjoint` runs before any Win32 call (workspace-write).
@@ -56,6 +62,7 @@ import * as abi from "./abi.js";
 import { grantWrite } from "./acl.js";
 import { parseArgs, requireDirectory, RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE, RunnerFailure } from "./cli.js";
 import { allocPtrSlot, decodePtr, throwLastError, win32 } from "./ffi.js";
+import { exemptMultiLinkImages, formatExemptionLine } from "./label.js";
 import { spawnInheritedJobProcess, waitForProcessExit } from "./proc.js";
 import { assertGrantRootsDisjoint, canonicalSidInput, extraWriteSid, tempWriteSid, workspaceWriteSid } from "./sid.js";
 import {
@@ -96,7 +103,8 @@ function parseSid(api, sidString) {
 /**
  * Run one confined command end to end and return its exit code. Injectable
  * for tests: `deps.api` replaces the Win32 binding table, `deps.spawn(token,
- * options)` replaces the spawner, and `deps.wait(process)` replaces the wait.
+ * options)` replaces the spawner, `deps.wait(process)` replaces the wait, and
+ * `deps.stderr` replaces `process.stderr` (the non-fatal exemption line).
  * Production defaults resolve `win32()`, `spawnInheritedJobProcess`, and
  * `waitForProcessExit` inside `main`, so importing this module stays
  * side-effect-free apart from the entry branch.
@@ -114,6 +122,7 @@ export async function main(rawArgs, deps = {}) {
 	if (parsed.mode === "workspace-write") assertGrantRootsDisjoint(parsed.workspace, parsed.temp);
 
 	const api = deps.api ?? (await win32());
+	const stderr = deps.stderr ?? process.stderr;
 	const spawn = deps.spawn ?? ((token, options) => spawnInheritedJobProcess(api, { ...options, token }));
 	const wait = deps.wait ?? ((childProcess) => waitForProcessExit(api, childProcess));
 
@@ -133,17 +142,30 @@ export async function main(rawArgs, deps = {}) {
 
 	const currentToken = openCurrentProcessToken(api);
 	const lowLabelSid = makeWellKnownSid(api, abi.WinLowLabelSid);
+	const mediumLabelSid = makeWellKnownSid(api, abi.WinMediumLabelSid);
 	const worldSid = makeWellKnownSid(api, abi.WinWorldSid);
+	// Every granted root exempts its multi-hard-link images from the Low label
+	// BEFORE the apply writes it (the explicit Medium label survives the
+	// inheritable Low one). Best effort: unexempted candidates only produce the
+	// single non-fatal stderr line; the grant proceeds either way.
+	const grant = (root, sidPtr) => {
+		grantWrite(api, root, sidPtr, lowLabelSid, worldSid, {
+			beforeApply: () => {
+				const report = exemptMultiLinkImages(api, root, mediumLabelSid);
+				if (report.failures.length > 0) stderr.write(`${formatExemptionLine(report)}\n`);
+			},
+		});
+	};
 	const writeSids = [];
 	if (workspaceSid !== undefined && tempSid !== undefined) {
 		const workspaceSidPtr = parseSid(api, workspaceSid);
 		const tempSidPtr = parseSid(api, tempSid);
-		grantWrite(api, parsed.workspace, workspaceSidPtr, lowLabelSid, worldSid);
-		grantWrite(api, parsed.temp, tempSidPtr, lowLabelSid, worldSid);
+		grant(parsed.workspace, workspaceSidPtr);
+		grant(parsed.temp, tempSidPtr);
 		writeSids.push(workspaceSidPtr, tempSidPtr);
 		for (const extraRoot of extraRoots) {
 			const extraSidPtr = parseSid(api, extraWriteSid(extraRoot));
-			grantWrite(api, extraRoot, extraSidPtr, lowLabelSid, worldSid);
+			grant(extraRoot, extraSidPtr);
 			writeSids.push(extraSidPtr);
 		}
 	}
