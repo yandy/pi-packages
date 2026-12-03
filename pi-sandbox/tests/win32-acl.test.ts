@@ -5,7 +5,8 @@ import { join, sep } from "node:path";
 import koffi from "koffi";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as abi from "../src/win32/abi.js";
-import { buildExplicitAccess, grantWrite, lockFilePath, withPathLock } from "../src/win32/acl.js";
+import { buildExplicitAccess, buildLabelAcl, grantWrite, hasCapabilityAce, lockFilePath, readAces, withPathLock } from "../src/win32/acl.js";
+import { EXTRA_SID, fakeAcl, TEMP_SID, USER_SID } from "./win32/fake-acl";
 
 const PVOID = koffi.pointer("void");
 
@@ -232,5 +233,38 @@ describe("win32 acl layer", () => {
 		const api = makeApi({ getNamedSecurityInfoW: () => 5 });
 		expect(() => grantWrite(api as never, "C:\\work\\demo", WORKSPACE_SID as never, LOW_SID as never, WORLD_SID as never))
 			.toThrowError(/GetNamedSecurityInfoW/);
+	});
+
+	it("lists every ACE with its inline SID offset and reads a malformed ACL as empty", () => {
+		const acl = fakeAcl([
+			{ type: abi.ACCESS_DENIED_ACE_TYPE, flags: abi.CONTAINER_INHERIT_ACE, mask: abi.FILE_DELETE_CHILD, sid: EXTRA_SID },
+			{ type: abi.ACCESS_ALLOWED_ACE_TYPE, flags: abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT, mask: abi.GRANT_MASK, sid: TEMP_SID },
+		]);
+		// ACE = 头 4 + 掩码 4 + 内联 SID，相对 ACL 起点（头 8 字节）：第一条 ACE 起于 8、SID 在 8 + 8 = 16；
+		// EXTRA_SID 20 字节 -> AceSize 28，第二条 ACE 起于 8 + 28 = 36、SID 在 36 + 8 = 44。
+		expect(readAces(acl)).toEqual([
+			{ type: abi.ACCESS_DENIED_ACE_TYPE, flags: abi.CONTAINER_INHERIT_ACE, mask: abi.FILE_DELETE_CHILD, sidOffset: 16 },
+			{ type: abi.ACCESS_ALLOWED_ACE_TYPE, flags: abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT, mask: abi.GRANT_MASK, sidOffset: 44 },
+		]);
+		const broken = Buffer.alloc(32);
+		broken.writeUInt16LE(2, 0); broken.writeUInt16LE(broken.length, 2); broken.writeUInt16LE(1, 4); broken.writeUInt16LE(4, 10); // AceSize < 8
+		expect(readAces(allocBytes(broken))).toEqual([]);
+		expect(readAces(null)).toEqual([]);
+		// 契约：ACL 参数可以是原生指针或 Buffer（release.js 的复核对 Buffer 直接调 readAces）
+		expect(readAces(Buffer.from(koffi.decode(acl as never, "uint8", 64)))).toEqual(readAces(acl)); // 8 + 28 + 28
+	});
+
+	it("builds a label ACL carrying one ACE with the requested inheritance", () => {
+		const api = makeApi();
+		buildLabelAcl(api as never, LOW_SID as never, 0);
+		expect(api.calls.find((c) => c.name === "addMandatoryAce")?.args.slice(1)).toEqual([abi.ACL_REVISION, 0, abi.SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, LOW_SID]);
+		expect(api.calls.find((c) => c.name === "localAlloc")?.args[1]).toBe(abi.ACL_HEADER_SIZE + abi.MANDATORY_ACE_OVERHEAD + 12);
+	});
+
+	it("recognizes capability-shaped ACEs of this package only, allow or deny", () => {
+		expect(hasCapabilityAce(fakeAcl([{ type: abi.ACCESS_ALLOWED_ACE_TYPE, flags: abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT, mask: abi.GRANT_MASK, sid: TEMP_SID }]))).toBe(true);
+		expect(hasCapabilityAce(fakeAcl([{ type: abi.ACCESS_DENIED_ACE_TYPE, flags: abi.CONTAINER_INHERIT_ACE, mask: abi.FILE_DELETE_CHILD, sid: EXTRA_SID }]))).toBe(true);
+		expect(hasCapabilityAce(fakeAcl([{ type: abi.ACCESS_DENIED_ACE_TYPE, flags: abi.CONTAINER_INHERIT_ACE, mask: abi.FILE_DELETE_CHILD, sid: USER_SID }]))).toBe(false);
+		expect(hasCapabilityAce(null)).toBe(false);
 	});
 });
