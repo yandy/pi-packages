@@ -180,10 +180,30 @@ function releaseFailureDetail(run: ReleaseRun): string {
 	return `exit ${run.status}`;
 }
 
+/** 有逐目录报告时，总体对账行使用的原因；空 stderr 不等于有诊断。 */
+function unfinishedReleaseDetail(run: ReleaseRun): string {
+	if (run.failure !== undefined) return run.failure;
+	const stderr = run.stderr.trim();
+	return stderr === "" ? "no error output" : stderr;
+}
+
 /** ctx 只需两个成员（与 permission.ts 的 NotifyUI 同形，但那边不导出）。 */
 interface SandboxReleaseContext {
 	ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
 	cwd?: string;
+}
+
+/** 释放已经运行后，任何摘要出口都不能让陈旧 ctx 或宿主 UI 错误冒泡。 */
+function notifyBestEffort(
+	ctx: SandboxReleaseContext,
+	message: string,
+	level: "info" | "warning" | "error",
+): void {
+	try {
+		ctx.ui.notify(message, level);
+	} catch {
+		// Fire-and-forget: the release result is already on disk.
+	}
 }
 
 export interface SandboxReleaseDeps {
@@ -222,15 +242,19 @@ export function createSandboxReleaseCommand(deps: SandboxReleaseDeps = {}) {
 			// 入口对每个目录都会写一行报告（含被拒绝/失败），退出码只在全部成功时为 0。所以“一行报告都没有”
 			// 才是入口本身没跑起来/崩在输出之前——此时退出码与 stderr 才是唯一信息源，不能当成目录失败。
 			if (reports.length === 0) {
-				ctx.ui.notify(`sandbox-release: release failed: ${releaseFailureDetail(run)}`, "error");
+				notifyBestEffort(ctx, `sandbox-release: release failed: ${releaseFailureDetail(run)}`, "error");
 				return;
 			}
-			const summary = summarizeRelease(reports, { workspaceRoot, mode });
-			try {
-				ctx.ui.notify(summary.text, summary.level);
-			} catch {
-				// 摘要出口是 best-effort：陈旧 ctx 或宿主 UI 报错不能把一次已完成的释放变成 rejected handler。
+			let { text, level } = summarizeRelease(reports, { workspaceRoot, mode });
+			const hasSuccess = reports.some((report) => report.error === undefined);
+			const unfinished = run.failure !== undefined
+				|| (run.status !== 0 && hasSuccess)
+				|| reports.length !== paths.length;
+			if (unfinished) {
+				text += `\nsandbox-release: the release entry did not finish: ${unfinishedReleaseDetail(run)} (${reports.length} of ${paths.length} directories reported, exit ${run.status})`;
+				level = "error";
 			}
+			notifyBestEffort(ctx, text, level);
 		},
 	};
 }

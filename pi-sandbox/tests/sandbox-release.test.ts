@@ -118,6 +118,46 @@ describe("handler", () => {
 		expect(second.ui.notify).toHaveBeenCalledWith("sandbox-release: release failed: windows-acl-release: boom", "error");
 	});
 
+	it("adds an overall error when a successful report is followed by a non-zero exit", async () => {
+		const { command } = withSpawn(1, `${JSON.stringify(ok())}\n`, "windows-acl-release: boom\n");
+		const ctx = makeCtx();
+		await command.handler('"C:\\ws" "C:\\other"', ctx as never);
+		expect(ctx.ui.notify).toHaveBeenCalledTimes(1);
+		const [text, level] = ctx.ui.notify.mock.calls[0];
+		expect(text).toContain("C:\\ws: released — 2 capability ACE(s) removed, delete-deny ACE removed.");
+		expect(text.split("\n").at(-1)).toBe("sandbox-release: the release entry did not finish: windows-acl-release: boom (1 of 2 directories reported, exit 1)");
+		expect(level).toBe("error");
+	});
+
+	it("adds an overall error when a zero-exit run omits a requested directory", async () => {
+		const { command } = withSpawn(0, `${JSON.stringify(ok())}\n`);
+		const ctx = makeCtx();
+		await command.handler('"C:\\ws" "C:\\other"', ctx as never);
+		const [text, level] = ctx.ui.notify.mock.calls[0];
+		expect(text.split("\n").at(-1)).toBe("sandbox-release: the release entry did not finish: no error output (1 of 2 directories reported, exit 0)");
+		expect(level).toBe("error");
+	});
+
+	it("keeps an all-refusal non-zero run at warning without an overall error", async () => {
+		const reports = [
+			{ path: "C:\\ws", error: "not a sandbox authorization root" },
+			{ path: "C:\\other", error: "releasing would leave an empty DACL" },
+		];
+		const { command } = withSpawn(1, `${reports.map((report) => JSON.stringify(report)).join("\n")}\n`);
+		const ctx = makeCtx();
+		await command.handler('"C:\\ws" "C:\\other"', ctx as never);
+		const [text, level] = ctx.ui.notify.mock.calls[0];
+		expect(text).not.toContain("the release entry did not finish");
+		expect(level).toBe("warning");
+	});
+
+	it("resolves when the entry-unusable error notification throws", async () => {
+		const { command } = withSpawn(1, "", "windows-acl-release: boom\n");
+		const notify = vi.fn(() => { throw new Error("stale UI"); });
+		await expect(command.handler("C:\\ws", { ui: { notify }, cwd: "C:\\ws" } as never)).resolves.toBeUndefined();
+		expect(notify).toHaveBeenCalledTimes(1);
+	});
+
 	it("stays immune to a ctx that goes stale while the entry runs", async () => {
 		// 复核遍历可达数十秒，期间 /reload 会让 ctx 取值器开始抛错（index.ts 记录过这个行为）。
 		// 释放已经落盘、不可逆，所以 cwd 必须在 await 之前读完，摘要不能因为陈旧 ctx 而丢掉。
