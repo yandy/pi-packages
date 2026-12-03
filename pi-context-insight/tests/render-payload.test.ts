@@ -44,6 +44,20 @@ describe("payloadOf additions", () => {
 		expect(typeof row?.at).toBe("string");
 		expect(row?.call).toBe("c1");
 	});
+	it("carries the speed and cache series of every step", () => {
+		resetEntryIds();
+		const entries = [
+			assistantEntry({ content: [], usage: usage(1000, 300, 0, 1000, 1), durationMs: 1000, timestamp: 10_000 }),
+			assistantEntry({ content: [], usage: usage(400, 500, 2000, 0, 2), durationMs: 1000, timestamp: 20_000 }),
+			assistantEntry({ content: [], usage: usage(1600, 700, 800, 0, 1.6), durationMs: 1000, timestamp: 30_000 }),
+			assistantEntry({ content: [], durationMs: 1000, timestamp: 40_000 }),
+		];
+		const payload = payloadOf(buildReport(fakeContext({ entries }), { mode: "full", lang: "en" }));
+		expect(payload.steps[2]).toMatchObject({ out: 700, sp: 1, tps: 700, re: 800, ru: 2400 });
+		expect(payload.steps[2]?.ret).toBeCloseTo(1 / 3, 10);
+		expect(payload.steps[3]).toMatchObject({ out: 0, sp: 0, tps: null, ret: null, re: 0, ru: 0 });
+		expect(payload.schema).toBe(2);
+	});
 	it("keeps raw bodies out of a short-mode payload", () => {
 		resetEntryIds();
 		const entries = [

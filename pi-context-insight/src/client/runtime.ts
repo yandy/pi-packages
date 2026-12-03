@@ -119,7 +119,7 @@ export const CLIENT_RUNTIME = `
     for (var i = 0; i < steps.length; i++) {
       var step = steps[i];
       if (index < 0 || buckets[index].turn !== step.turn) {
-        buckets.push({ turn: step.turn, sums: {}, delta: {}, total: 0, activeMs: 0, count: 0, index: step.i });
+        buckets.push({ turn: step.turn, sums: {}, delta: {}, total: 0, activeMs: 0, count: 0, index: step.i, out: 0, modelMs: 0, reused: 0, reusable: 0 });
         index++;
       }
       var bucket = buckets[index];
@@ -133,6 +133,11 @@ export const CLIENT_RUNTIME = `
       }
       bucket.total = step.total;
       bucket.activeMs += step.activeMs || 0;
+      // Speed sums cover the request sample only; cache sums cover every evaluated step.
+      bucket.out += step.sp ? step.out || 0 : 0;
+      bucket.modelMs += step.sp ? step.durMs || 0 : 0;
+      bucket.reused += step.re || 0;
+      bucket.reusable += step.ru || 0;
       bucket.count += 1;
       bucket.index = step.i;
       bucket.events = (bucket.events || []).concat(step.ev || []);
@@ -180,6 +185,33 @@ export const CLIENT_RUNTIME = `
    * Pure geometry for the timeline: no DOM, so the layout can be asserted in tests.
    * Bars stack upward from the axis; in delta mode reclaimed context stacks downward.
    */
+  /**
+   * One y per bucket for an overlay series, or null where the bucket has no value. The scale is
+   * "max" to normalise to the tallest value, or a fixed ceiling such as 1 for a ratio. A series
+   * without a single value is null.
+   */
+  function seriesLine(buckets, geo, valueOf, scale) {
+    var values = [];
+    var max = 0;
+    var any = false;
+    for (var i = 0; i < buckets.length; i++) {
+      var value = valueOf(buckets[i]);
+      values.push(value);
+      if (value !== null) {
+        any = true;
+        if (value > max) max = value;
+      }
+    }
+    if (!any) return null;
+    var top = scale === "max" ? max : scale;
+    var points = [];
+    for (var p = 0; p < values.length; p++) {
+      var x = 10 + p * (geo.barW + geo.gap) + geo.barW / 2;
+      points.push(values[p] === null || top <= 0 ? null : [x, geo.axisY - (values[p] / top) * geo.chartH]);
+    }
+    return points;
+  }
+
   function buildTimeline(allSteps, geo, opts) {
     var mode = opts.mode === "delta" ? "delta" : "total";
     var cap = opts.cap || ${TIMELINE_MAX_STEPS};
@@ -192,7 +224,7 @@ export const CLIENT_RUNTIME = `
     var downRoom = Math.max(0, geo.height - geo.axisY - geo.turnH - 16);
     var downScale = downRoom > 0 ? downRoom / max : 0;
     var width = Math.max(320, 20 + buckets.length * (geo.barW + geo.gap));
-    var data = { width: width, axisY: geo.axisY, max: max, bars: [], flags: [], turns: [], labels: [], line: null, marker: null, negative: false, firstStep: firstStep };
+    var data = { width: width, axisY: geo.axisY, max: max, bars: [], flags: [], turns: [], labels: [], line: null, marker: null, tpsLine: null, cacheLine: null, negative: false, firstStep: firstStep };
     var index = 0;
     for (var i = 0; i < buckets.length; i++) {
       var bucket = buckets[i];
@@ -244,6 +276,20 @@ export const CLIENT_RUNTIME = `
         data.marker = data.line[0];
         data.line = null;
       }
+    }
+
+    // Per-request TPS and cache retention; a turn aggregates the sample sums of its steps.
+    if (opts.tps) {
+      data.tpsLine = seriesLine(buckets, geo, function (bucket) {
+        if (opts.granularity === "step") return bucket.tps === undefined ? null : bucket.tps;
+        return bucket.modelMs > 0 && bucket.out > 0 ? bucket.out / (bucket.modelMs / 1000) : null;
+      }, "max");
+    }
+    if (opts.cache) {
+      data.cacheLine = seriesLine(buckets, geo, function (bucket) {
+        if (opts.granularity === "step") return bucket.ret === undefined ? null : bucket.ret;
+        return bucket.reusable > 0 ? bucket.reused / bucket.reusable : null;
+      }, 1);
     }
 
     // Milestone flags and the turn band belong to the chart, not to the server-rendered copy.

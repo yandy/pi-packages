@@ -12,13 +12,25 @@ interface Runtime {
 		bars: Array<{ segments: Array<{ id: string; y: number; h: number; negative: boolean }> }>;
 		line: Array<[number, number]> | null;
 		marker: [number, number] | null;
+		tpsLine: Array<[number, number] | null> | null;
+		cacheLine: Array<[number, number] | null> | null;
 		max: number;
 		flags: Array<{ step: number; kind: string; count: number }>;
 		turns: Array<{ index: number; width: number }>;
 		labels: Array<{ text: string }>;
 	};
 	timelineGeometry: (count: number) => { barW: number; gap: number; axisY: number; height: number };
-	turnBuckets: (steps: unknown) => Array<{ turn: number; sums: Record<string, number>; delta: Record<string, number>; total: number; count: number }>;
+	turnBuckets: (steps: unknown) => Array<{
+		turn: number;
+		sums: Record<string, number>;
+		delta: Record<string, number>;
+		total: number;
+		count: number;
+		out: number;
+		modelMs: number;
+		reused: number;
+		reusable: number;
+	}>;
 	itemsInRanges: (index: Record<number, unknown>, ranges: Array<[number, number]>) => Array<{ id: number }>;
 	groupLabelFor: (dicts: unknown, lang: string, group: string) => string;
 	catLabelFor: (dicts: unknown, lang: string, cat: string) => string;
@@ -148,6 +160,55 @@ describe("timeline geometry in the client", () => {
 		} as never);
 		expect(data.line).toBeNull();
 		expect(data.marker).not.toBeNull();
+	});
+
+	it("accumulates speed and cache sums per turn", () => {
+		const buckets = load().turnBuckets([
+			step({ i: 0, sp: 1, out: 100, durMs: 1000, re: 900, ru: 1000 }),
+			step({ i: 1, sp: 0, out: 0, durMs: 500, re: 0, ru: 0 }),
+			step({ i: 2, sp: 1, out: 300, durMs: 2000, re: 1000, ru: 2000 }),
+		] as never);
+		expect(buckets).toHaveLength(1);
+		expect(buckets[0]).toMatchObject({ out: 400, modelMs: 3000, reused: 1900, reusable: 3000 });
+	});
+
+	it("draws tps and cache lines only when asked, breaking at missing values", () => {
+		const steps = [
+			step({ i: 0, tps: 100, ret: 1 }),
+			step({ i: 1, tps: null, ret: null }),
+			step({ i: 2, tps: 50, ret: 0.5 }),
+		] as never;
+		const off = load().buildTimeline(steps, geo as never, { mode: "total", granularity: "step" } as never);
+		expect(off.tpsLine).toBeNull();
+		expect(off.cacheLine).toBeNull();
+		const on = load().buildTimeline(steps, geo as never, { mode: "total", granularity: "step", tps: true, cache: true } as never);
+		expect(on.tpsLine).toHaveLength(3);
+		expect(on.tpsLine[1]).toBeNull();
+		expect(on.cacheLine[1]).toBeNull();
+		expect(on.tpsLine[0]?.[1]).toBe(geo.axisY - geo.chartH);
+		expect(on.tpsLine[2]?.[1]).toBe(geo.axisY - geo.chartH / 2);
+		expect(on.cacheLine[0]?.[1]).toBe(geo.axisY - geo.chartH);
+		expect(on.cacheLine[2]?.[1]).toBe(geo.axisY - geo.chartH / 2);
+	});
+
+	it("aggregates turn-level tps and retention from the sample sums", () => {
+		const steps = [
+			step({ i: 0, sp: 1, out: 100, durMs: 1000, re: 900, ru: 1000 }),
+			step({ i: 1, sp: 0, out: 0, durMs: 500, re: 0, ru: 0 }),
+			step({ i: 2, turn: 2, sp: 1, out: 300, durMs: 2000, re: 0, ru: 1000 }),
+		] as never;
+		const data = load().buildTimeline(steps, geo as never, {
+			mode: "total",
+			granularity: "turn",
+			tps: true,
+			cache: true,
+		} as never);
+		// First turn: 100 tok/s, retention 0.9. Second turn: 150 tok/s (the maximum), retention 0.
+		expect(data.tpsLine).toHaveLength(2);
+		expect(data.tpsLine[0]?.[1]).toBeCloseTo(geo.axisY - geo.chartH * (100 / 150), 5);
+		expect(data.tpsLine[1]?.[1]).toBe(geo.axisY - geo.chartH);
+		expect(data.cacheLine[0]?.[1]).toBeCloseTo(geo.axisY - geo.chartH * 0.9, 5);
+		expect(data.cacheLine[1]?.[1]).toBe(geo.axisY);
 	});
 
 	it("keeps negative bars inside the chart box", () => {
