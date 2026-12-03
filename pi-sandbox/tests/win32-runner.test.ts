@@ -340,4 +340,14 @@ describe("windows-acl runner main", () => {
 		expect(deps.stderr.write).toHaveBeenCalledTimes(1);
 		expect(deps.stderr.write.mock.calls[0][0]).toMatch(/^windows-acl-label: exempted 1 multi-link image\(s\); 1 not exempted, first: .*locked\.exe\n$/u);
 	});
+
+	it("mirrors the child exit code when the best-effort exemption stderr write throws", async () => {
+		const bin = join(WS, "bin"); mkdirSync(bin);
+		plantImage(root, bin, "locked.exe");
+		const deps = makeDeps();
+		let next = 0x9000n;
+		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return /locked\.exe$/u.test(String(args[0])) ? -1n : next++; };
+		deps.stderr = { write: () => { throw new Error("stderr is closed"); } };
+		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
+	});
 });

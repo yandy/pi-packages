@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseArgs, requireDirectory, RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE } from "../src/win32/cli.js";
+import { isEntryPoint, parseArgs, requireDirectory, RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE } from "../src/win32/cli.js";
 import { classifyRunnerFailure, RUNNER_FAILURE_RULES } from "../src/confine";
 
 const base = ["--workspace", "C:\\ws", "--temp", "C:\\tmp", "--mode", "workspace-write", "--", "pwsh.exe", "-Command", "echo hi"];
@@ -62,6 +62,10 @@ describe("win32 runner cli", () => {
 		writeFileSync(file, "x");
 		expect(() => requireDirectory("--temp", file)).toThrowError(/--temp is not an existing directory/);
 		expect(() => requireDirectory("--workspace", dir)).not.toThrow();
+	});
+
+	it("isEntryPoint is false for a module that is not process.argv[1]", () => {
+		expect(isEntryPoint(new URL("../src/win32/cli.js", import.meta.url).href)).toBe(false);
 	});
 
 	it("exposes the documented failure contract", () => {

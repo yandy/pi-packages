@@ -21,10 +21,33 @@
  * @module
  */
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 export const RUNNER_SIGNATURE = "windows-acl-run";
 export const RUNNER_FAILURE_EXIT = 127;
+
+/**
+ * Whether `moduleUrl` names the process entry point (`node runner.js …`) and
+ * not an import from a test or another module. Both sides are realpath-resolved:
+ * under a symlinked install (`npm link`) `process.argv[1]` is the symlink while
+ * `import.meta.url` is the real path, so a bare URL comparison would be false
+ * and `main` would never run — the process would exit 0 with NO signature
+ * line, which the TypeScript classifier reads as success (a silent fail-open).
+ * Any resolution failure returns false: not being an entry point is the safe
+ * reading when the comparison cannot be made.
+ * @param {string} moduleUrl - the calling module's `import.meta.url`.
+ * @returns {boolean} true when `process.argv[1]` resolves to that module.
+ */
+export function isEntryPoint(moduleUrl) {
+	const entry = process.argv[1];
+	if (entry === undefined) return false;
+	try {
+		return realpathSync(fileURLToPath(moduleUrl)) === realpathSync(entry);
+	} catch {
+		return false;
+	}
+}
 
 /**
  * A runner-side failure: bad argv, a missing root directory, or any later

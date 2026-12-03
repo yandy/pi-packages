@@ -136,8 +136,8 @@ export interface LabelApiOptions {
 	freeFailure?: "descriptor" | "all";
 	/** `closeHandle` 报告失败（返回 0）。 */
 	closeFailure?: boolean;
-	/** 命名读取（`getNamedSecurityInfoW`）返回的安全状态；缺省为无 DACL、无标签。 */
-	rootSecurity?: LabelSecurity;
+	/** 命名读取返回的静态安全状态，或按路径计算；缺省为无 DACL、无标签。 */
+	rootSecurity?: LabelSecurity | ((path: string) => LabelSecurity);
 	/** `getSecurityDescriptorControl` 报告的控件位。 */
 	control?: number;
 	/** `setNamedSecurityInfoW` 的状态码；缺省 0。 */
@@ -147,13 +147,14 @@ export interface LabelApiOptions {
 /**
  * 造一张只实现「句柄读写 + 标签 + 命名读写」的假绑定表：每次调用都记录，出参槽
  * 写真实原生内存，句柄与路径一一对应（`pathOf` 反查）。返回值与写入都按 Win32 契约：
- * 标签 ACL 走 `localAlloc` 的真内存，描述符也是一块真内存，`localFree` 恒返回 NULL。
+ * 标签 ACL 走 `localAlloc` 的真内存，描述符也是一块真内存；`localFree` 按
+ * `freeFailure` 模拟释放失败，缺省返回 NULL。
  */
 export function makeLabelApi(options: LabelApiOptions) {
 	const calls: Array<{ name: string; args: unknown[] }> = [];
 	const handles = new Map<bigint, string>();
 	const wellKnown = new Map<number, bigint>();
-	/** `getSecurityInfo` 分配的描述符指针：`freeFailure` 据此区分描述符与标签 ACL。 */
+	/** 两种安全读取分配的描述符指针：`freeFailure` 据此区分描述符与标签 ACL。 */
 	const descriptors = new Set<bigint>();
 	let nextHandle = 0x100n;
 	const record = (name: string, result: unknown) => (...args: unknown[]) => {
@@ -182,6 +183,10 @@ export function makeLabelApi(options: LabelApiOptions) {
 		isValidSid: record("isValidSid", 1),
 		createWellKnownSid: (type: number, _reserved: unknown, sid: bigint) => {
 			calls.push({ name: "createWellKnownSid", args: [type, _reserved, sid] });
+			const bytes = type === 1 ? sidBytes(1, [0])
+				: type === 66 ? sidBytes(16, [0x1000])
+					: type === 67 ? sidBytes(16, [0x2000]) : undefined;
+			if (bytes !== undefined) koffi.encode(sid as never, "uint8", bytes, bytes.length);
 			wellKnown.set(type, sid);
 			return 1;
 		},
@@ -211,12 +216,15 @@ export function makeLabelApi(options: LabelApiOptions) {
 		},
 		getNamedSecurityInfoW: (path: string, type: unknown, info: unknown, owner: bigint, group: bigint, daclSlot: bigint, saclSlot: bigint, descriptorSlot: bigint) => {
 			calls.push({ name: "getNamedSecurityInfoW", args: [path, type, info, owner, group, daclSlot, saclSlot, descriptorSlot] });
-			const security = options.rootSecurity ?? { dacl: null, sacl: null };
+			const configured = options.rootSecurity;
+			const security = typeof configured === "function" ? configured(path) : configured ?? { dacl: null, sacl: null };
 			fillSlot(owner, 0n);
 			fillSlot(group, 0n);
 			fillSlot(daclSlot, security.dacl ?? 0n);
 			fillSlot(saclSlot, security.sacl ?? 0n);
-			fillSlot(descriptorSlot, allocBytes(Buffer.alloc(64))); // 描述符拥有 ACL 块
+			const descriptor = allocBytes(Buffer.alloc(64));
+			descriptors.add(descriptor);
+			fillSlot(descriptorSlot, descriptor); // 描述符拥有 ACL 块
 			return 0;
 		},
 		setNamedSecurityInfoW: record("setNamedSecurityInfoW", () => options.applyStatus ?? 0),

@@ -19,10 +19,11 @@
  * LockFileEx lock (see {@link withPathLock}) so concurrent sandbox instances
  * cannot clobber each other's ACEs.
  *
- * This package only GRANTS, never revokes: the capability ACEs are standing
- * (the spec's ruling), so the reference's revoke path (revokeWrite, the
- * foreign-grant probe, and the label clear/keep decision) is deliberately not
- * ported.
+ * Grants never revoke automatically: the capability ACEs are standing for the
+ * confinement session's later commands. The separate manual release entry
+ * reuses these byte primitives; the reference's automatic revoke path
+ * (revokeWrite, the foreign-grant probe, and its label clear/keep decision) is
+ * deliberately not ported.
  *
  * Plain ESM JavaScript on purpose: the runner entry executes in a standalone
  * node process and Node refuses TypeScript type-stripping inside node_modules,
@@ -41,11 +42,13 @@ import { dirname, join } from "node:path";
 import {
 	allocOverlapped,
 	allocPtrSlot,
+	decodeBytes,
 	decodePtr,
 	decodeSidAt,
 	decodeUint8At,
 	decodeUint16At,
 	decodeUint32At,
+	encodeBytes,
 	getTempPath,
 	isInvalidHandle,
 	isNullPtr,
@@ -57,11 +60,11 @@ import {
 import * as abi from "./abi.js";
 import { isCapabilitySidShape } from "./sid.js";
 
-/**
- * Bytes an ACE spends before its inline SID: the 4-byte ACE_HEADER plus the
- * 4-byte access mask. Also the smallest sound AceSize.
- */
+/** Bytes an ACE spends before its inline SID: ACE_HEADER plus the access mask. */
 const ACE_SID_OFFSET = 8;
+
+/** Smallest sound AceSize: the fixed fields above plus an empty eight-byte SID. */
+const MIN_ACE_SIZE = ACE_SID_OFFSET + 8;
 
 /** Upper bound on a plausible AclSize; anything larger is a corrupt header. */
 const MAX_ACL_SIZE = 1_048_576;
@@ -337,7 +340,7 @@ export function readAces(acl) {
 	for (let index = 0; index < aceCount; index++) {
 		// ACE_HEADER: AceType@0, AceFlags@1, AceSize@2 (WORD); Mask@4, inline SID@8.
 		const aceSize = decodeUint16At(acl, offset + 2);
-		if (aceSize < ACE_SID_OFFSET || offset + aceSize > aclSize) return []; // implausible: fall back to the merge path
+		if (aceSize < MIN_ACE_SIZE || offset + aceSize > aclSize) return []; // implausible: fall back to the merge path
 		aces.push({
 			type: decodeUint8At(acl, offset),
 			flags: decodeUint8At(acl, offset + 1),
@@ -347,6 +350,51 @@ export function readAces(acl) {
 		offset += aceSize;
 	}
 	return aces;
+}
+
+/**
+ * Copy the ACEs selected by `keep` into a fresh LocalAlloc allocation, keeping
+ * their original order and the ACL revision while correcting AceCount/AclSize.
+ * The source is copied before it is parsed so the rebuilt bytes never borrow
+ * native memory owned by the source security descriptor.
+ * @param {object} api - the binding table.
+ * @param {bigint|Buffer|null} acl - the source ACL pointer.
+ * @param {(ace: {type: number, flags: number, mask: number, sidOffset: number}) => boolean} keep - ACE predicate.
+ * @returns {bigint|null} the rebuilt ACL (caller LocalFree's it), or null for a null source.
+ */
+export function rebuildAcl(api, acl, keep) {
+	if (isNullPtr(acl)) return null;
+	const aclSize = decodeUint16At(acl, 2);
+	if (aclSize < abi.ACL_HEADER_SIZE || aclSize > MAX_ACL_SIZE) {
+		throw new RangeError(`invalid AclSize ${aclSize}`);
+	}
+	const source = decodeBytes(acl, 0, aclSize);
+	const records = [];
+	for (const ace of readAces(source)) {
+		if (!keep(ace)) continue;
+		const offset = ace.sidOffset - ACE_SID_OFFSET;
+		const aceSize = source.readUInt16LE(offset + 2);
+		records.push(source.subarray(offset, offset + aceSize));
+	}
+	const newSize = records.reduce((size, record) => size + record.length, abi.ACL_HEADER_SIZE);
+	const bytes = Buffer.alloc(newSize);
+	source.copy(bytes, 0, 0, abi.ACL_HEADER_SIZE); // preserves AclRevision and the reserved header bytes
+	bytes.writeUInt16LE(newSize, 2);
+	bytes.writeUInt16LE(records.length, 4);
+	let offset = abi.ACL_HEADER_SIZE;
+	for (const record of records) {
+		record.copy(bytes, offset);
+		offset += record.length;
+	}
+	const rebuilt = api.localAlloc(abi.LPTR, newSize);
+	if (isNullPtr(rebuilt)) throwLastError(api, "LocalAlloc", "rebuilt ACL");
+	try {
+		encodeBytes(rebuilt, bytes);
+	} catch (error) {
+		api.localFree(rebuilt); // best-effort: preserve the encoding failure
+		throw error;
+	}
+	return rebuilt;
 }
 
 /**
@@ -414,17 +462,44 @@ export function hasExactDeny(oldAcl, worldSidPtr) {
 }
 
 /**
- * True when the explicit DACL carries any Allow or Deny ACE whose trustee is
- * one of this package's capability SIDs ({@link isCapabilitySidShape}). The
- * release path refuses a directory that carries none: it was never granted.
- * @param {bigint|Buffer|null} acl - the current explicit DACL pointer.
+ * Whether one Allow/Deny record names a capability SID. A corrupt inline SID
+ * is not evidence of a capability and must not abort authorization-root or
+ * residual-tree classification.
+ * @param {bigint|Buffer} acl - the ACL pointer the record was read from.
+ * @param {{type: number, flags: number, mask: number, sidOffset: number}} ace - one ACE record.
+ * @returns {boolean} whether the trustee has this package's capability shape.
+ */
+function isCapabilityAce(acl, ace) {
+	if (ace.type !== abi.ACCESS_ALLOWED_ACE_TYPE && ace.type !== abi.ACCESS_DENIED_ACE_TYPE) return false;
+	try {
+		return isCapabilitySidShape(decodeSidAt(acl, ace.sidOffset));
+	} catch (error) {
+		if (error instanceof RangeError) return false;
+		throw error;
+	}
+}
+
+/**
+ * True when the DACL carries any Allow or Deny ACE whose trustee is one of
+ * this package's capability SIDs ({@link isCapabilitySidShape}), explicit or
+ * inherited. Release's residual-tree verification uses this broader predicate.
+ * @param {bigint|Buffer|null} acl - the current DACL pointer.
  * @returns {boolean} whether a capability-shaped trustee is present.
  */
 export function hasCapabilityAce(acl) {
+	return readAces(acl).some((ace) => isCapabilityAce(acl, ace));
+}
+
+/**
+ * True when the DACL carries an explicit (not inherited) Allow or Deny ACE
+ * whose trustee has this package's capability SID shape. Only this explicit
+ * evidence authorizes release of the directory itself.
+ * @param {bigint|Buffer|null} acl - the current DACL pointer.
+ * @returns {boolean} whether an explicit capability-shaped trustee is present.
+ */
+export function hasExplicitCapabilityAce(acl) {
 	return readAces(acl).some(
-		(ace) =>
-			(ace.type === abi.ACCESS_ALLOWED_ACE_TYPE || ace.type === abi.ACCESS_DENIED_ACE_TYPE) &&
-			isCapabilitySidShape(decodeSidAt(acl, ace.sidOffset)),
+		(ace) => (ace.flags & abi.INHERITED_ACE) === 0 && isCapabilityAce(acl, ace),
 	);
 }
 

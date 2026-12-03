@@ -1,0 +1,202 @@
+// pi-sandbox/tests/win32-release.test.ts
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as abi from "../src/win32/abi.js";
+import { readAces } from "../src/win32/acl.js";
+import { decodeBytes, decodeSidAt, decodeUint16At } from "../src/win32/ffi.js";
+import { main, release } from "../src/win32/release.js";
+import { fakeAcl, labelAcl, LOW_SID, makeLabelApi, MEDIUM_SID, TEMP_SID, USER_SID, WORKSPACE_SID, WORLD_SID } from "./win32/fake-acl";
+
+const RELEASE = fileURLToPath(new URL("../src/win32/release.js", import.meta.url));
+
+let root = "";
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), "pi-sandbox-win32-release-"));
+});
+afterEach(() => {
+	rmSync(root, { recursive: true, force: true });
+});
+
+const EXACT_DENY = { type: abi.ACCESS_DENIED_ACE_TYPE, flags: abi.CONTAINER_INHERIT_ACE, mask: abi.FILE_DELETE_CHILD, sid: WORLD_SID };
+const CAPABILITY_ALLOW = { type: abi.ACCESS_ALLOWED_ACE_TYPE, flags: abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT, mask: abi.GRANT_MASK, sid: WORKSPACE_SID };
+const USER_ALLOW = { type: abi.ACCESS_ALLOWED_ACE_TYPE, flags: abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT, mask: abi.FILE_ALL_ACCESS, sid: USER_SID };
+const TEMP_CAPABILITY = { type: abi.ACCESS_ALLOWED_ACE_TYPE, flags: abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT, mask: abi.GRANT_MASK, sid: TEMP_SID };
+const OICIID = abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT | abi.INHERITED_ACE;
+
+function grantedDacl(extra: Parameters<typeof fakeAcl>[0] = []) {
+	return fakeAcl([EXACT_DENY, CAPABILITY_ALLOW, ...extra]);
+}
+
+function sidsOf(bytes: Buffer) {
+	return readAces(bytes).map((ace) => decodeSidAt(bytes, ace.sidOffset));
+}
+
+it("releases a granted root in one call: capability ACEs and the exact deny leave, every other ACE stays in order, the label becomes Medium", () => {
+	const ws = mkdtempSync(join(root, "ws-")); mkdirSync(join(ws, "child"));
+	const dacl = fakeAcl([
+		EXACT_DENY,
+		CAPABILITY_ALLOW,
+		{ ...TEMP_CAPABILITY, flags: OICIID },                                             // 继承来的能力 ACE：保留
+		USER_ALLOW,                                                                        // 用户的显式 Allow：保留
+		{ ...EXACT_DENY, flags: abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT, mask: abi.FILE_DELETE_CHILD | 0x100000 },   // 近失的 deny：保留
+	]);
+	const { api, calls, wellKnown } = makeLabelApi({ tempRoot: root, rootSecurity: { dacl, sacl: labelAcl(LOW_SID, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) } });
+	const report = release(api as never, ws);
+	const canonical = realpathSync.native(ws);
+	expect(report).toEqual({ path: canonical, capabilityAcesRemoved: 1, denyAceRemoved: true, residualLow: 0, residualAces: 0, unopenable: 0, unopenablePaths: [] });
+	const apply = calls.find((c) => c.name === "setNamedSecurityInfoW");
+	expect(apply?.args.slice(0, 3)).toEqual([canonical, abi.SE_FILE_OBJECT, abi.DACL_SECURITY_INFORMATION | abi.LABEL_SECURITY_INFORMATION]);
+	const newDacl = apply?.args[5] as bigint;
+	const bytes = decodeBytes(newDacl, 0, decodeUint16At(newDacl, 2));
+	expect(sidsOf(bytes)).toEqual([
+		{ revision: 1, authority: 4n, subAuthorities: [465295939, 439959006, 1] },
+		{ revision: 1, authority: 5n, subAuthorities: [21, 1, 2, 3, 1001] },
+		{ revision: 1, authority: 1n, subAuthorities: [0] },
+	]);
+	// 应用的 SACL 就是刚构建的那条显式 Medium 标签
+	const add = calls.find((c) => c.name === "addMandatoryAce");
+	expect(add?.args.slice(1)).toEqual([abi.ACL_REVISION, 0, abi.SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, wellKnown.get(abi.WinMediumLabelSid)]);
+	expect(add?.args[0]).toBe(apply?.args[6]);
+});
+it("refuses a directory that is not a sandbox root and changes nothing", () => {
+	const plain = mkdtempSync(join(root, "plain-"));
+	const { api, calls } = makeLabelApi({ tempRoot: root, rootSecurity: { dacl: fakeAcl([USER_ALLOW]), sacl: null } });
+	expect(release(api as never, plain)).toEqual({ path: realpathSync.native(plain), error: "not a sandbox authorization root" });
+	expect(calls.some((c) => c.name === "setNamedSecurityInfoW" || c.name === "setSecurityInfo")).toBe(false);
+});
+it("refuses a subdirectory that only carries inherited evidence", () => {
+	const ws = mkdtempSync(join(root, "sub-"));
+	const { api, calls } = makeLabelApi({ tempRoot: root, rootSecurity: { dacl: fakeAcl([{ ...CAPABILITY_ALLOW, flags: OICIID }, USER_ALLOW]), sacl: labelAcl(LOW_SID, abi.INHERITED_ACE) } });
+	expect(release(api as never, ws)).toEqual({ path: realpathSync.native(ws), error: "not a sandbox authorization root" });
+	expect(calls.some((c) => c.name === "setNamedSecurityInfoW")).toBe(false);
+});
+it("proceeds on an explicit Low label alone and leaves the user's ACEs in place", () => {
+	const ws = mkdtempSync(join(root, "low-"));
+	const { api, calls } = makeLabelApi({ tempRoot: root, rootSecurity: { dacl: fakeAcl([USER_ALLOW]), sacl: labelAcl(LOW_SID, 0) } });
+	expect(release(api as never, ws)).toMatchObject({ path: realpathSync.native(ws), capabilityAcesRemoved: 0, denyAceRemoved: false });
+	const apply = calls.find((c) => c.name === "setNamedSecurityInfoW");
+	expect(apply?.args[2]).toBe(abi.DACL_SECURITY_INFORMATION | abi.LABEL_SECURITY_INFORMATION);
+	const newDacl = apply?.args[5] as bigint;
+	expect(sidsOf(decodeBytes(newDacl, 0, decodeUint16At(newDacl, 2)))).toEqual([{ revision: 1, authority: 5n, subAuthorities: [21, 1, 2, 3, 1001] }]);
+});
+it("proceeds on an explicit capability ACE alone (an already released root)", () => {
+	const ws = mkdtempSync(join(root, "again-"));
+	const { api } = makeLabelApi({ tempRoot: root, rootSecurity: { dacl: fakeAcl([CAPABILITY_ALLOW, USER_ALLOW]), sacl: labelAcl(MEDIUM_SID, 0) } });
+	expect(release(api as never, ws)).toMatchObject({ capabilityAcesRemoved: 1, denyAceRemoved: false });
+});
+it("applies the label alone when the root carries no DACL", () => {
+	const ws = mkdtempSync(join(root, "nodacl-"));
+	const { api, calls } = makeLabelApi({ tempRoot: root, rootSecurity: { dacl: null, sacl: labelAcl(LOW_SID, 0) } });
+	expect(release(api as never, ws)).not.toHaveProperty("error");
+	const apply = calls.find((c) => c.name === "setNamedSecurityInfoW");
+	expect(apply?.args[2]).toBe(abi.LABEL_SECURITY_INFORMATION);
+	expect(apply?.args[5]).toBeNull();
+});
+it("refuses when removal would leave an empty DACL", () => {
+	const ws = mkdtempSync(join(root, "empty-"));
+	const { api, calls } = makeLabelApi({ tempRoot: root, rootSecurity: { dacl: grantedDacl(), sacl: labelAcl(LOW_SID, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) } });
+	expect(release(api as never, ws)).toEqual({ path: realpathSync.native(ws), error: "releasing would leave an empty DACL" });
+	expect(calls.some((c) => c.name === "setNamedSecurityInfoW")).toBe(false);
+});
+it("preserves a protected DACL", () => {
+	const ws = mkdtempSync(join(root, "protected-"));
+	const { api, calls } = makeLabelApi({ tempRoot: root, control: abi.SE_DACL_PROTECTED, rootSecurity: { dacl: grantedDacl([USER_ALLOW]), sacl: labelAcl(LOW_SID, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) } });
+	expect(release(api as never, ws)).not.toHaveProperty("error");
+	expect(calls.find((c) => c.name === "setNamedSecurityInfoW")?.args[2]).toBe(abi.DACL_SECURITY_INFORMATION | abi.LABEL_SECURITY_INFORMATION | abi.PROTECTED_DACL_SECURITY_INFORMATION);
+});
+it("counts residual labels, residual ACEs and unopenable entries after release", () => {
+	const ws = mkdtempSync(join(root, "res-"));
+	for (const name of ["low.txt", "ace.txt", "locked.txt", "clean.txt"]) writeFileSync(join(ws, name), "x");
+	const { api } = makeLabelApi({
+		tempRoot: root,
+		rootSecurity: { dacl: grantedDacl([USER_ALLOW]), sacl: labelAcl(LOW_SID, OICIID) },
+		openFailure: /locked\.txt$/u,
+		securityOf: (path) => path.endsWith("low.txt") ? { dacl: null, sacl: labelAcl(LOW_SID, abi.INHERITED_ACE) }
+			: path.endsWith("ace.txt") ? { dacl: fakeAcl([{ ...TEMP_CAPABILITY, flags: OICIID }]), sacl: null } : { dacl: null, sacl: null },
+	});
+	const report = release(api as never, ws);
+	expect(report).toMatchObject({ residualLow: 1, residualAces: 1, unopenable: 1, unopenablePaths: [join(ws, "locked.txt")] });
+	expect(report?.notes).toEqual(["1 entries still carry a Low label", "1 entries still carry a sandbox capability ACE", "1 entries could not be inspected"]);
+});
+it("takes the per-path lock around the read-modify-write", () => {
+	const ws = mkdtempSync(join(root, "locked-"));
+	const { api, calls } = makeLabelApi({ tempRoot: root, rootSecurity: { dacl: grantedDacl([USER_ALLOW]), sacl: labelAcl(LOW_SID, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) } });
+	release(api as never, ws);
+	const names = calls.map((c) => c.name);
+	expect(calls[0]?.name).toBe("createFileW");
+	expect(String(calls[0]?.args[0])).toMatch(/dsh-acl-locks[\\/][0-9a-f]{16}\.lock$/u);
+	expect(names.indexOf("lockFileEx")).toBeLessThan(names.indexOf("getNamedSecurityInfoW"));
+	expect(names.indexOf("setNamedSecurityInfoW")).toBeLessThan(names.indexOf("unlockFileEx"));
+});
+it("fails on a missing directory and on a file without a Win32 call", () => {
+	const file = join(root, "file-"); writeFileSync(file, "x");
+	const missing = join(root, "missing-");
+	const { api, calls } = makeLabelApi({ tempRoot: root });
+	expect(release(api as never, missing)).toEqual({ path: missing, error: `not an existing directory: ${missing}` });
+	expect(release(api as never, file)).toEqual({ path: file, error: `not an existing directory: ${file}` });
+	expect(calls).toEqual([]);
+});
+it("refuses a reparse point", () => {
+	const real = mkdtempSync(join(root, "real-")); const link = join(root, "link-");
+	symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
+	const { api, calls } = makeLabelApi({ tempRoot: root });
+	expect(release(api as never, link)).toEqual({ path: link, error: `is a reparse point: ${link}` });
+	expect(calls).toEqual([]);
+});
+it("reports a Win32 failure with the API name, code and path", () => {
+	const ws = mkdtempSync(join(root, "denied-"));
+	const { api } = makeLabelApi({ tempRoot: root, applyStatus: 5, rootSecurity: { dacl: grantedDacl([USER_ALLOW]), sacl: labelAcl(LOW_SID, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) } });
+	const canonical = realpathSync.native(ws);
+	expect(release(api as never, ws)).toEqual({ path: canonical, error: `Win32 SetNamedSecurityInfoW failed (5): Access is denied. [release(${canonical})]` });
+});
+it("reports a failure releasing the descriptor returned by the named security read", () => {
+	const ws = mkdtempSync(join(root, "free-"));
+	const { api } = makeLabelApi({ tempRoot: root, freeFailure: "descriptor", rootSecurity: { dacl: grantedDacl([USER_ALLOW]), sacl: labelAcl(LOW_SID, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) } });
+	expect(release(api as never, ws).error).toContain("LocalFree");
+});
+describe("release main", () => {
+	it("prints one JSON line per directory and exits 0 only when every directory succeeded", async () => {
+		const granted = mkdtempSync(join(root, "granted-")); const plain = mkdtempSync(join(root, "plain-"));
+		const { api } = makeLabelApi({
+			tempRoot: root,
+			rootSecurity: (path) => path === realpathSync.native(granted)
+				? { dacl: grantedDacl([USER_ALLOW]), sacl: labelAcl(LOW_SID, abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) }
+				: { dacl: fakeAcl([USER_ALLOW]), sacl: null },
+		});
+		const lines: string[] = [];
+		const stdout = { write: (line: string) => { lines.push(line); } };
+		expect(await main([granted], { api, stdout })).toBe(0);
+		expect(await main([granted, plain], { api, stdout })).toBe(1);
+		expect(lines).toHaveLength(3);
+		expect(JSON.parse(lines[0])).not.toHaveProperty("error");
+		expect(JSON.parse(lines[1])).not.toHaveProperty("error");   // 再次释放同一根：幂等成功
+		expect(JSON.parse(lines[2])).toEqual({ path: realpathSync.native(plain), error: "not a sandbox authorization root" });
+	});
+	it("rejects relative paths and an empty argv without touching Win32", async () => {
+		const lines: string[] = []; const err: string[] = [];
+		const stdout = { write: (line: string) => { lines.push(line); } };
+		const stderr = { write: (line: string) => { err.push(line); } };
+		const { api, calls } = makeLabelApi({ tempRoot: root });
+		expect(await main(["relative\\dir"], { api, stdout, stderr })).toBe(1);
+		expect(JSON.parse(lines[0])).toEqual({ path: "relative\\dir", error: "absolute path required: relative\\dir" });
+		expect(await main([], { api, stdout, stderr })).toBe(1);
+		expect(lines).toHaveLength(1);
+		expect(err[0]).toMatch(/^windows-acl-release: usage: /u);
+		expect(calls).toEqual([]);
+	});
+	it("mirrors the exit code and prints one JSON line as the entry point", () => {
+		const plain = join(root, "plain-"); mkdirSync(plain);
+		const result = spawnSync(process.execPath, [RELEASE, plain], { encoding: "utf8" });
+		expect(result.status).toBe(1);
+		expect(JSON.parse(result.stdout.trim())).toEqual({ path: realpathSync.native(plain), error: "not a sandbox authorization root" });
+	});
+});
+it.skipIf(process.platform === "win32")("fails closed with the signature line off Windows", () => {
+	const result = spawnSync(process.execPath, [RELEASE, tmpdir()], { encoding: "utf8" });
+	expect(result.status).toBe(1);
+	expect(result.stderr.startsWith("windows-acl-release: ")).toBe(true);
+});

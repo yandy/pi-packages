@@ -5,7 +5,7 @@ import { join, sep } from "node:path";
 import koffi from "koffi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as abi from "../src/win32/abi.js";
-import { buildExplicitAccess, buildLabelAcl, grantWrite, hasCapabilityAce, lockFilePath, readAces, withPathLock } from "../src/win32/acl.js";
+import { buildExplicitAccess, buildLabelAcl, grantWrite, hasCapabilityAce, hasExplicitCapabilityAce, lockFilePath, readAces, withPathLock } from "../src/win32/acl.js";
 import { EXTRA_SID, fakeAcl, TEMP_SID, USER_SID } from "./win32/fake-acl";
 
 const PVOID = koffi.pointer("void");
@@ -276,6 +276,31 @@ describe("win32 acl layer", () => {
 		expect(readAces(null)).toEqual([]);
 		// 契约：ACL 参数可以是原生指针或 Buffer（release.js 的复核对 Buffer 直接调 readAces）
 		expect(readAces(Buffer.from(koffi.decode(acl as never, "uint8", 64)))).toEqual(readAces(acl)); // 8 + 28 + 28
+	});
+
+	it("treats an ACE too small to hold the smallest inline SID as malformed", () => {
+		const broken = Buffer.alloc(24);
+		broken.writeUInt16LE(2, 0);
+		broken.writeUInt16LE(broken.length, 2);
+		broken.writeUInt16LE(1, 4);
+		broken.writeUInt16LE(15, 10); // AceSize < header 4 + mask 4 + smallest SID 8
+		expect(readAces(allocBytes(broken))).toEqual([]);
+	});
+
+	it("reads a corrupt inline SID as no capability ACE", () => {
+		const sid = Buffer.alloc(8);
+		sid.writeUInt8(1, 0);
+		sid.writeUInt8(16, 1); // SubAuthorityCount > SID_MAX_SUB_AUTHORITIES
+		const acl = fakeAcl([{ type: abi.ACCESS_ALLOWED_ACE_TYPE, flags: 0, mask: abi.GRANT_MASK, sid }]);
+		expect(hasCapabilityAce(acl)).toBe(false);
+	});
+
+	it("reads a corrupt inline SID as no explicit capability ACE", () => {
+		const sid = Buffer.alloc(8);
+		sid.writeUInt8(1, 0);
+		sid.writeUInt8(16, 1); // SubAuthorityCount > SID_MAX_SUB_AUTHORITIES
+		const acl = fakeAcl([{ type: abi.ACCESS_DENIED_ACE_TYPE, flags: 0, mask: abi.GRANT_MASK, sid }]);
+		expect(hasExplicitCapabilityAce(acl)).toBe(false);
 	});
 
 	it("builds a label ACL carrying one ACE with the requested inheritance", () => {
