@@ -32,7 +32,7 @@
 | 内置工具存储根（`toolStorage`，默认开） | 检测到的 store、cache、锁目录全部授权并打标签 | Windows 上不再产生根（§3） |
 | 手工额外目录（`sandbox-writable.json`） | 每个目录一个 `--writable` | Windows 上只给 write/edit 围栏（§3） |
 
-依据（Windows 10 19042 实测，2026-12-03）：
+依据（Windows 10 22H2（19045）实测，2026-12-03）：
 
 - 标签传播是双向的：根改成不可继承的 Medium，一次调用即清掉子树里继承来的 Low；残留的只有显式标签与传播时打不开的对象。
 - 显式标签优先于传播：带显式标签的条目不被传播改动；授权之后补打的显式 Medium 扛得住之后的再次授权与撤销。
@@ -167,7 +167,7 @@
 ## 12. 真机验证结论
 
 - 受限 `pnpm install --offline --frozen-lockfile --ignore-scripts` 在打开共享 store 的操作锁时被拒（`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`，os error 5），退出码为 1；未创建 `node_modules`，未进入硬链接或复制阶段。
-- 去掉 `LUA_TOKEN` 后，`tests/win32/e2e.test.ts` 在本机（Windows 10 19042）全部通过；越界写、四种删除路径、Public 树与 `C:\` 根建目录仍全部被拒。
+- 去掉 `LUA_TOKEN` 后本机（Windows 10 22H2（19045））e2e 全套通过：越界写与四条删除路径仍全部被拒。
 - 多硬链接镜像豁免与释放的 e2e 用例在本机全部通过。
 
 ## 13. 备选与被否
