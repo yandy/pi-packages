@@ -42,6 +42,21 @@ export const CLIENT_RUNTIME = `
     return false;
   }
 
+  /**
+   * Expand a step's id ranges through an id -> item index, in id order. Pure, so the
+   * "same items as the old per-item range test" property can be asserted in tests.
+   */
+  function itemsInRanges(index, ranges) {
+    var out = [];
+    for (var r = 0; r < (ranges || []).length; r++) {
+      for (var id = ranges[r][0]; id <= ranges[r][1]; id++) {
+        var found = index[id];
+        if (found) out.push(found);
+      }
+    }
+    return out;
+  }
+
   // Mirrors src/format.ts: the server-rendered and client-rendered numbers must be identical.
   function fmtTokens(value) {
     var n = Number(value);
@@ -374,24 +389,39 @@ export const CLIENT_RUNTIME = `
       return null;
     }
 
-    function itemsFor(step) {
-      var list = [];
-      if (!step || !step.details) return list;
-      for (var i = 0; i < payload.items.length; i++) {
-        if (inRanges(step.ranges, payload.items[i].id)) list.push(payload.items[i]);
+    /**
+     * id -> item，惰性建一次。步骤的 item 列表是累积上下文，几乎覆盖整个 payload；
+     * 每步再用 ranges 逐条判定要 O(items x ranges)，而这里展开 ranges 只需 O(该步 item 数)。
+     */
+    var itemIndex = null;
+    function itemsById() {
+      if (itemIndex === null) {
+        itemIndex = {};
+        for (var i = 0; i < payload.items.length; i++) itemIndex[payload.items[i].id] = payload.items[i];
       }
-      return list;
+      return itemIndex;
     }
 
-    function groupSums(step) {
+    /**
+     * 一步的展开结果（items、按组分类、按组 token 求和）缓存一份：切换步骤时索引行、面板与
+     * DNA 三方共用，先前各自扫描全表（计数还按组重复扫描十次）。
+     */
+    var groupedCache = null;
+    function groupedFor(step) {
+      if (!step) return null;
+      if (groupedCache !== null && groupedCache.step === step.i) return groupedCache;
+      var items = itemsInRanges(itemsById(), step.details ? step.ranges : []);
+      var byGroup = {};
       var sums = {};
-      for (var i = 0; i < payload.items.length; i++) {
-        var item = payload.items[i];
-        if (!inRanges(step.ranges, item.id)) continue;
-        var group = GROUP_OF[item.cat] || item.cat;
-        sums[group] = (sums[group] || 0) + item.tok;
+      for (var i = 0; i < items.length; i++) {
+        var group = GROUP_OF[items[i].cat] || items[i].cat;
+        var list = byGroup[group];
+        if (list === undefined) byGroup[group] = [items[i]];
+        else list.push(items[i]);
+        sums[group] = (sums[group] || 0) + items[i].tok;
       }
-      return sums;
+      groupedCache = { step: step.i, items: items, byGroup: byGroup, sums: sums };
+      return groupedCache;
     }
 
     function groupDeltas(step) {
@@ -553,7 +583,7 @@ export const CLIENT_RUNTIME = `
 
     function renderCategoryRows(step) {
       var rows = doc.querySelectorAll("[data-cat-index]");
-      var sums = step && step.details ? groupSums(step) : (step ? step.sums : {});
+      var sums = step && step.details ? groupedFor(step).sums : (step ? step.sums : {});
       var deltas = groupDeltas(step);
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i];
@@ -577,10 +607,9 @@ export const CLIENT_RUNTIME = `
     }
 
     function countItems(step, group) {
-      var count = 0;
-      var list = itemsFor(step);
-      for (var i = 0; i < list.length; i++) if ((GROUP_OF[list[i].cat] || list[i].cat) === group) count += 1;
-      return count;
+      var grouped = groupedFor(step);
+      if (grouped === null || !grouped.byGroup[group]) return 0;
+      return grouped.byGroup[group].length;
     }
 
     function catLabel(cat) {
@@ -672,7 +701,8 @@ export const CLIENT_RUNTIME = `
         container.appendChild(panel);
         return;
       }
-      var items = itemsFor(step);
+      var grouped = groupedFor(step);
+      var items = grouped.items;
       if (items.length === 0) {
         var empty = el(doc, "p", { class: "dim" });
         empty.setAttribute("data-empty", "browser");
@@ -683,8 +713,7 @@ export const CLIENT_RUNTIME = `
       }
       for (var g = 0; g < GROUPS.length; g++) {
         var group = GROUPS[g];
-        var groupItems = [];
-        for (var i = 0; i < items.length; i++) if ((GROUP_OF[items[i].cat] || items[i].cat) === group) groupItems.push(items[i]);
+        var groupItems = grouped.byGroup[group] || [];
         if (groupItems.length === 0) continue;
         var heading = el(doc, "h4", {});
         heading.setAttribute("data-cat-section", group);
@@ -713,7 +742,7 @@ export const CLIENT_RUNTIME = `
       var list = doc.querySelector("[data-dna-list]");
       if (!list || !step) return;
       while (list.firstChild) list.removeChild(list.firstChild);
-      var items = itemsFor(step);
+      var items = groupedFor(step).items;
       for (var i = items.length - 1; i >= 0; i--) {
         var item = items[i];
         var row = el(doc, "div", { class: "item-row" });
@@ -925,6 +954,7 @@ export const CLIENT_RUNTIME = `
       visibleRows: visibleRows,
       nextIndex: nextIndex,
       resolveLang: resolveLang,
+      itemsInRanges: itemsInRanges,
       buildTimeline: buildTimeline,
       timelineGeometry: timelineGeometry,
       turnBuckets: turnBuckets,

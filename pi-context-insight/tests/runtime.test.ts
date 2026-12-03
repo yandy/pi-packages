@@ -19,6 +19,7 @@ interface Runtime {
 	};
 	timelineGeometry: (count: number) => { barW: number; gap: number; axisY: number; height: number };
 	turnBuckets: (steps: unknown) => Array<{ turn: number; sums: Record<string, number>; delta: Record<string, number>; total: number; count: number }>;
+	itemsInRanges: (index: Record<number, unknown>, ranges: Array<[number, number]>) => Array<{ id: number }>;
 	groupLabelFor: (dicts: unknown, lang: string, group: string) => string;
 	catLabelFor: (dicts: unknown, lang: string, cat: string) => string;
 	applyLanguageFromDoc: (doc: unknown, lang: string, dicts: unknown, meta?: unknown) => void;
@@ -28,6 +29,28 @@ interface Runtime {
 function load(): Runtime {
 	return new Function("window", "document", `${CLIENT_RUNTIME}; return window.__insight;`)({}, undefined) as Runtime;
 }
+
+describe("step item expansion", () => {
+	function index(ids: number[]) {
+		const map: Record<number, { id: number }> = {};
+		for (const id of ids) map[id] = { id };
+		return map;
+	}
+
+	it("expands ranges in id order", () => {
+		const { itemsInRanges } = load();
+		expect(itemsInRanges(index([0, 1, 2, 3, 4]), [[0, 1], [3, 4]]).map((item) => item.id)).toEqual([0, 1, 3, 4]);
+	});
+	it("skips ids the index does not hold", () => {
+		const { itemsInRanges } = load();
+		// 稀疏 payload：range 覆盖 0..4，但只有 1 与 4 是真实 item（同旧实现的 filter 语义）。
+		expect(itemsInRanges(index([1, 4]), [[0, 4]]).map((item) => item.id)).toEqual([1, 4]);
+	});
+	it("returns nothing for a step without ranges", () => {
+		const { itemsInRanges } = load();
+		expect(itemsInRanges(index([0, 1, 2]), [])).toEqual([]);
+	});
+});
 
 describe("client runtime", () => {
 	it("boots without a document and exposes pure helpers", () => {
