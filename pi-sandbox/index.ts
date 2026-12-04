@@ -13,8 +13,9 @@ import { getEscalationBroker } from "./src/escalation-broker";
 import { proactiveTokenConsumedReminder } from "./src/escalation";
 import { announceApproval } from "./src/notification";
 import { createPermissionCommand, processPermissionState } from "./src/permission";
-import { canonicalPath } from "./src/policy";
+import { canonicalPath, isWindowsAclPlatformChain } from "./src/policy";
 import { selectRunner } from "./src/runners";
+import { createSandboxReleaseCommand } from "./src/sandbox-release";
 import { createSessionTemp } from "./src/session-temp";
 import { detectedToolStorageProfiles } from "./src/tool-storage/index";
 import { createSandboxTools } from "./src/tools";
@@ -96,6 +97,13 @@ function win32ShellStatusLine(pi: ExtensionAPI): string | null {
 	if (active === undefined) return "shell: powershell only (activation unknown)";
 	return active.includes("powershell") ? "shell: powershell only" : "shell: powershell only (not activated)";
 }
+
+/**
+ * windows-acl 平台链上的授予面（spec §3/§9）：进程侧一个额外根都不授予，围栏侧只保留配置的
+ * extraWritableDirs（内置工具存储也不授予）。状态行必须如实标注，否则 `extra writable` 会被读成
+ * 受限命令也能写（实际只有进程内 write/edit 可以）。
+ */
+const WINDOWS_FILE_TOOLS_ONLY = " (file tools only on Windows — confined commands are denied)";
 
 export default function (pi: ExtensionAPI) {
 	const cwd = process.cwd();
@@ -179,6 +187,8 @@ export default function (pi: ExtensionAPI) {
 							: `${selected.runner} (${selected.enforcement} enforcement)`;
 				}
 				const canonicalWorkspace = canonicalPath(effectiveCwd);
+				// win32 且未配置自定义 runner：整条平台链就是 windows-acl，下面的授予面文案按它分支。
+				const windowsAclRow = isWindowsAclPlatformChain(process.platform, cfg.runnerCommand);
 				const lines = [
 					`sandbox mode: ${effective} (${source})`,
 					`runner: ${runnerText}`,
@@ -188,13 +198,18 @@ export default function (pi: ExtensionAPI) {
 				lines.push(`temp: ${tempPath}${existsSync(tempPath) ? "" : " (created on first use)"}`);
 				const suffix = effective === "workspace-write" ? "" : ` (inactive: ${effective})`;
 				if (cfg.extraWritableDirs.length > 0) {
-					lines.push(`extra writable: ${cfg.extraWritableDirs.join(", ")}${suffix}`);
+					// 标注只在生效模式为 workspace-write 时成立；其余模式本就不授予写入，只有 inactive 后缀。
+					const annotation = windowsAclRow && effective === "workspace-write" ? WINDOWS_FILE_TOOLS_ONLY : "";
+					lines.push(`extra writable: ${cfg.extraWritableDirs.join(", ")}${annotation}${suffix}`);
 				}
-				if (cfg.toolStorage) {
+				if (!cfg.toolStorage) {
+					lines.push("tool storage: off");
+				} else if (windowsAclRow) {
+					// 不探测、不创建：windows-acl 下内置工具存储本就不在授予面里，探测结果没有意义。
+					lines.push(`tool storage: not granted on Windows${suffix}`);
+				} else {
 					const profiles = detectedToolStorageProfiles(canonicalWorkspace);
 					lines.push(`tool storage: auto (${profiles.length > 0 ? profiles.join(", ") : "none detected"})${suffix}`);
-				} else {
-					lines.push("tool storage: off");
 				}
 				const shellLine = win32ShellStatusLine(pi);
 				if (shellLine !== null) lines.push(shellLine);
@@ -202,6 +217,9 @@ export default function (pi: ExtensionAPI) {
 			},
 		}),
 	);
+	// 手工释放常设授权面（spec §6）：入口是独立 JS（Task 10），win32 之外没有能力 ACE / Low 标签可释放，
+	// 所以只在 win32 注册。有效模式与 /permission 同源（进程级覆盖 > 配置默认）。
+	if (process.platform === "win32") pi.registerCommand("sandbox-release", createSandboxReleaseCommand());
 
 	// 提权审批转发（spec 2026-09-30 §4.5）：子会话 hasUI=false，其提权请求经 broker 路由到父会话弹窗。
 	// broker 挂 globalThis——父子是各自独立的 jiti 实例，模块单例不共享。

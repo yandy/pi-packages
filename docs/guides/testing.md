@@ -5,6 +5,7 @@
 ## 目录
 
 - [通用约定](#通用约定)
+  - [平台门控](#平台门控)
   - [异步等待](#异步等待)
 - [共享模块测试](#共享模块测试)
 - [环境隔离](#环境隔离)
@@ -60,6 +61,24 @@ export default defineConfig({
   }
 }
 ```
+
+### 平台门控
+
+平台要求写在**目录**上，不写在用例上：用例上散落的 `it.skipIf(process.platform …)` 漏一条，就会在另一平台的 CI 上变成假红（看起来像产品缺陷，实际是测试自身的平台假设）。过滤只在 `pi-sandbox/vitest.config.ts` 里写一次（`platformExclude`）：Windows 排除 `tests/posix/**`，其它平台排除 `tests/win32/**`；用例本身不再带平台门控。
+
+| 目录 | 放什么 | 平台过滤 |
+|---|---|---|
+| `tests/unit/` | 跨平台：纯逻辑、注入 `platform` / 依赖的用例 | 两个平台都跑 |
+| `tests/unit/win32/` | win32 后端单测：由 `tests/fixtures/fake-acl.ts` 的假绑定表驱动，不需要真实 Win32 API | 两个平台都跑 |
+| `tests/win32/` | 只有 Windows 才有意义：真实入口进程（spawn `runner.js` / `release.js`）、真实 Win32 API 与 ACL 改写、win32 路径 / 分隔符语义、真机 e2e | 非 Windows 上整目录排除 |
+| `tests/posix/` | 只有 POSIX 才成立：`symlink`、`chmod` 权限位、可执行位与 `XDG_RUNTIME_DIR` 语义 | Windows 上整目录排除 |
+| `tests/fixtures/` | 共享夹具（假 ACL 绑定表、PowerShell 解析） | — |
+
+规则：一个文件的平台假设必须能由它所在目录单独回答；新增平台相关用例时把文件放进对应目录，而不是加 `skipIf`。全部 `tests/**` 里已没有任何按平台跳过的用例；仅存的 `skipIf` 都只对应与平台无关的环境条件（`process.getuid?.() === 0`、confinement runner 不可用、Bun 运行时）。
+
+反例（2026-12，pi-sandbox #327）：一条入口用例留在跨平台文件里、只靠 `it.skipIf` 之外的写法自保，ubuntu 上真的 spawn 了 `release.js`；该入口先解析 Win32 绑定表，非 Windows 上只往 stderr 写签名行、stdout 为空，`JSON.parse("")` 抛错——只有 CI 的 Linux 腿会红，本机 Windows 永远看不到。
+
+另一类只在 Linux 腿暴露的假红：**stub `process.platform` 只改变分支，不改变宿主的路径语义**。用 `withPlatform("win32", …)` 驱动的断言如果依赖探测结果，就会在非 Windows 宿主上失败（探测里的 `path.win32.join` 拿真实 POSIX 临时路径拼出无效路径）；只断言走了哪条分支。反例：`tests/unit/index-smoke.test.ts` 的 `tool storage: auto (uv)` 在 ubuntu 上必红（已改为断言 `auto (` 前缀）。
 
 ### 异步等待
 
@@ -270,9 +289,9 @@ node -e 'const {win32}=require("node:path"); console.log(win32.join("/g","memory
 | 模式 | 参考文件 |
 |------|----------|
 | 文件系统隔离 + 路径注入 | `pi-vision-tools/tests/config.test.ts` |
-| 环境变量 stub + 文件系统隔离 | `pi-sandbox/tests/index-smoke.test.ts` |
+| 环境变量 stub + 文件系统隔离 | `pi-sandbox/tests/unit/index-smoke.test.ts` |
 | Mock `getAgentDir` + 完整 mock | `pi-coding-tools/tests/config.test.ts`、`pi-web-tools/tests/config.test.ts` |
-| `vi.stubEnv("PI_CODING_AGENT_DIR")` 隔离 getAgentDir + `mkdtempSync` 双目录（global/project）隔离 | `pi-sandbox/tests/config.test.ts` |
+| `vi.stubEnv("PI_CODING_AGENT_DIR")` 隔离 getAgentDir + `mkdtempSync` 双目录（global/project）隔离 | `pi-sandbox/tests/unit/config.test.ts` |
 | Stub `PI_CODING_AGENT_DIR` 隔离全局目录（跨平台） | `pi-subagents/tests/config/custom-agents.test.ts` |
 | 双目录隔离（globalDir + projectDir）工具函数 | `pi-subagents/tests/helpers/tmp-settings-dirs.ts` |
 | 共享核心纯函数单测（注入 `env` / `platform` / `cwd`） | `pi-shared/tests/path-exec.test.ts` |

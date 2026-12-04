@@ -17,10 +17,10 @@
  *    registration, and the diagnosis-skill catalog) are NOT faked here; they
  *    live in
  *    `docs/superpowers/verification/2026-10-03-windows-acl-acceptance.md`.
- *  - The `bash` refusal is a pure TypeScript-layer assertion, so it runs on
- *    every platform. It intentionally duplicates the focused assertions in
- *    `tests/confine.test.ts`: this file is the one place that maps spec §10.2
- *    to test cases, and a reader must not have to hunt for it.
+ *  - The `bash` refusal and the denial-guard cases are pure TypeScript-layer
+ *    assertions, so they run on every platform and live in
+ *    `tests/unit/e2e-guards.test.ts`; this file only carries what needs the real
+ *    Win32 API.
  *  - Fixtures live under `os.homedir()`, never under `os.tmpdir()`: releases
  *    before the session temp dir (spec 2026-12-02) granted the REAL `%TEMP%`
  *    as `--temp`, and that grant is inheritable and standing, so on a machine
@@ -38,20 +38,13 @@
  *    checklist records it.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	assertShellAllowed,
-	classifyDenial,
-	classifyRunnerFailure,
-	DENIAL_SIGNATURES,
-	RUNNER_FAILURE_RULES,
-	UnsupportedWindowsShellError,
-} from "../../src/confine";
+import { classifyDenial, classifyRunnerFailure, DENIAL_SIGNATURES, RUNNER_FAILURE_RULES } from "../../src/confine";
 import { canonicalPath, writableRoots } from "../../src/policy";
 import { windowsAclRunnerArgv } from "../../src/runners";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
@@ -62,6 +55,7 @@ import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
 import { resetToolStorageWarnings } from "../../src/tool-storage/materialize";
 
 const RUNNER = fileURLToPath(new URL("../../src/win32/runner.js", import.meta.url));
+const RELEASE = fileURLToPath(new URL("../../src/win32/release.js", import.meta.url));
 const RUNNER_SIGNATURE = "windows-acl-run: ";
 
 /**
@@ -84,13 +78,6 @@ interface RunOverrides {
 	workspace?: string;
 	/** Defaults to `canonicalPath(fixture granted temp)`; the session temp cases pass a directory created directly under the real `%TEMP%`. */
 	temp?: string;
-	/**
-	 * Extra standing grants emitted as `--writable <dir>` after the `--temp`
-	 * value (production order). The runner grants them only in
-	 * `workspace-write`; omitting a previously granted dir proves its standing
-	 * ACE stays inert without the restricting SID (config narrowing).
-	 */
-	writables?: readonly string[];
 	/**
 	 * Defaults to the test process's cwd. The runner inherits its own cwd into
 	 * the child (`runner.js` never chdirs: the workspace is an authorization
@@ -120,7 +107,6 @@ function runConfined(mode: "read-only" | "workspace-write", args: readonly strin
 		overrides.workspace ?? canonicalPath(workspace),
 		"--temp",
 		overrides.temp ?? canonicalPath(grantedTemp),
-		...(overrides.writables ?? []).flatMap((dir) => ["--writable", dir]),
 		"--mode",
 		mode,
 		"--",
@@ -266,6 +252,102 @@ function psLiteral(value: string): string {
 }
 
 /**
+ * `icacls` output for one path: the observable evidence for every label/ACE
+ * assertion below. The well-known names are English on this machine and on CI
+ * (`Mandatory Label\Medium Mandatory Level:(NW)` for an explicit
+ * non-inheritable label, `Mandatory Label\Low Mandatory Level:(OI)(CI)(NW)` for
+ * an inherited one, `S-1-4-…` for a capability ACE, `Everyone:(CI)(DENY)(S,DC)`
+ * for the ambient-delete deny). A non-zero exit fails here with both streams so
+ * the caller's assertion never runs on truncated evidence.
+ */
+function icaclsText(path: string): string {
+	const result = spawnSync("icacls", [path], { encoding: "utf8", windowsHide: true });
+	const streams = `${result.stdout ?? ""}${result.stderr ?? ""}${result.error === undefined ? "" : result.error.message}`;
+	expect(result.status, `icacls ${path} failed (status ${String(result.status)}):\n${streams}`).toBe(0);
+	return result.stdout ?? "";
+}
+
+/** One trimmed `icacls` stdout line per mandatory-label ACE the object carries. */
+function labelLines(text: string): string[] {
+	return text
+		.split(/\r?\n/u)
+		.map((line) => line.trim())
+		.filter((line) => line.includes("Mandatory Label"));
+}
+
+/**
+ * The two label renderings spec §4 distinguishes. The exemption writes exactly
+ * one EXPLICIT, non-inheritable Medium ACE — `(NW)` and no inheritance flag —
+ * while an ordinary entry inherits the grant's Low ACE, and `icacls` marks an
+ * inherited ACE with `(I)`. Pinning the whole line (not a substring) is what
+ * separates "exempt" from "explicit Medium next to an inherited Low" and from
+ * a duplicated Medium ACE.
+ */
+const EXPLICIT_MEDIUM_LABEL = String.raw`Mandatory Label\Medium Mandatory Level:(NW)`;
+const INHERITED_LOW_LABEL = String.raw`Mandatory Label\Low Mandatory Level:(I)(NW)`;
+
+/**
+ * Assert the spec §4 image SACL shape on one path: EXACTLY one label ACE, and
+ * that ACE is the explicit non-inheritable Medium one. An image that also
+ * inherited Low, or that carries the Medium ACE twice, is a different SACL —
+ * array equality rejects both, a substring search would not.
+ */
+function expectExemptImageLabel(path: string): void {
+	const lines = labelLines(icaclsText(path));
+	expect(lines, `${path} must carry exactly one label ACE, the explicit Medium one`).toEqual([EXPLICIT_MEDIUM_LABEL]);
+	expect(lines.join("\n"), `${path} must not keep any Low label`).not.toContain("Low Mandatory Level");
+}
+
+/**
+ * Assert an ordinary entry carries EXACTLY the one inherited Low ACE — an
+ * unlabeled entry, an explicit Low, or an extra label is not the grant's
+ * ordinary result.
+ */
+function expectInheritedLowLabel(path: string, what: string): void {
+	expect(labelLines(icaclsText(path)), `${what} (${path}) must carry exactly the inherited Low label`).toEqual([
+		INHERITED_LOW_LABEL,
+	]);
+}
+
+/**
+ * Whether THIS (Medium integrity) process can open `dir` for FILE_ALL_ACCESS.
+ * The inherited Everyone (CI)(DENY)(S,DC) ACE removes FILE_DELETE_CHILD, which
+ * FILE_ALL_ACCESS includes, so this full open fails with ERROR_ACCESS_DENIED
+ * (5); NO_WRITE_UP does not block a Medium subject from opening a Low object.
+ * Once release removes the inherited deny the open succeeds.
+ * Bound directly through koffi — the two calls this probe needs, nothing else —
+ * because the e2e file must not import the win32 modules by path.
+ */
+/**
+ * The ACL text of a directory, used as the release case's evidence.
+ *
+ * An earlier version probed the deny by opening the directory for
+ * FILE_ALL_ACCESS — but a directory handle requires FILE_FLAG_BACKUP_SEMANTICS,
+ * and a caller holding SeBackupPrivilege (the elevated built-in Administrator
+ * that windows-latest runs as) bypasses the DACL with that flag, so the probe
+ * succeeded there while failing for an ordinary account here. ACL text is
+ * privilege-independent: the inherited capability ACE, the ambient-delete deny
+ * and the Low label are either there or not.
+ */
+function expectAcl(
+	path: string,
+	expectations: { capabilityAce: boolean; ambientDeny: boolean; lowLabel: boolean },
+	when: string,
+): void {
+	const text = icaclsText(path);
+	expect(text.includes("S-1-4-"), `${path} ${when} carry the inherited capability ACE:\n${text}`).toBe(
+		expectations.capabilityAce,
+	);
+	// icacls 的渲染随 Windows 构建变：19045 上是 `Everyone:(CI)(DENY)(S,DC)`，
+	// 26xxx 上是 `(I)(CI)(DENY)(DC)`（没有 S）。只认 DENY 与 DC 两项。
+	const deniesDeleteChild = text.split(/\r?\n/u).some((line) => line.includes("(DENY)") && /\bDC\b/u.test(line));
+	expect(deniesDeleteChild, `${path} ${when} carry the ambient-delete deny:\n${text}`).toBe(expectations.ambientDeny);
+	expect(text.includes("Low Mandatory Level"), `${path} ${when} carry the Low label:\n${text}`).toBe(
+		expectations.lowLabel,
+	);
+}
+
+/**
  * Grandchild probe run inside the confined child: one spawn with `stdio:'pipe'`
  * (creates anonymous pipes — the documented §4.6/§7 EPERM boundary) and one
  * with `stdio:'ignore'` (no pipe — must still work). The probe reports the raw
@@ -283,14 +365,14 @@ process.stdout.write(JSON.stringify({
 }) + "\\n");
 `;
 
-// Fixtures are inside the Windows-only describe: the non-Windows bash-refusal
-// case below must not touch the filesystem.
+// Fixtures are inside the Windows-only describe; the all-platform guards live in
+// tests/unit/e2e-guards.test.ts.
 let root = "";
 let workspace = "";
 /** The privately granted temp root; the workspace is disjoint from it. */
 let grantedTemp = "";
 
-describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runner)", () => {
+describe("windows-acl end-to-end (real runner)", () => {
 	beforeEach(() => {
 		// The fixture root must be outside the real `%TEMP%` (see fixtureBaseDir):
 		// assert it loudly rather than let a re-run inherit the standing temp
@@ -344,40 +426,166 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		expectHostFileNotCreated(target);
 	});
 
-	it("extra writable dirs: granted dir accepts a write, dropping it from the config denies", { timeout: E2E_TIMEOUT }, () => {
-		const extra = mkdtempSync(join(homedir(), "sbx-e2e-extra-"));
-		try {
-			const seam = windowsAclRunnerArgv(
-				{
-					mode: "workspace-write",
-					workspaceRoot: canonicalPath(workspace),
-					tempRoot: canonicalPath(grantedTemp),
-					extraRoots: [canonicalPath(extra)],
-				},
-				{ node: process.execPath, runner: RUNNER },
-			);
-			expect(seam.slice(seam.indexOf("--writable"))).toEqual(["--writable", canonicalPath(extra), "--mode", "workspace-write"]);
+	it("extra writable dirs: the seam emits no --writable and the confined command is denied", { timeout: E2E_TIMEOUT }, () => {
+		// The windows-acl seam grants no configured extra root (spec §3): a single
+		// `--writable` would spread the Low label outside the workspace, so the argv
+		// layer refuses to emit it and the confined command is simply denied.
+		const extra = join(root, "extra-writable");
+		mkdirSync(extra);
+		const seam = windowsAclRunnerArgv(
+			{
+				mode: "workspace-write",
+				workspaceRoot: canonicalPath(workspace),
+				tempRoot: canonicalPath(grantedTemp),
+				extraRoots: [canonicalPath(extra)],
+			},
+			{ node: process.execPath, runner: RUNNER },
+		);
+		expect(seam, `the windows-acl seam must not emit a --writable root: ${seam.join(" ")}`).not.toContain("--writable");
 
-			const grantedTarget = join(extra, "extra-written.txt");
-			const granted = runConfined(
-				"workspace-write",
-				nodeScript("require('node:fs').writeFileSync(process.argv[1], 'ok')", [grantedTarget]),
-				{ writables: [canonicalPath(extra)] },
-			);
-			expect(granted.status, granted.stderr).toBe(0);
-			expect(readFileSync(grantedTarget, "utf8")).toBe("ok");
+		const target = join(extra, "denied.txt");
+		const denied = runConfined(
+			"workspace-write",
+			nodeScript("require('node:fs').writeFileSync(process.argv[1], 'x')", [target]),
+		);
+		expectDenied(denied);
+		expectDenialDialect(denied);
+		expectHostFileNotCreated(target);
+		// The directory was never granted: no capability ACE and no Low label
+		// reached it, so the denial above is the boundary, not a narrowed config.
+		expect(icaclsText(extra), `${extra} must never carry a capability ACE`).not.toContain("S-1-4-");
+	});
 
-			// 同一目录、不带 --writable：常驻 ACE 必须保持惰性（配置收窄立即生效）。
-			const afterTarget = join(extra, "extra-after.txt");
-			const denied = runConfined("workspace-write", nodeScript("require('node:fs').writeFileSync(process.argv[1], 'x')", [afterTarget]), {});
-			expectDenied(denied);
-			expectHostFileNotCreated(afterTarget);
-		} finally {
-			// Grants rewrote this dir's ACL (Low label + capability ACE); recursive
-			// deletes there hit transient Windows sharing/handle races, so retry like
-			// the suite's afterEach does for `root`.
-			rmSync(extra, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-		}
+	it("keeps multi-hard-link images at Medium while the rest of the tree inherits Low", { timeout: E2E_TIMEOUT }, () => {
+		// A multi-hard-link process image must stay Medium: the store side of the
+		// hard link is the SAME file object, so lowering the workspace copy would
+		// run that store copy at Low OUTSIDE the sandbox. The grant therefore labels
+		// every such image explicitly Medium BEFORE it propagates its inheritable
+		// Low one, and the explicit label survives.
+		const store = join(root, "store");
+		const bin = join(workspace, "node_modules", ".bin");
+		mkdirSync(bin, { recursive: true });
+		mkdirSync(store);
+		copyFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), join(store, "tool.exe"));
+		linkSync(join(store, "tool.exe"), join(bin, "tool.exe"));
+		// A multi-hard-link file that is NOT an image: only images set a process's
+		// integrity level, so it must inherit the ordinary Low label.
+		writeFileSync(join(store, "shared.dat"), "shared");
+		linkSync(join(store, "shared.dat"), join(bin, "shared.dat"));
+		writeFileSync(join(bin, "plain.txt"), "plain");
+
+		const image = join(bin, "tool.exe");
+		const first = runConfined("workspace-write", nodeScript("process.exit(0);"));
+		expect(first.status, first.stderr).toBe(0);
+		// Every candidate was exempted: the non-fatal line only appears when one
+		// could not be labeled.
+		expect(first.stderr, `no exemption should fail here:\n${first.stderr}`).not.toContain("windows-acl-label:");
+		// The store side is the same file object seen through the other hard link, so
+		// the exemption has to be visible through BOTH spellings.
+		expectExemptImageLabel(image);
+		expectExemptImageLabel(join(store, "tool.exe"));
+		// Everything else inherits the grant's Low label — including the
+		// multi-hard-link file that is not an image. The inherited Low ACE on a FILE
+		// is `(I)(NW)` (no OI/CI: those are directory-inheritance flags).
+		expectInheritedLowLabel(join(bin, "plain.txt"), "a plain file");
+		expectInheritedLowLabel(join(bin, "shared.dat"), "a multi-link non-image");
+
+		// Writing the Medium image from the Low child is denied by the label, not by
+		// the DACL: the same directory accepts the neighbour write below. Only the
+		// write is asserted: deleting a Medium-labelled file from a Low token is
+		// denied on Windows 10 (19045) but allowed on 26xxx builds (the delete is
+		// authorized through the Low parent's DELETE_CHILD right there), so a
+		// delete assertion would encode one build's mandatory-policy behaviour.
+		// The containment difference is recorded as a known limitation instead.
+		const originalBytes = readFileSync(image);
+		const denied = runConfined(
+			"workspace-write",
+			nodeScript(
+				"const fs = require('node:fs'); try { fs.writeFileSync(process.argv[1], 'x'); console.log('ALLOWED'); } catch (error) { console.log('DENIED ' + error.code); console.error(error.message); process.exit(1); }",
+				[image],
+			),
+		);
+		expect(denied.stdout, `the confined write must be denied; child output:\n${denialText(denied)}`).toContain("DENIED");
+		expectDenied(denied);
+		expectDenialDialect(denied);
+		expect(existsSync(image), `${image} must survive`).toBe(true);
+		expect(
+			readFileSync(image).equals(originalBytes),
+			`${image} must keep its bytes: the confined write must not land`,
+		).toBe(true);
+
+		const neighbor = join(bin, "neighbor.txt");
+		const allowed = runConfined(
+			"workspace-write",
+			nodeScript("require('node:fs').writeFileSync(process.argv[1], 'ok')", [neighbor]),
+		);
+		expect(allowed.status, allowed.stderr).toBe(0);
+		expect(readFileSync(neighbor, "utf8")).toBe("ok");
+
+		// A second run re-applies nothing (the exact triple already stands), so the
+		// exemption walk does not run again and the image is still Medium.
+		const second = runConfined("workspace-write", nodeScript("process.exit(0);"));
+		expect(second.status, second.stderr).toBe(0);
+		expect(second.stderr, `a standing grant must not re-report exemptions:\n${second.stderr}`).not.toContain(
+			"windows-acl-label:",
+		);
+		// The exact-skip path must leave the whole shape intact, not merely keep a
+		// Medium substring: repeat the full label assertion for every entry.
+		expectExemptImageLabel(image);
+		expectExemptImageLabel(join(store, "tool.exe"));
+		expectInheritedLowLabel(join(bin, "plain.txt"), "a plain file");
+		expectInheritedLowLabel(join(bin, "shared.dat"), "a multi-link non-image");
+	});
+
+	it("release.js restores a granted root and refuses a directory that was never granted", { timeout: E2E_TIMEOUT }, () => {
+		const child = join(workspace, "child");
+		mkdirSync(child);
+		writeFileSync(join(child, "file.txt"), "x");
+		const granted = runConfined("workspace-write", nodeScript("process.exit(0);"));
+		expect(granted.status, granted.stderr).toBe(0);
+		expect(icaclsText(workspace)).toContain("S-1-4-");
+		expectAcl(child, { capabilityAce: true, ambientDeny: true, lowLabel: true }, "must, before the release,");
+
+		const outside = join(root, "outside");
+		mkdirSync(outside);
+		const outsideBefore = icaclsText(outside);
+
+		const released = spawnSync(process.execPath, [RELEASE, workspace], {
+			encoding: "utf8",
+			timeout: SPAWN_TIMEOUT,
+			windowsHide: true,
+		});
+		expect(released.status, released.stderr).toBe(0);
+		expect(JSON.parse(released.stdout.trim())).toEqual({
+			path: canonicalPath(workspace),
+			capabilityAcesRemoved: 1,
+			denyAceRemoved: true,
+			residualLow: 0,
+			residualAces: 0,
+			unopenable: 0,
+			unopenablePaths: [],
+		});
+		const after = icaclsText(workspace);
+		expect(after, `${workspace} must lose the capability ACE`).not.toContain("S-1-4-");
+		expect(after, `${workspace} must lose the ambient-delete deny`).not.toContain("(DENY)(S,DC)");
+		expect(after, `${workspace} must end at an explicit Medium label`).toContain("Medium Mandatory Level:(NW)");
+		expect(icaclsText(child), `${child} must lose the inherited capability ACE`).not.toContain("S-1-4-");
+		expect(icaclsText(child), `${child} must lose the inherited Low label`).not.toContain("Low Mandatory Level");
+		expectAcl(child, { capabilityAce: false, ambientDeny: false, lowLabel: false }, "must not, after the release,");
+
+		// A directory this package never granted is refused, and inspecting it is
+		// the only thing that happens to it.
+		const refused = spawnSync(process.execPath, [RELEASE, outside], {
+			encoding: "utf8",
+			timeout: SPAWN_TIMEOUT,
+			windowsHide: true,
+		});
+		expect(refused.status, refused.stderr).toBe(1);
+		expect(JSON.parse(refused.stdout.trim())).toEqual({
+			path: canonicalPath(outside),
+			error: "not a sandbox authorization root",
+		});
+		expect(icaclsText(outside)).toBe(outsideBefore);
 	});
 
 	function toolStoragePowerShell(enabled: boolean) {
@@ -432,7 +640,7 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		return { local, write };
 	}
 
-	it("tool storage: pnpm store and named locks are writable without opening LocalAppData", { timeout: E2E_TIMEOUT }, async () => {
+	it("tool storage: store and named locks are denied on windows-acl and never granted", { timeout: E2E_TIMEOUT }, async () => {
 		const fixture = toolStoragePowerShell(true);
 		const roots = [
 			join(fixture.local, "pnpm", "store"),
@@ -440,15 +648,18 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 				.map((name) => join(fixture.local, name)),
 		];
 		for (const storage of roots) {
+			// Keep the parent present so this is an ACL denial, not an ENOENT
+			// classification gap.
+			mkdirSync(storage, { recursive: true });
 			const target = join(storage, "probe.txt");
 			await fixture.write(target);
-			expect(readFileSync(target, "utf8")).toBe("ok");
+			expectHostFileNotCreated(target);
+			// windows-acl grants no tool storage (spec §3), so the directory was never
+			// touched: no capability ACE and no inherited Low label.
+			const acl = icaclsText(storage);
+			expect(acl, `${storage} must never carry a capability ACE`).not.toContain("S-1-4-");
+			expect(acl, `${storage} must never carry a Low label`).not.toContain("Low Mandatory Level");
 		}
-		const outside = join(fixture.local, "not-pnpm");
-		mkdirSync(outside);
-		const target = join(outside, "denied.txt");
-		await fixture.write(target);
-		expectHostFileNotCreated(target);
 	});
 
 	it("tool storage: toolStorage=false keeps the same store write denied", { timeout: E2E_TIMEOUT }, async () => {
@@ -771,53 +982,5 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		// grandchild must also prove the boundary is the pipe, not a broken spawn.
 		expect(report.ignoredErrorCode, `ignore-stdio grandchild failed: ${line}`).toBeNull();
 		expect(report.ignoredStatus).toBe(0);
-	});
-});
-
-/**
- * Runs everywhere: guards the assertion helper itself. The Windows-only case
- * proves the overlap with a real Win32 failure; this forged one pins it on
- * every platform and on hosts whose messages are localized (where the real
- * failure's text carries no dialect at all).
- */
-describe("windows-acl denial assertion guard (all platforms)", () => {
-	it("refuses a runner failure whose Win32 message carries a denial dialect", () => {
-		const forged: ConfinedResult = {
-			status: 127,
-			stdout: "",
-			stderr: `${RUNNER_SIGNATURE}Win32 CreateProcessAsUserW failed (5): Access is denied. [command: C:\\nope, cwd: C:\\nope]\n`,
-		};
-		expect(() => expectDenied(forged)).toThrowError(/runner failure is never a denial/u);
-	});
-});
-
-/**
- * Runs everywhere: `assertShellAllowed` is a pure function of the injected
- * platform, and the refusal contract (fail-closed, powershell-only guidance) is
- * part of spec §10.2. Kept here rather than only in tests/confine.test.ts so the
- * §10.2 mapping is complete in one file.
- */
-describe("windows-acl bash refusal (TypeScript layer, all platforms)", () => {
-	it("refuses bash in both win32 confined modes with powershell-only guidance", () => {
-		expect(() => assertShellAllowed("bash", "win32", "workspace-write")).toThrowError(UnsupportedWindowsShellError);
-		expect(() => assertShellAllowed("bash", "win32", "read-only")).toThrowError(UnsupportedWindowsShellError);
-		let message = "";
-		try {
-			assertShellAllowed("bash", "win32", "workspace-write");
-		} catch (error) {
-			message = error instanceof Error ? error.message : String(error);
-		}
-		expect(message).toContain("powershell tool only");
-		expect(message).toContain("the command was NOT executed");
-		expect(message).toContain(
-			"pi-sandbox confines Windows commands through the powershell tool only; use the powershell tool instead of bash — the command was NOT executed.",
-		);
-		expect(message).not.toContain("-bash");
-		expect(message).not.toContain("defaultTools");
-		// danger-full-access is the documented escape hatch; other platforms and
-		// the powershell shell are unaffected.
-		expect(() => assertShellAllowed("bash", "win32", "danger-full-access")).not.toThrow();
-		expect(() => assertShellAllowed("bash", "linux", "workspace-write")).not.toThrow();
-		expect(() => assertShellAllowed("powershell", "win32", "workspace-write")).not.toThrow();
 	});
 });

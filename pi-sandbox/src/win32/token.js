@@ -246,7 +246,7 @@ export function createRestrictedToken(api, currentToken, logonSid, writeSids, kn
 	const tokenSlot = allocPtrSlot();
 	const created = api.createRestrictedToken(
 		currentToken,
-		abi.DISABLE_MAX_PRIVILEGE | abi.LUA_TOKEN | abi.WRITE_RESTRICTED,
+		abi.DISABLE_MAX_PRIVILEGE | abi.WRITE_RESTRICTED,
 		0,
 		null, // no SIDs disabled
 		0,

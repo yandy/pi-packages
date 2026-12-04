@@ -183,3 +183,24 @@ export function assertGrantRootsDisjoint(workspaceRoot, tempRoot) {
 		);
 	}
 }
+
+/**
+ * Whether a decoded SID is one of this package's three capability shapes:
+ * authority 4 with either two sub-authorities (workspace SID) or three whose
+ * last value is 1 (temp SID) or 2 (extra writable root SID). The caller decodes
+ * with `ffi.decodeSidAt`. Any other authority (including the integrity label
+ * authority 16 and well-known SIDs) and any other sub-authority count or
+ * suffix is rejected, so a capability ACE can be told apart from an unrelated
+ * ACE naming the same directory.
+ * @param {{authority: bigint, subAuthorities: number[]}} sid - decoded SID
+ *   fields.
+ * @returns {boolean} true for the workspace, temp, and extra shapes.
+ */
+export function isCapabilitySidShape({ authority, subAuthorities }) {
+	// Capability SIDs are S-1-4-...; each capability keeps the 1/2 domain
+	// separator its derivation (`tempWriteSid`/`extraWriteSid`) appends.
+	if (authority !== 4n) return false;
+	if (subAuthorities.length === 2) return true;
+	if (subAuthorities.length !== 3) return false;
+	return subAuthorities[2] === 1 || subAuthorities[2] === 2;
+}

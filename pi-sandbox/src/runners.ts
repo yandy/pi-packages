@@ -18,6 +18,33 @@ export type SandboxEnforcement = "full" | "partial";
 export type RunnerKind = "bwrap" | "landlock" | "seatbelt" | "windows-acl";
 export type SelectedRunner = { runner: RunnerKind; enforcement: SandboxEnforcement } | { runner: "unavailable" };
 
+/**
+ * 额外可写根的授予能力（spec §3）。判定输入有两个：授予面（进程 argv / 围栏）与本包在
+ * 该面上的策略（按 runner 种类声明一次）。windows-acl 两侧都不授予内置工具存储：共享存储上的
+ * Low 完整性标签会沿目录传播，把沙箱外的可执行文件一起打上标签。
+ */
+export interface ExtraRootCapability {
+	toolStorage: boolean;
+	configuredDirs: boolean;
+}
+
+const ALL_EXTRA_ROOTS: ExtraRootCapability = { toolStorage: true, configuredDirs: true };
+
+/** 进程侧（受限命令的 runner argv）能拿到哪些额外根。自定义 runner 不在链上，按 bwrap 行。 */
+export const PROCESS_EXTRA_ROOTS: Record<RunnerKind, ExtraRootCapability> = {
+	bwrap: ALL_EXTRA_ROOTS,
+	landlock: ALL_EXTRA_ROOTS,
+	seatbelt: ALL_EXTRA_ROOTS,
+	// argv 里一条 --writable 就会让 runner 在工作区外打 Low 标签，所以一条都不输出。
+	"windows-acl": { toolStorage: false, configuredDirs: false },
+};
+
+/** 围栏侧（进程内 write/edit 的路径检查）能拿到哪些额外根：配置目录保留，内置存储不授予。 */
+export const FENCE_EXTRA_ROOTS: Record<RunnerKind, ExtraRootCapability> = {
+	...PROCESS_EXTRA_ROOTS,
+	"windows-acl": { toolStorage: false, configuredDirs: true },
+};
+
 export interface RunnerPolicy {
 	mode: ConfinedSandboxMode;
 	workspaceRoot: string;
@@ -243,10 +270,11 @@ function probeRunner(kind: RunnerKind, probeTimeoutMs: number, hooks: RunnerHook
 }
 
 /** win32 runner 的前缀：node + 包内 runner.js + 授权根/模式；'--' 与命令 argv 由 confine 拼接。
- * `--temp` 是会话 temp 根（spec 2026-12-02 §8）——与 fs 围栏同一个根，由 confine canonical 化后传入。 */
+ * `--temp` 是会话 temp 根（spec 2026-12-02 §8）——与 fs 围栏同一个根，由 confine canonical 化后传入。
+ * `--writable` 经进程侧能力表过滤：windows-acl 不授予任何额外根（spec §3），拒绝在 argv 层兑现。 */
 export function windowsAclRunnerArgv(policy: RunnerPolicy, availability: { node: string; runner: string }): string[] {
 	const args = [availability.node, availability.runner, "--workspace", policy.workspaceRoot, "--temp", policy.tempRoot];
-	if (policy.mode === "workspace-write") {
+	if (policy.mode === "workspace-write" && PROCESS_EXTRA_ROOTS["windows-acl"].configuredDirs) {
 		for (const dir of policy.extraRoots ?? []) args.push("--writable", dir);
 	}
 	args.push("--mode", policy.mode);

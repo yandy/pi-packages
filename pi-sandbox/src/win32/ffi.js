@@ -33,6 +33,12 @@ const require = createRequire(import.meta.url);
 const FORMAT_MESSAGE_FROM_SYSTEM = 0x00001000;
 /** FormatMessageW flag keeping %1-style insert sequences untouched. */
 const FORMAT_MESSAGE_IGNORE_INSERTS = 0x00000200;
+/** Extended-length path prefix (`\\?\C:\...`) the handle-based file APIs accept. */
+const NT_PATH_PREFIX = "\\\\?\\";
+/** Extended-length UNC prefix: `\\?\UNC\server\share` spells `\\server\share`. */
+const NT_UNC_PREFIX = "\\\\?\\UNC\\";
+/** Device path prefix (`\\.\C:`), passed through untouched like the NT prefix. */
+const DEVICE_PATH_PREFIX = "\\\\.\\";
 
 let cachedKoffi;
 
@@ -127,6 +133,46 @@ export function processInformationType() {
  */
 export function isNullPtr(value) {
 	return value === null || value === undefined || value === 0n;
+}
+
+/**
+ * Run every cleanup step even when an earlier step throws. The result carries
+ * the FIRST cleanup failure; callers with an in-flight body error ignore it
+ * and rethrow that original error, while otherwise throwing `result.error`.
+ * @param {Array<() => void>} steps - ordered cleanup operations.
+ * @returns {{failed: boolean, error?: unknown}} the first failure, if any.
+ */
+export function runCleanupSteps(steps) {
+	let failed = false;
+	let error;
+	for (const step of steps) {
+		try {
+			step();
+		} catch (caught) {
+			if (!failed) {
+				failed = true;
+				error = caught;
+			}
+		}
+	}
+	return { failed, error };
+}
+
+/**
+ * LocalFree one owned allocation and clear its owner ONLY after a successful
+ * free. A throwing binding or a non-NULL LocalFree result leaves ownership in
+ * place for an outer cleanup pass; a successful free clears it so that pass
+ * cannot double free. NULL owns nothing and is ignored.
+ * @param {object} api - active Win32 binding table.
+ * @param {bigint|null|undefined} pointer - allocation to release.
+ * @param {() => void} clear - clears the caller's owning variable or slot.
+ * @param {string} detail - operation context for a Win32 error.
+ */
+export function freeLocalAllocation(api, pointer, clear, detail) {
+	if (isNullPtr(pointer)) return;
+	const freed = api.localFree(pointer);
+	if (!isNullPtr(freed)) throwLastError(api, "LocalFree", detail);
+	clear();
 }
 
 /**
@@ -227,12 +273,94 @@ export function decodeUint32At(ptr, offset) {
 }
 
 /**
+ * Copy a raw byte range out of native memory.
+ * @param {bigint|Buffer} ptr - native pointer (or Buffer koffi decodes as one).
+ * @param {number} offset - byte offset of the first byte.
+ * @param {number} length - byte count to copy.
+ * @returns {Buffer} a copy, so later frees of `ptr` cannot invalidate it.
+ */
+export function decodeBytes(ptr, offset, length) {
+	return Buffer.from(requireKoffi().decode(ptr, offset, "uint8", length));
+}
+
+/**
+ * Decode a SID record without allocating a string form.
+ * Layout: Revision@0, SubAuthorityCount@1, a 48-bit big-endian identifier
+ * authority@2, then one little-endian uint32 sub-authority per count@8.
+ * @param {bigint|Buffer} ptr - native buffer holding the SID.
+ * @param {number} offset - SID byte offset inside `ptr`.
+ * @returns {{revision: number, authority: bigint, subAuthorities: number[]}}
+ *   the decoded fields.
+ * @throws {RangeError} when the sub-authority count exceeds
+ *   `SID_MAX_SUB_AUTHORITIES` (a malformed record; reading on would go past
+ *   any valid SID).
+ */
+export function decodeSidAt(ptr, offset) {
+	const revision = decodeUint8At(ptr, offset);
+	const count = decodeUint8At(ptr, offset + 1);
+	if (count > abi.SID_MAX_SUB_AUTHORITIES) {
+		throw new RangeError(`SID sub-authority count ${count} exceeds the maximum of ${abi.SID_MAX_SUB_AUTHORITIES}`);
+	}
+	let authority = 0n;
+	for (let index = 0; index < 6; index += 1) {
+		authority = (authority << 8n) | BigInt(decodeUint8At(ptr, offset + 2 + index));
+	}
+	const subAuthorities = [];
+	for (let index = 0; index < count; index += 1) {
+		subAuthorities.push(decodeUint32At(ptr, offset + 8 + index * 4));
+	}
+	return { revision, authority, subAuthorities };
+}
+
+/**
  * Encode a uint32 into an allocated slot.
  * @param {bigint} slot - slot allocated by `allocUint32`.
  * @param {number} value - unsigned value to store.
  */
 export function encodeUint32(slot, value) {
 	requireKoffi().encode(slot, "uint32", value);
+}
+
+/**
+ * Copy a Buffer into native memory.
+ * @param {bigint|Buffer} ptr - native destination pointer.
+ * @param {Buffer} buffer - bytes to write at the start of `ptr`.
+ */
+export function encodeBytes(ptr, buffer) {
+	requireKoffi().encode(ptr, "uint8", buffer, buffer.length);
+}
+
+/**
+ * Spell a path for the handle-based Win32 calls with the extended-length
+ * prefix. The path-based `GetNamedSecurityInfoW`/`SetNamedSecurityInfoW` do
+ * not accept `\\?\` and stop at MAX_PATH; long paths can only be reached
+ * through the handle-based calls (`CreateFileW` + `Get/SetSecurityInfo`),
+ * which is why this module needs the NT spelling.
+ * Drive-letter paths gain `\\?\`, UNC paths (`\\server\share\...`) become
+ * `\\?\UNC\server\share\...`, and a path already spelled `\\?\` or `\\.\`
+ * is returned unchanged. Off win32 this is the identity.
+ * @param {string} path - absolute Windows path.
+ * @returns {string} the extended-length spelling.
+ */
+export function toNtPath(path) {
+	if (process.platform !== "win32") return path;
+	if (path.startsWith(NT_PATH_PREFIX) || path.startsWith(DEVICE_PATH_PREFIX)) return path;
+	if (path.startsWith("\\\\")) return `${NT_UNC_PREFIX}${path.slice(2)}`;
+	return `${NT_PATH_PREFIX}${path}`;
+}
+
+/**
+ * Turn an extended-length spelling back into the ordinary Win32 path, so
+ * messages show the user's spelling instead of `\\?\...`. Off win32 this is
+ * the identity.
+ * @param {string} path - path spelled for the handle APIs.
+ * @returns {string} the ordinary Win32 spelling.
+ */
+export function fromNtPath(path) {
+	if (process.platform !== "win32") return path;
+	if (path.startsWith(NT_UNC_PREFIX)) return `\\\\${path.slice(NT_UNC_PREFIX.length)}`;
+	if (path.startsWith(NT_PATH_PREFIX)) return path.slice(NT_PATH_PREFIX.length);
+	return path;
 }
 
 /**
@@ -367,6 +495,22 @@ function allBindings(kernel32, advapi32, bind) {
 			PPVOID,
 			PPVOID,
 			PPVOID,
+		]),
+		getSecurityInfo: bind(advapi32, "GetSecurityInfo", "uint32", [
+			PVOID,
+			"int",
+			"uint32",
+			PPVOID,
+			PPVOID,
+			PPVOID,
+			PPVOID,
+			PPVOID,
+		]),
+		setSecurityInfo: bind(advapi32, "SetSecurityInfo", "uint32", [PVOID, "int", "uint32", PVOID, PVOID, PVOID, PVOID]),
+		getSecurityDescriptorControl: bind(advapi32, "GetSecurityDescriptorControl", "int", [
+			PVOID,
+			koffi.pointer("uint16"),
+			PUINT32,
 		]),
 		getTempPathW: bind(kernel32, "GetTempPathW", "uint32", ["uint32", PVOID]),
 		createFileW: bind(kernel32, "CreateFileW", PVOID, ["str16", "uint32", "uint32", PVOID, "uint32", "uint32", PVOID]),

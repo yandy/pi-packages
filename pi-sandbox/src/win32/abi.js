@@ -13,6 +13,14 @@
  * The reference values were verified against MinGW headers by
  * packages/sandbox/sandbox-windows-acl/verify/abi-probe.cpp (printf probe plus
  * static_asserts) on the x64 ABI. Do not recompute them here.
+ *
+ * The constants added afterwards for the handle, descriptor, label and DACL
+ * work come straight from the Windows headers (winnt.h, winbase.h) and are not
+ * part of that port or its probe: WinMediumLabelSid, MANDATORY_LABEL_AUTHORITY,
+ * INTEGRITY_LOW_RID, INTEGRITY_MEDIUM_RID, READ_CONTROL, WRITE_OWNER,
+ * FILE_SHARE_DELETE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
+ * FILE_FLAG_OPEN_REPARSE_POINT, INHERITED_ACE, SE_DACL_PROTECTED,
+ * PROTECTED_DACL_SECURITY_INFORMATION.
  * @module
  */
 
@@ -43,8 +51,6 @@ export const TokenIntegrityLevel = 25;
 
 /** CreateRestrictedToken flag that disables maximum privileges. */
 export const DISABLE_MAX_PRIVILEGE = 0x1;
-/** CreateRestrictedToken limited-user flag. */
-export const LUA_TOKEN = 0x4;
 /** Restrict write access to the listed restricting SIDs. */
 export const WRITE_RESTRICTED = 0x8;
 
@@ -52,6 +58,15 @@ export const WRITE_RESTRICTED = 0x8;
 
 /** Standard-rights portion excluded from the write capability grant. */
 export const STANDARD_RIGHTS_WRITE = 0x00020000;
+/**
+ * Right to read an object's security descriptor. Shares the value of
+ * {@link STANDARD_RIGHTS_WRITE}; the two are separate names because they mean
+ * different things (the handle label path needs the read right, the grant mask
+ * excludes the write standard-rights bit).
+ */
+export const READ_CONTROL = 0x00020000;
+/** Right to change an object's owner (the handle label path needs it). */
+export const WRITE_OWNER = 0x00080000;
 /** Generic file write access bits. */
 export const FILE_GENERIC_WRITE = 0x00120116;
 /** Delete or rename an object. */
@@ -77,6 +92,14 @@ export const GENERIC_WRITE = 0x40000000;
 export const WinWorldSid = 1;
 /** WELL_KNOWN_SID_TYPE value for the Low mandatory level (S-1-16-4096). */
 export const WinLowLabelSid = 66;
+/** WELL_KNOWN_SID_TYPE value for the Medium mandatory level (S-1-16-8192). */
+export const WinMediumLabelSid = 67;
+/** SID identifier authority of every integrity label (S-1-16-...). */
+export const MANDATORY_LABEL_AUTHORITY = 16;
+/** Integrity RID of the Low mandatory level (S-1-16-4096). */
+export const INTEGRITY_LOW_RID = 0x1000;
+/** Integrity RID of the Medium mandatory level (S-1-16-8192). */
+export const INTEGRITY_MEDIUM_RID = 0x2000;
 
 // --- ACL, ACE, and security information ---
 
@@ -84,6 +107,11 @@ export const WinLowLabelSid = 66;
 export const DACL_SECURITY_INFORMATION = 0x00000004;
 /** SECURITY_INFORMATION flag selecting the mandatory integrity label. */
 export const LABEL_SECURITY_INFORMATION = 0x00000010;
+/**
+ * SECURITY_INFORMATION flag keeping the DACL's current protected state when
+ * the DACL is set; without it a protected DACL would start inheriting again.
+ */
+export const PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
 /** SE_OBJECT_TYPE value for filesystem objects. */
 export const SE_FILE_OBJECT = 1;
 /** ACE type for an allowed-access entry. */
@@ -103,6 +131,10 @@ export const SYSTEM_MANDATORY_LABEL_NO_WRITE_UP = 0x00000001;
 export const SUB_CONTAINERS_AND_OBJECTS_INHERIT = 0x3;
 /** ACE inheritance flag for child containers only (directories; files do not inherit). */
 export const CONTAINER_INHERIT_ACE = 0x2;
+/** ACE flag marking an entry placed by inheritance from the parent, not set explicitly on the object. */
+export const INHERITED_ACE = 0x10;
+/** Security-descriptor control flag marking the DACL as protected from inheritance. */
+export const SE_DACL_PROTECTED = 0x1000;
 /** ACL revision accepted by InitializeAcl and AddMandatoryAce. */
 export const ACL_REVISION = 2;
 /** LocalAlloc flag selecting zero-initialized fixed memory (LMEM_FIXED | LMEM_ZEROINIT). */
@@ -157,8 +189,16 @@ export const MANDATORY_ACE_OVERHEAD = 8;
 export const FILE_SHARE_READ = 0x00000001;
 /** CreateFile share-write flag. */
 export const FILE_SHARE_WRITE = 0x00000002;
+/** CreateFile share-delete flag (permits concurrent delete/rename opens). */
+export const FILE_SHARE_DELETE = 0x00000004;
 /** CreateFile disposition that opens or creates the file. */
 export const OPEN_ALWAYS = 4;
+/** CreateFile disposition that opens the file only when it already exists. */
+export const OPEN_EXISTING = 3;
+/** CreateFile flag allowing a handle on a directory (and a backup-style open). */
+export const FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+/** CreateFile flag opening the reparse point itself instead of its target. */
+export const FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
 /** LockFileEx exclusive-lock flag. */
 export const LOCKFILE_EXCLUSIVE_LOCK = 0x2;
 /** Successful Win32 status code. */

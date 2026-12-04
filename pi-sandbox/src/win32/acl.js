@@ -8,7 +8,7 @@
  * Each grant applies three edits in ONE SetNamedSecurityInfoW call: the
  * capability-SID allow ACE, a Deny ACE that removes the ambient
  * `FILE_DELETE_CHILD` right from the world SID, and a Low no-write-up
- * mandatory label ({@link buildLowLabelAcl}). The deny is what keeps one
+ * mandatory label ({@link buildLabelAcl}). The deny is what keeps one
  * granted root out of another's reach: Windows also authorizes a delete from
  * the parent directory's `FILE_DELETE_CHILD` right, which the token's
  * write-restricted intersection does not reach, and every granted root carries
@@ -19,10 +19,11 @@
  * LockFileEx lock (see {@link withPathLock}) so concurrent sandbox instances
  * cannot clobber each other's ACEs.
  *
- * This package only GRANTS, never revokes: the capability ACEs are standing
- * (the spec's ruling), so the reference's revoke path (revokeWrite, the
- * foreign-grant probe, and the label clear/keep decision) is deliberately not
- * ported.
+ * Grants never revoke automatically: the capability ACEs are standing for the
+ * confinement session's later commands. The separate manual release entry
+ * reuses these byte primitives; the reference's automatic revoke path
+ * (revokeWrite, the foreign-grant probe, and its label clear/keep decision) is
+ * deliberately not ported.
  *
  * Plain ESM JavaScript on purpose: the runner entry executes in a standalone
  * node process and Node refuses TypeScript type-stripping inside node_modules,
@@ -41,10 +42,13 @@ import { dirname, join } from "node:path";
 import {
 	allocOverlapped,
 	allocPtrSlot,
+	decodeBytes,
 	decodePtr,
+	decodeSidAt,
 	decodeUint8At,
 	decodeUint16At,
 	decodeUint32At,
+	encodeBytes,
 	getTempPath,
 	isInvalidHandle,
 	isNullPtr,
@@ -54,6 +58,16 @@ import {
 	throwWin32,
 } from "./ffi.js";
 import * as abi from "./abi.js";
+import { isCapabilitySidShape } from "./sid.js";
+
+/** Bytes an ACE spends before its inline SID: ACE_HEADER plus the access mask. */
+const ACE_SID_OFFSET = 8;
+
+/** Smallest sound AceSize: the fixed fields above plus an empty eight-byte SID. */
+const MIN_ACE_SIZE = ACE_SID_OFFSET + 8;
+
+/** Upper bound on a plausible AclSize; anything larger is a corrupt header. */
+const MAX_ACL_SIZE = 1_048_576;
 
 /**
  * Pack one EXPLICIT_ACCESS_W (48 bytes, layout verified by abi-probe.cpp):
@@ -167,7 +181,7 @@ export function withPathLock(api, path, action) {
  * @returns {{oldAcl: bigint|null, labelAcl: bigint|null, descriptor: bigint|null}} the current explicit
  *   DACL and label ACL (null when the directory carries none) plus their owning descriptor.
  */
-function readCurrentSecurity(api, path) {
+export function readCurrentSecurity(api, path) {
 	const ownerSlot = allocPtrSlot();
 	const groupSlot = allocPtrSlot();
 	const daclSlot = allocPtrSlot();
@@ -188,39 +202,41 @@ function readCurrentSecurity(api, path) {
 }
 
 /**
- * Build the Low mandatory label applied with every write grant: one
- * SYSTEM_MANDATORY_LABEL_ACE naming `lowLabelSidPtr` with the no-write-up
- * policy, inheriting to subcontainers and objects so later children carry the
- * same label. The caller frees the returned ACL with LocalFree
- * (SetNamedSecurityInfoW copies it); every Win32 call is checked and a
- * half-built ACL is released before the error is thrown.
+ * Build a mandatory label ACL: one SYSTEM_MANDATORY_LABEL_ACE naming
+ * `labelSidPtr` with the no-write-up policy, inheriting as `inheritance` says.
+ * The default inherits to subcontainers and objects so later children carry
+ * the same label; labelling a single object (an image exemption, the release
+ * clear) passes 0. The caller frees the returned ACL with LocalFree
+ * (SetNamedSecurityInfoW/SetSecurityInfo copy it); every Win32 call is checked
+ * and a half-built ACL is released before the error is thrown.
  * @param {object} api - the binding table.
- * @param {bigint} lowLabelSidPtr - the Low integrity SID (S-1-16-4096) the label names.
- * @returns {bigint} the ACL carrying the single inheritable label ACE.
+ * @param {bigint} labelSidPtr - the integrity SID the label names (Low for a write grant, Medium for an image exemption or a release clear).
+ * @param {number} [inheritance] - the label ACE inheritance flags.
+ * @returns {bigint} the ACL carrying the single label ACE.
  */
-export function buildLowLabelAcl(api, lowLabelSidPtr) {
-	const sidLength = api.getLengthSid(lowLabelSidPtr);
-	if (sidLength === 0) throwLastError(api, "GetLengthSid", "Low mandatory label SID");
+export function buildLabelAcl(api, labelSidPtr, inheritance = abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT) {
+	const sidLength = api.getLengthSid(labelSidPtr);
+	if (sidLength === 0) throwLastError(api, "GetLengthSid", "mandatory label SID");
 	const aclLength = abi.ACL_HEADER_SIZE + abi.MANDATORY_ACE_OVERHEAD + sidLength;
 	const acl = api.localAlloc(abi.LPTR, aclLength);
-	if (isNullPtr(acl)) throwLastError(api, "LocalAlloc", "Low mandatory label ACL");
+	if (isNullPtr(acl)) throwLastError(api, "LocalAlloc", "mandatory label ACL");
 	if (api.initializeAcl(acl, aclLength, abi.ACL_REVISION) === 0) {
 		const win32Code = api.getLastError();
 		api.localFree(acl); // best-effort on the error path
-		throwWin32(api, "InitializeAcl", win32Code, "Low mandatory label ACL");
+		throwWin32(api, "InitializeAcl", win32Code, "mandatory label ACL");
 	}
 	if (
 		api.addMandatoryAce(
 			acl,
 			abi.ACL_REVISION,
-			abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+			inheritance,
 			abi.SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
-			lowLabelSidPtr,
+			labelSidPtr,
 		) === 0
 	) {
 		const win32Code = api.getLastError();
 		api.localFree(acl); // best-effort on the error path
-		throwWin32(api, "AddMandatoryAce", win32Code, "Low mandatory label ACL");
+		throwWin32(api, "AddMandatoryAce", win32Code, "mandatory label ACL");
 	}
 	return acl;
 }
@@ -229,17 +245,17 @@ export function buildLowLabelAcl(api, lowLabelSidPtr) {
  * True when the label ACL already carries the EXACT label this module would
  * add (mandatory-label ACE, OI|CI inheritance, no-write-up policy, the Low
  * SID), so a re-grant can skip the eager full-tree propagation.
- * @param {bigint} labelAcl - the current label ACL pointer (from {@link readCurrentSecurity}).
+ * @param {bigint|Buffer|null} labelAcl - the current label ACL pointer (from {@link readCurrentSecurity}).
  * @param {bigint} lowLabelSidPtr - the Low integrity SID to match.
  * @returns {boolean} whether the exact label ACE is already present.
  */
 function hasExactLabel(labelAcl, lowLabelSidPtr) {
-	return hasExactEntry(
-		labelAcl,
-		abi.SYSTEM_MANDATORY_LABEL_ACE_TYPE,
-		abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-		abi.SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
-		lowLabelSidPtr,
+	return readAces(labelAcl).some(
+		(ace) =>
+			ace.type === abi.SYSTEM_MANDATORY_LABEL_ACE_TYPE &&
+			ace.flags === abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT &&
+			ace.mask === abi.SYSTEM_MANDATORY_LABEL_NO_WRITE_UP &&
+			sameSidAt(labelAcl, ace.sidOffset, lowLabelSidPtr, 0),
 	);
 }
 
@@ -298,58 +314,135 @@ function mergeAndApply(api, path, entries, oldAcl, labelAcl, descriptor, label) 
 }
 
 /**
- * True when the explicit DACL already carries the EXACT entry
- * `(aceType, inheritance, mask, trustee SID)`. Every field is read through
- * koffi.decode at pointer offsets — no memcpy, no pointer arithmetic. The
- * ACE's SID is INLINE (embedded in the ACE after the 4-byte mask — there is
- * no pointer to read; reading one yields garbage addresses and crashed
- * EqualSid, verified by gdb), so it is compared field-by-field against the
- * trustee SID through bounded offset reads ({@link sameSidAt}). Allowed and
- * denied ACEs share the Mask@4/SID@8 layout. A malformed header reads as "no
- * exact entry" so the caller falls back to the merge-apply path, which owns
- * the robust failure handling.
- * @param {bigint} acl - the current explicit DACL pointer (from {@link readCurrentSecurity}).
- * @param {number} aceType - the ACE type to match.
- * @param {number} inheritance - the ACE inheritance flags to match.
- * @param {number} mask - the access mask to match.
- * @param {bigint} sidPtr - the trustee SID to match.
- * @returns {boolean} whether the exact entry is already present.
+ * Read the ACL's ACE records through koffi.decode at pointer offsets — no
+ * memcpy, no pointer arithmetic beyond the ACE walk itself. Each record carries
+ * the ACE header fields, the access mask, and the byte offset of its INLINE
+ * SID relative to the ACL pointer. The SID is embedded in the ACE after the
+ * 4-byte mask — there is no pointer to read; reading one yields garbage
+ * addresses and crashed EqualSid, verified by gdb.
+ *
+ * `sidOffset` is only meaningful for the fixed-layout ACE types this package
+ * inspects (allowed, denied, and mandatory label): other ACE types insert
+ * extra fields before their SID or carry no SID at all. A null ACL, an
+ * implausible AclSize, or an ACE whose AceSize is too small or runs past
+ * AclSize reads as the empty list, so the callers fall back to the apply path,
+ * which owns the robust failure handling.
+ * @param {bigint|Buffer|null} acl - the ACL pointer (or a Buffer koffi decodes as one).
+ * @returns {Array<{type: number, flags: number, mask: number, sidOffset: number}>} the ACE records in order.
  */
-function hasExactEntry(acl, aceType, inheritance, mask, sidPtr) {
+export function readAces(acl) {
+	if (isNullPtr(acl)) return [];
 	const aclSize = decodeUint16At(acl, 2);
 	const aceCount = decodeUint16At(acl, 4);
-	if (aclSize < 8 || aclSize > 1_048_576) return false; // implausible: fall back to the merge path
-	let offset = 8; // the first ACE follows the 8-byte ACL header
+	if (aclSize < abi.ACL_HEADER_SIZE || aclSize > MAX_ACL_SIZE) return []; // implausible: fall back to the merge path
+	const aces = [];
+	let offset = abi.ACL_HEADER_SIZE; // the first ACE follows the 8-byte ACL header
 	for (let index = 0; index < aceCount; index++) {
 		// ACE_HEADER: AceType@0, AceFlags@1, AceSize@2 (WORD); Mask@4, inline SID@8.
 		const aceSize = decodeUint16At(acl, offset + 2);
-		if (aceSize < 8 || offset + aceSize > aclSize) return false; // implausible: fall back to the merge path
-		const exact =
-			decodeUint8At(acl, offset) === aceType &&
-			decodeUint8At(acl, offset + 1) === inheritance &&
-			decodeUint32At(acl, offset + 4) === mask;
-		if (exact && sameSidAt(acl, offset + 8, sidPtr, 0)) return true;
+		if (aceSize < MIN_ACE_SIZE || offset + aceSize > aclSize) return []; // implausible: fall back to the merge path
+		aces.push({
+			type: decodeUint8At(acl, offset),
+			flags: decodeUint8At(acl, offset + 1),
+			mask: decodeUint32At(acl, offset + 4),
+			sidOffset: offset + ACE_SID_OFFSET,
+		});
 		offset += aceSize;
 	}
-	return false;
+	return aces;
+}
+
+/**
+ * Copy the ACEs selected by `keep` into a fresh LocalAlloc allocation, keeping
+ * their original order and the ACL revision while correcting AceCount/AclSize.
+ * The source is copied before it is parsed so the rebuilt bytes never borrow
+ * native memory owned by the source security descriptor.
+ * @param {object} api - the binding table.
+ * @param {bigint|Buffer|null} acl - the source ACL pointer.
+ * @param {(ace: {type: number, flags: number, mask: number, sidOffset: number}) => boolean} keep - ACE predicate.
+ * @returns {bigint|null} the rebuilt ACL (caller LocalFree's it), or null for a null source.
+ */
+export function rebuildAcl(api, acl, keep) {
+	if (isNullPtr(acl)) return null;
+	const aclSize = decodeUint16At(acl, 2);
+	if (aclSize < abi.ACL_HEADER_SIZE || aclSize > MAX_ACL_SIZE) {
+		throw new RangeError(`invalid AclSize ${aclSize}`);
+	}
+	const source = decodeBytes(acl, 0, aclSize);
+	const records = [];
+	for (const ace of readAces(source)) {
+		if (!keep(ace)) continue;
+		const offset = ace.sidOffset - ACE_SID_OFFSET;
+		const aceSize = source.readUInt16LE(offset + 2);
+		records.push(source.subarray(offset, offset + aceSize));
+	}
+	const newSize = records.reduce((size, record) => size + record.length, abi.ACL_HEADER_SIZE);
+	const bytes = Buffer.alloc(newSize);
+	source.copy(bytes, 0, 0, abi.ACL_HEADER_SIZE); // preserves AclRevision and the reserved header bytes
+	bytes.writeUInt16LE(newSize, 2);
+	bytes.writeUInt16LE(records.length, 4);
+	let offset = abi.ACL_HEADER_SIZE;
+	for (const record of records) {
+		record.copy(bytes, offset);
+		offset += record.length;
+	}
+	const rebuilt = api.localAlloc(abi.LPTR, newSize);
+	if (isNullPtr(rebuilt)) throwLastError(api, "LocalAlloc", "rebuilt ACL");
+	try {
+		encodeBytes(rebuilt, bytes);
+	} catch (error) {
+		api.localFree(rebuilt); // best-effort: preserve the encoding failure
+		throw error;
+	}
+	return rebuilt;
+}
+
+/**
+ * True when `ace` (one {@link readAces} record) is the EXACT write grant this
+ * module would add: the Allow ACE for {@link abi.GRANT_MASK} with OI|CI
+ * inheritance naming `sidPtr`.
+ * @param {bigint|Buffer} acl - the ACL pointer the record was read from.
+ * @param {{type: number, flags: number, mask: number, sidOffset: number}} ace - one ACE record.
+ * @param {bigint} sidPtr - the capability SID to match.
+ * @returns {boolean} whether the record is the exact grant ACE.
+ */
+export function isExactGrantAce(acl, ace, sidPtr) {
+	return (
+		ace.type === abi.ACCESS_ALLOWED_ACE_TYPE &&
+		ace.flags === abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT &&
+		ace.mask === abi.GRANT_MASK &&
+		sameSidAt(acl, ace.sidOffset, sidPtr, 0)
+	);
+}
+
+/**
+ * True when `ace` (one {@link readAces} record) is the EXACT ambient-delete
+ * deny this module would add: the container-inherited Deny ACE for
+ * {@link abi.FILE_DELETE_CHILD} naming `worldSidPtr`.
+ * @param {bigint|Buffer} acl - the ACL pointer the record was read from.
+ * @param {{type: number, flags: number, mask: number, sidOffset: number}} ace - one ACE record.
+ * @param {bigint} worldSidPtr - the Everyone SID to match.
+ * @returns {boolean} whether the record is the exact deny ACE.
+ */
+export function isExactDenyAce(acl, ace, worldSidPtr) {
+	return (
+		ace.type === abi.ACCESS_DENIED_ACE_TYPE &&
+		ace.flags === abi.CONTAINER_INHERIT_ACE &&
+		ace.mask === abi.FILE_DELETE_CHILD &&
+		sameSidAt(acl, ace.sidOffset, worldSidPtr, 0)
+	);
 }
 
 /**
  * True when the explicit DACL already carries the EXACT write grant this
  * module would add: the Allow ACE for {@link abi.GRANT_MASK} naming the
  * capability SID.
- * @param {bigint} oldAcl - the current explicit DACL pointer (from {@link readCurrentSecurity}).
+ * @param {bigint|Buffer|null} oldAcl - the current explicit DACL pointer (from {@link readCurrentSecurity}).
  * @param {bigint} sidPtr - the capability SID to match.
  * @returns {boolean} whether the exact grant ACE is already present.
  */
-function hasExactGrant(oldAcl, sidPtr) {
-	return hasExactEntry(
-		oldAcl,
-		abi.ACCESS_ALLOWED_ACE_TYPE,
-		abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-		abi.GRANT_MASK,
-		sidPtr,
-	);
+export function hasExactGrant(oldAcl, sidPtr) {
+	return readAces(oldAcl).some((ace) => isExactGrantAce(oldAcl, ace, sidPtr));
 }
 
 /**
@@ -360,17 +453,74 @@ function hasExactGrant(oldAcl, sidPtr) {
  * carries OI|CI: the right is evaluated on directories, and inheriting its bit
  * onto files would deny every FILE_ALL_ACCESS/GENERIC_ALL open inside the root
  * (0x40 is a member of that mask).
- * @param {bigint} oldAcl - the current explicit DACL pointer (from {@link readCurrentSecurity}).
+ * @param {bigint|Buffer|null} oldAcl - the current explicit DACL pointer (from {@link readCurrentSecurity}).
  * @param {bigint} worldSidPtr - the Everyone SID the deny names.
  * @returns {boolean} whether the exact deny ACE is already present.
  */
-function hasExactDeny(oldAcl, worldSidPtr) {
-	return hasExactEntry(
-		oldAcl,
-		abi.ACCESS_DENIED_ACE_TYPE,
-		abi.CONTAINER_INHERIT_ACE,
-		abi.FILE_DELETE_CHILD,
-		worldSidPtr,
+export function hasExactDeny(oldAcl, worldSidPtr) {
+	return readAces(oldAcl).some((ace) => isExactDenyAce(oldAcl, ace, worldSidPtr));
+}
+
+/**
+ * Whether one Allow/Deny record names a capability SID. A corrupt inline SID
+ * is not evidence of a capability and must not abort authorization-root or
+ * residual-tree classification.
+ * @param {bigint|Buffer} acl - the ACL pointer the record was read from.
+ * @param {{type: number, flags: number, mask: number, sidOffset: number}} ace - one ACE record.
+ * @returns {boolean} whether the trustee has this package's capability shape.
+ */
+function isCapabilityAce(acl, ace) {
+	if (ace.type !== abi.ACCESS_ALLOWED_ACE_TYPE && ace.type !== abi.ACCESS_DENIED_ACE_TYPE) return false;
+	try {
+		return isCapabilitySidShape(decodeSidAt(acl, ace.sidOffset));
+	} catch (error) {
+		if (error instanceof RangeError) return false;
+		throw error;
+	}
+}
+
+/**
+ * True when the DACL carries any Allow or Deny ACE whose trustee is one of
+ * this package's capability SIDs ({@link isCapabilitySidShape}), explicit or
+ * inherited. Release's residual-tree verification uses this broader predicate.
+ * @param {bigint|Buffer|null} acl - the current DACL pointer.
+ * @returns {boolean} whether a capability-shaped trustee is present.
+ */
+export function hasCapabilityAce(acl) {
+	return readAces(acl).some((ace) => isCapabilityAce(acl, ace));
+}
+
+/**
+ * True when an Allow/Deny record names one of the exact capability SIDs derived
+ * for the directory being released. Shape alone is not ownership: foreign
+ * software can use the same SID shape, and a SID derived for another path is
+ * not evidence for this one.
+ * @param {bigint|Buffer} acl - the ACL pointer the record was read from.
+ * @param {{type: number, flags: number, mask: number, sidOffset: number}} ace - one ACE record.
+ * @param {bigint[]} ownedSidPtrs - native SIDs derived from this directory's canonical path.
+ * @returns {boolean} whether the trustee exactly matches an owned capability SID.
+ */
+export function isOwnedCapabilityAce(acl, ace, ownedSidPtrs) {
+	if (ace.type !== abi.ACCESS_ALLOWED_ACE_TYPE && ace.type !== abi.ACCESS_DENIED_ACE_TYPE) return false;
+	try {
+		return ownedSidPtrs.some((sidPtr) => sameSidAt(acl, ace.sidOffset, sidPtr, 0));
+	} catch (error) {
+		if (error instanceof RangeError) return false;
+		throw error;
+	}
+}
+
+/**
+ * True when the DACL carries an explicit (not inherited) Allow or Deny ACE
+ * naming one of the exact path-derived capability SIDs. Only this evidence
+ * authorizes release of the directory itself.
+ * @param {bigint|Buffer|null} acl - the current DACL pointer.
+ * @param {bigint[]} ownedSidPtrs - native SIDs derived from this directory's canonical path.
+ * @returns {boolean} whether an explicit owned capability ACE is present.
+ */
+export function hasExplicitOwnedCapabilityAce(acl, ownedSidPtrs) {
+	return readAces(acl).some(
+		(ace) => (ace.flags & abi.INHERITED_ACE) === 0 && isOwnedCapabilityAce(acl, ace, ownedSidPtrs),
 	);
 }
 
@@ -392,14 +542,28 @@ function hasExactDeny(oldAcl, worldSidPtr) {
  * caller AND grant WRITE_OWNER (the label lives in the SACL; owner-implicit
  * rights cover only READ_CONTROL and WRITE_DAC) — a Full-control workspace
  * satisfies both.
+ *
+ * `hooks.beforeApply` runs inside the lock, after the exact ACE/deny/label
+ * triple missed and BEFORE anything is written, so a caller can make edits
+ * that must survive the apply (an explicit Medium label on a shared image is
+ * not overwritten by the inheritable Low one). It runs inside the try block
+ * that owns the descriptor allocation: a throwing hook releases it once and
+ * the original error propagates, like a throwing `buildLabelAcl`. The exact
+ * triple skip calls neither `beforeApply` nor `afterApply`.
+ * `hooks.afterApply` runs inside the same lock after mergeAndApply succeeds,
+ * so a caller can repair objects linked into the tree during the apply. On the
+ * exact-skip path `hooks.afterSkip` runs after the descriptor is freed; the
+ * return value remains `{ applied: false }`. Any throwing hook propagates.
  * @param {object} api - the binding table.
  * @param {string} path - the directory whose DACL and label gain the grant (the workspace or temp root).
  * @param {bigint} sidPtr - the capability SID the ACE names.
  * @param {bigint} lowLabelSidPtr - the Low integrity SID the mandatory label names.
  * @param {bigint} worldSidPtr - the Everyone SID the ambient-delete deny names.
+ * @param {{beforeApply?: () => void, afterApply?: () => void, afterSkip?: () => void}} [hooks] - grant lifecycle hooks, all called inside the lock.
+ * @returns {{applied: boolean}} whether the security descriptor was written (`false` = the exact triple already stood).
  */
-export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr) {
-	withPathLock(api, path, () => {
+export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr, hooks = {}) {
+	return withPathLock(api, path, () => {
 		const { oldAcl, labelAcl, descriptor } = readCurrentSecurity(api, path);
 		if (
 			oldAcl !== null &&
@@ -413,14 +577,16 @@ export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr) {
 				const freed = api.localFree(descriptor);
 				if (!isNullPtr(freed)) throwLastError(api, "LocalFree", `grantWrite(${path}) descriptor`);
 			}
-			return;
+			hooks.afterSkip?.();
+			return { applied: false };
 		}
 		let label;
 		try {
-			label = buildLowLabelAcl(api, lowLabelSidPtr);
+			hooks.beforeApply?.();
+			label = buildLabelAcl(api, lowLabelSidPtr);
 		} catch (error) {
 			// The read already owns a descriptor allocation; release it before the
-			// label failure propagates.
+			// hook or label failure propagates.
 			if (descriptor !== null) api.localFree(descriptor);
 			throw error;
 		}
@@ -436,5 +602,7 @@ export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr) {
 			descriptor,
 			"grantWrite",
 		);
+		hooks.afterApply?.();
+		return { applied: true };
 	});
 }

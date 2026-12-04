@@ -4,6 +4,8 @@
 状态：已实现
 前置设计：`2026-10-14-extra-writable-dirs-design.md`、`2026-10-24-writable-dirs-file-design.md`、`2026-10-14-env-redirect-guideline-design.md`
 
+> **2026-12-03 修订注记**：Windows（windows-acl）上不产生任何根：不检测、不物化、不授予。
+
 ## 1. 背景与意图
 
 `workspace-write` 默认只开放 workspace 与 tmp。pip、uv、npm、pnpm 等工具正常安装依赖时会写用户级 cache、store、registry、构建缓存或运行时存储；模型为了避开拒绝，可能把这些目录重定向到 workspace/tmp。这样既破坏全局存储复用，也绕过了拒绝后提权流程。
