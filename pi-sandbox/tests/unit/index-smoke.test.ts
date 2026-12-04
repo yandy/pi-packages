@@ -344,7 +344,12 @@ describe("tool storage status", () => {
 		writeFileSync(join(bin, "uv"), "");
 		chmodSync(join(bin, "uv"), 0o755);
 		vi.stubEnv("PATH", bin);
-		expect(await withPlatform("win32", () => readPermissionStatus(project))).toContain("tool storage: auto (uv)");
+		// 只钉分支：自定义 runner 走 `auto (…)` 而不是 `not granted on Windows`。
+		// 不断言 profile 名——platform 被桩成 win32 后，探测用 path.win32 拼候选路径，
+		// 而临时目录是宿主的真实路径，非 Windows 宿主上必然命不中（曾因此在 ubuntu CI 假红）。
+		const text = await withPlatform("win32", () => readPermissionStatus(project));
+		expect(text).toContain("tool storage: auto (");
+		expect(text).not.toContain("tool storage: not granted on Windows");
 	});
 });
 

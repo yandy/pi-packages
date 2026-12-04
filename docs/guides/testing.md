@@ -78,6 +78,8 @@ export default defineConfig({
 
 反例（2026-12，pi-sandbox #327）：一条入口用例留在跨平台文件里、只靠 `it.skipIf` 之外的写法自保，ubuntu 上真的 spawn 了 `release.js`；该入口先解析 Win32 绑定表，非 Windows 上只往 stderr 写签名行、stdout 为空，`JSON.parse("")` 抛错——只有 CI 的 Linux 腿会红，本机 Windows 永远看不到。
 
+另一类只在 Linux 腿暴露的假红：**stub `process.platform` 只改变分支，不改变宿主的路径语义**。用 `withPlatform("win32", …)` 驱动的断言如果依赖探测结果，就会在非 Windows 宿主上失败（探测里的 `path.win32.join` 拿真实 POSIX 临时路径拼出无效路径）；只断言走了哪条分支。反例：`tests/unit/index-smoke.test.ts` 的 `tool storage: auto (uv)` 在 ubuntu 上必红（已改为断言 `auto (` 前缀）。
+
 ### 异步等待
 
 触发异步 handler / 回调后，**断言其副作用前必须等条件成立**，不能用
