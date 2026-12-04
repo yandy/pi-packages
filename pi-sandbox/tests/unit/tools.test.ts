@@ -1394,8 +1394,10 @@ describe("windows tool wiring", () => {
 		const { powershell, write } = createSandboxTools(deps);
 		await powershell!.execute("pwsh-custom", { command: "Get-ChildItem" }, undefined, undefined, toolCtx());
 		// 自定义 runner 不在平台链上：进程侧按 bwrap 行（全授予）——argv 交给自定义 runner 自己负责。
+		// 断言拿到的就是注入的原样路径（不比对 realpath：windows-latest 的 %TEMP% 是 8.3 短名，
+		// realpathSync.native 会把它展开成 runneradmin，两边拼写必然不同）。
 		expect(createSandboxPowerShellOpsMock).toHaveBeenLastCalledWith(expect.objectContaining({
-			extraRoots: [realpathSync.native(manual), realpathSync.native(builtin)],
+			extraRoots: [manual, builtin],
 			runnerCommand: ["custom-runner"],
 		}));
 		// 围栏侧同样按 bwrap 行：内置存储仍可写。

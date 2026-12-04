@@ -124,7 +124,9 @@ it("counts residual labels, residual ACEs and unopenable entries after release",
 			: path.endsWith("ace.txt") ? { dacl: fakeAcl([{ ...TEMP_CAPABILITY, flags: OICIID }]), sacl: null } : { dacl: null, sacl: null },
 	});
 	const report = release(api as never, ws);
-	expect(report).toMatchObject({ residualLow: 1, residualAces: 1, unopenable: 1, unopenablePaths: [join(ws, "locked.txt")] });
+	// unopenablePaths 由 release 内部的规范路径拼出：windows-latest 的 %TEMP% 是 8.3 短名，
+	// 断言必须拿 root 的 realpath 而不是 mkdtemp 给的拼写。
+	expect(report).toMatchObject({ residualLow: 1, residualAces: 1, unopenable: 1, unopenablePaths: [join(realpathSync.native(ws), "locked.txt")] });
 	expect(report?.notes).toEqual(["1 entries still carry a Low label", "1 entries still carry a sandbox capability ACE", "1 entries could not be inspected"]);
 });
 it("includes the released root itself in read-only residual inspection", () => {

@@ -318,25 +318,32 @@ function expectInheritedLowLabel(path: string, what: string): void {
  * Bound directly through koffi — the two calls this probe needs, nothing else —
  * because the e2e file must not import the win32 modules by path.
  */
-function opensWithFullControl(dir: string): boolean {
-	const kernel32 = createRequire(import.meta.url)("koffi").load("kernel32.dll");
-	const createFileW = kernel32.func("__stdcall", "CreateFileW", "void*", [
-		"str16",
-		"uint32",
-		"uint32",
-		"void*",
-		"uint32",
-		"uint32",
-		"void*",
-	]);
-	const closeHandle = kernel32.func("__stdcall", "CloseHandle", "int", ["void*"]);
-	// FILE_ALL_ACCESS (STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x1ff): the rights a
-	// caller restoring security or editing the tree needs.
-	const handle = createFileW(dir, 0x1f01ff, 7, null, 3, 0x02000000, null);
-	const opened =
-		handle !== null && handle !== undefined && handle !== 0n && handle !== -1n && handle !== 0xffffffffffffffffn;
-	if (opened) closeHandle(handle);
-	return opened;
+/**
+ * The ACL text of a directory, used as the release case's evidence.
+ *
+ * An earlier version probed the deny by opening the directory for
+ * FILE_ALL_ACCESS — but a directory handle requires FILE_FLAG_BACKUP_SEMANTICS,
+ * and a caller holding SeBackupPrivilege (the elevated built-in Administrator
+ * that windows-latest runs as) bypasses the DACL with that flag, so the probe
+ * succeeded there while failing for an ordinary account here. ACL text is
+ * privilege-independent: the inherited capability ACE, the ambient-delete deny
+ * and the Low label are either there or not.
+ */
+function expectAcl(
+	path: string,
+	expectations: { capabilityAce: boolean; ambientDeny: boolean; lowLabel: boolean },
+	when: string,
+): void {
+	const text = icaclsText(path);
+	expect(text.includes("S-1-4-"), `${path} ${when} carry the inherited capability ACE:\n${text}`).toBe(
+		expectations.capabilityAce,
+	);
+	expect(text.includes("(DENY)(S,DC)"), `${path} ${when} carry the ambient-delete deny:\n${text}`).toBe(
+		expectations.ambientDeny,
+	);
+	expect(text.includes("Low Mandatory Level"), `${path} ${when} carry the Low label:\n${text}`).toBe(
+		expectations.lowLabel,
+	);
 }
 
 /**
@@ -483,13 +490,30 @@ describe("windows-acl end-to-end (real runner)", () => {
 		expectInheritedLowLabel(join(bin, "shared.dat"), "a multi-link non-image");
 
 		// Writing the Medium image from the Low child is denied by the label, not by
-		// the DACL: the same directory accepts the neighbour write below.
-		for (const operation of ["writeFileSync(process.argv[1], 'x')", "unlinkSync(process.argv[1])"]) {
-			const denied = runConfined("workspace-write", nodeScript(`require('node:fs').${operation}`, [image]));
+		// the DACL: the same directory accepts the neighbour write below. The child
+		// prints its own outcome, so a regression names which attempt got through.
+		const originalBytes = readFileSync(image);
+		const attempts = [
+			["write", "writeFileSync(process.argv[1], 'x')"],
+			["unlink", "unlinkSync(process.argv[1])"],
+		] as const;
+		for (const [label, call] of attempts) {
+			const denied = runConfined(
+				"workspace-write",
+				nodeScript(
+					`const fs = require('node:fs'); try { fs.${call}; console.log('ALLOWED'); } catch (error) { console.log('DENIED ' + error.code); console.error(error.message); process.exit(1); }`,
+					[image],
+				),
+			);
+			expect(denied.stdout, `the confined ${label} must be denied; child output:\n${denialText(denied)}`).toContain("DENIED");
 			expectDenied(denied);
 			expectDenialDialect(denied);
 		}
 		expect(existsSync(image), `${image} must survive the denied unlink`).toBe(true);
+		expect(
+			readFileSync(image).equals(originalBytes),
+			`${image} must keep its bytes: the confined write must not land`,
+		).toBe(true);
 
 		const neighbor = join(bin, "neighbor.txt");
 		const allowed = runConfined(
@@ -521,11 +545,7 @@ describe("windows-acl end-to-end (real runner)", () => {
 		const granted = runConfined("workspace-write", nodeScript("process.exit(0);"));
 		expect(granted.status, granted.stderr).toBe(0);
 		expect(icaclsText(workspace)).toContain("S-1-4-");
-		// FILE_ALL_ACCESS includes FILE_DELETE_CHILD, which the inherited
-		// Everyone (CI)(DENY)(S,DC) ACE removes until release.
-		expect(opensWithFullControl(child), `${child} must not open for FILE_ALL_ACCESS while the inherited Everyone deny removes FILE_DELETE_CHILD`).toBe(
-			false,
-		);
+		expectAcl(child, { capabilityAce: true, ambientDeny: true, lowLabel: true }, "must, before the release,");
 
 		const outside = join(root, "outside");
 		mkdirSync(outside);
@@ -552,7 +572,7 @@ describe("windows-acl end-to-end (real runner)", () => {
 		expect(after, `${workspace} must end at an explicit Medium label`).toContain("Medium Mandatory Level:(NW)");
 		expect(icaclsText(child), `${child} must lose the inherited capability ACE`).not.toContain("S-1-4-");
 		expect(icaclsText(child), `${child} must lose the inherited Low label`).not.toContain("Low Mandatory Level");
-		expect(opensWithFullControl(child), `${child} must open for FILE_ALL_ACCESS after the release`).toBe(true);
+		expectAcl(child, { capabilityAce: false, ambientDeny: false, lowLabel: false }, "must not, after the release,");
 
 		// A directory this package never granted is refused, and inspecting it is
 		// the only thing that happens to it.
