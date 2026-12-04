@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { powerShellEnv, psLiteral, resolvePowerShell } from "./powershell";
+import { powerShellEnv, psLiteral, resolvePowerShell } from "../fixtures/powershell";
 
 const SCRIPT = fileURLToPath(
 	new URL(
@@ -16,7 +16,7 @@ const SCRIPT = fileURLToPath(
 
 const PACKAGE_SID = "S-1-15-2-1234567890-1234567890";
 
-/** pwsh 7 优先；WindowsApps 别名靠 `lstatSync` 识别，详见 `./powershell.ts`。 */
+/** pwsh 7 优先；WindowsApps 别名靠 `lstatSync` 识别，详见 `../fixtures/powershell.ts`。 */
 const PS = resolvePowerShell();
 /** 5.1 需要清掉继承自 pwsh 7 的模块路径，否则 `Microsoft.PowerShell.Security` 加载失败。 */
 const PS_ENV = powerShellEnv(PS);
@@ -54,7 +54,7 @@ function addPackageDenyAce(path: string): void {
 	expect(sddl(path)).toMatch(/\(D;[A-Z]*;[^)]*;;;S-1-15-2-1234567890-1234567890\)/u);
 }
 
-/** PowerShell 字面量由 `./win32/powershell.ts` 提供（单引号内翻倍）。 */
+/** PowerShell 字面量由 `../fixtures/powershell.ts` 提供（单引号内翻倍）。 */
 
 function reports(output: string) {
 	return output

@@ -19,7 +19,7 @@
  *    `docs/superpowers/verification/2026-10-03-windows-acl-acceptance.md`.
  *  - The `bash` refusal and the denial-guard cases are pure TypeScript-layer
  *    assertions, so they run on every platform and live in
- *    `tests/e2e-guards.test.ts`; this file only carries what needs the real
+ *    `tests/unit/e2e-guards.test.ts`; this file only carries what needs the real
  *    Win32 API.
  *  - Fixtures live under `os.homedir()`, never under `os.tmpdir()`: releases
  *    before the session temp dir (spec 2026-12-02) granted the REAL `%TEMP%`
@@ -358,7 +358,7 @@ process.stdout.write(JSON.stringify({
 `;
 
 // Fixtures are inside the Windows-only describe; the all-platform guards live in
-// tests/e2e-guards.test.ts.
+// tests/unit/e2e-guards.test.ts.
 let root = "";
 let workspace = "";
 /** The privately granted temp root; the workspace is disjoint from it. */

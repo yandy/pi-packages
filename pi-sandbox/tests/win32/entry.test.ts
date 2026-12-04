@@ -1,7 +1,7 @@
 // pi-sandbox/tests/win32/entry.test.ts
 /**
- * The two real-entry contracts, moved out of `tests/win32-runner.test.ts` and
- * `tests/win32-release.test.ts` so that a real child process lives in the
+ * The two real-entry contracts, moved out of `tests/unit/win32/runner.test.ts`
+ * and `tests/unit/win32/release.test.ts` so that a real child process lives in the
  * Windows-only directory instead of behind a per-case platform guard.
  *
  * Both entries are spawned (never imported): they resolve the Win32 binding
