@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -31,13 +31,5 @@ describe("walkTree", () => {
 		const boom = new Error("boom");
 		const { failures } = walkTree(root, (path) => { if (path.endsWith("x.txt")) throw boom; });
 		expect(failures).toEqual([{ path: expect.stringMatching(/x\.txt$/u), error: boom }]);
-	});
-	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("collects a directory that cannot be listed", () => {
-		const b = join(root, "b"); mkdirSync(b); writeFileSync(join(root, "x.txt"), "x");
-		chmodSync(b, 0o000);
-		try {
-			const { failures } = walkTree(root, () => {});
-			expect(failures.map((f) => f.path)).toEqual([expect.stringMatching(/b$/u)]);
-		} finally { chmodSync(b, 0o700); }
 	});
 });

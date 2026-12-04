@@ -17,10 +17,10 @@
  *    registration, and the diagnosis-skill catalog) are NOT faked here; they
  *    live in
  *    `docs/superpowers/verification/2026-10-03-windows-acl-acceptance.md`.
- *  - The `bash` refusal is a pure TypeScript-layer assertion, so it runs on
- *    every platform. It intentionally duplicates the focused assertions in
- *    `tests/confine.test.ts`: this file is the one place that maps spec §10.2
- *    to test cases, and a reader must not have to hunt for it.
+ *  - The `bash` refusal and the denial-guard cases are pure TypeScript-layer
+ *    assertions, so they run on every platform and live in
+ *    `tests/e2e-guards.test.ts`; this file only carries what needs the real
+ *    Win32 API.
  *  - Fixtures live under `os.homedir()`, never under `os.tmpdir()`: releases
  *    before the session temp dir (spec 2026-12-02) granted the REAL `%TEMP%`
  *    as `--temp`, and that grant is inheritable and standing, so on a machine
@@ -44,14 +44,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	assertShellAllowed,
-	classifyDenial,
-	classifyRunnerFailure,
-	DENIAL_SIGNATURES,
-	RUNNER_FAILURE_RULES,
-	UnsupportedWindowsShellError,
-} from "../../src/confine";
+import { classifyDenial, classifyRunnerFailure, DENIAL_SIGNATURES, RUNNER_FAILURE_RULES } from "../../src/confine";
 import { canonicalPath, writableRoots } from "../../src/policy";
 import { windowsAclRunnerArgv } from "../../src/runners";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
@@ -364,14 +357,14 @@ process.stdout.write(JSON.stringify({
 }) + "\\n");
 `;
 
-// Fixtures are inside the Windows-only describe: the non-Windows bash-refusal
-// case below must not touch the filesystem.
+// Fixtures are inside the Windows-only describe; the all-platform guards live in
+// tests/e2e-guards.test.ts.
 let root = "";
 let workspace = "";
 /** The privately granted temp root; the workspace is disjoint from it. */
 let grantedTemp = "";
 
-describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runner)", () => {
+describe("windows-acl end-to-end (real runner)", () => {
 	beforeEach(() => {
 		// The fixture root must be outside the real `%TEMP%` (see fixtureBaseDir):
 		// assert it loudly rather than let a re-run inherit the standing temp
@@ -970,53 +963,5 @@ describe.skipIf(process.platform !== "win32")("windows-acl end-to-end (real runn
 		// grandchild must also prove the boundary is the pipe, not a broken spawn.
 		expect(report.ignoredErrorCode, `ignore-stdio grandchild failed: ${line}`).toBeNull();
 		expect(report.ignoredStatus).toBe(0);
-	});
-});
-
-/**
- * Runs everywhere: guards the assertion helper itself. The Windows-only case
- * proves the overlap with a real Win32 failure; this forged one pins it on
- * every platform and on hosts whose messages are localized (where the real
- * failure's text carries no dialect at all).
- */
-describe("windows-acl denial assertion guard (all platforms)", () => {
-	it("refuses a runner failure whose Win32 message carries a denial dialect", () => {
-		const forged: ConfinedResult = {
-			status: 127,
-			stdout: "",
-			stderr: `${RUNNER_SIGNATURE}Win32 CreateProcessAsUserW failed (5): Access is denied. [command: C:\\nope, cwd: C:\\nope]\n`,
-		};
-		expect(() => expectDenied(forged)).toThrowError(/runner failure is never a denial/u);
-	});
-});
-
-/**
- * Runs everywhere: `assertShellAllowed` is a pure function of the injected
- * platform, and the refusal contract (fail-closed, powershell-only guidance) is
- * part of spec §10.2. Kept here rather than only in tests/confine.test.ts so the
- * §10.2 mapping is complete in one file.
- */
-describe("windows-acl bash refusal (TypeScript layer, all platforms)", () => {
-	it("refuses bash in both win32 confined modes with powershell-only guidance", () => {
-		expect(() => assertShellAllowed("bash", "win32", "workspace-write")).toThrowError(UnsupportedWindowsShellError);
-		expect(() => assertShellAllowed("bash", "win32", "read-only")).toThrowError(UnsupportedWindowsShellError);
-		let message = "";
-		try {
-			assertShellAllowed("bash", "win32", "workspace-write");
-		} catch (error) {
-			message = error instanceof Error ? error.message : String(error);
-		}
-		expect(message).toContain("powershell tool only");
-		expect(message).toContain("the command was NOT executed");
-		expect(message).toContain(
-			"pi-sandbox confines Windows commands through the powershell tool only; use the powershell tool instead of bash — the command was NOT executed.",
-		);
-		expect(message).not.toContain("-bash");
-		expect(message).not.toContain("defaultTools");
-		// danger-full-access is the documented escape hatch; other platforms and
-		// the powershell shell are unaffected.
-		expect(() => assertShellAllowed("bash", "win32", "danger-full-access")).not.toThrow();
-		expect(() => assertShellAllowed("bash", "linux", "workspace-write")).not.toThrow();
-		expect(() => assertShellAllowed("powershell", "win32", "workspace-write")).not.toThrow();
 	});
 });

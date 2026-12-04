@@ -2,9 +2,10 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { powerShellEnv, psLiteral, resolvePowerShell } from "./powershell";
 
 const SCRIPT = fileURLToPath(
 	new URL(
@@ -12,20 +13,13 @@ const SCRIPT = fileURLToPath(
 		import.meta.url,
 	),
 );
+
 const PACKAGE_SID = "S-1-15-2-1234567890-1234567890";
 
-/** pwsh when installed, Windows PowerShell 5.1 otherwise（与 e2e 套件同策略：目标机器可能只有 5.1）。 */
-function resolvePowerShell(): string {
-	const pathDirs = (process.env.PATH ?? "").split(delimiter);
-	for (const name of ["pwsh.exe", "powershell.exe"]) {
-		for (const dir of pathDirs) {
-			if (dir.length > 0 && existsSync(join(dir, name))) return join(dir, name);
-		}
-	}
-	return join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-}
-
-const PS = process.env.PI_SANDBOX_PS ?? (process.platform === "win32" ? resolvePowerShell() : "pwsh");
+/** pwsh 7 优先；WindowsApps 别名靠 `lstatSync` 识别，详见 `./powershell.ts`。 */
+const PS = resolvePowerShell();
+/** 5.1 需要清掉继承自 pwsh 7 的模块路径，否则 `Microsoft.PowerShell.Security` 加载失败。 */
+const PS_ENV = powerShellEnv(PS);
 
 /** 当前用户的 `[域\]名`：域环境下裸 USERNAME 可能解析到本地账户。 */
 function currentUser(): string {
@@ -33,7 +27,7 @@ function currentUser(): string {
 }
 
 function shell(program: string, args: readonly string[]) {
-	const result = spawnSync(program, args, { encoding: "utf8", timeout: 120_000 });
+	const result = spawnSync(program, args, { encoding: "utf8", timeout: 120_000, env: PS_ENV });
 	// spawn 失败（如 PATH 上没有该 PowerShell）时 result.error 必须进入 output，否则断言只剩 “expected null to be 0”。
 	const spawnError = result.error === undefined ? "" : `[spawn error: ${result.error.message}]`;
 	return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}${spawnError}` };
@@ -60,10 +54,7 @@ function addPackageDenyAce(path: string): void {
 	expect(sddl(path)).toMatch(/\(D;[A-Z]*;[^)]*;;;S-1-15-2-1234567890-1234567890\)/u);
 }
 
-/** PowerShell 字面量（单引号内翻倍）——`-Command` 拼接用。 */
-function psLiteral(value: string): string {
-	return `'${value.replaceAll("'", "''")}'`;
-}
+/** PowerShell 字面量由 `./win32/powershell.ts` 提供（单引号内翻倍）。 */
 
 function reports(output: string) {
 	return output
@@ -162,7 +153,7 @@ afterEach(() => {
 	rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe.skipIf(process.platform !== "win32")("diagnose-windows-sandbox-acl script", { timeout: 120_000 }, () => {
+describe("diagnose-windows-sandbox-acl script", { timeout: 120_000 }, () => {
 	it("reports NOT_THIS_CLASS and changes nothing on a healthy directory", () => {
 		const target = join(scratch, "healthy");
 		shell("cmd", ["/c", "mkdir", target]);

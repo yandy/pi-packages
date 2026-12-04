@@ -64,18 +64,17 @@ export default defineConfig({
 
 ### 平台门控
 
-测试文件在 Linux 与 Windows 两个 runner 上跑同一套。一个用例需要什么平台能力，决定它放在哪，**不要靠在用例上散落 `it.skipIf(process.platform …)`**：漏一条就会在另一平台的 CI 上变成假红（这类红看起来像产品缺陷，实际是测试自身的平台假设）。
+平台要求写在**目录**上，不写在用例上：用例上散落的 `it.skipIf(process.platform …)` 漏一条，就会在另一平台的 CI 上变成假红（看起来像产品缺陷，实际是测试自身的平台假设）。
 
-`pi-sandbox/tests/win32/platform.ts` 提供两个整块门控：
-
-| 门控 | 用在 | 非目标平台上的行为 |
+| 目录 | 放什么 | 平台过滤 |
 |---|---|---|
-| `describeRealWin32` | 需要真实 OS API 或**真实入口进程**的用例（spawn `runner.js` / `release.js`、真实 ACL 改写） | 整块跳过 |
-| `describePosix` | 反过来的用例：同一模块在非 Windows 上必须 fail-closed | 在 Windows 上整块跳过 |
+| `tests/win32/` | 需要真实 OS API 或**真实入口进程**的用例（spawn `runner.js` / `release.js`、真实 ACL 改写、真机 e2e） | `vitest.config.ts` 在非 Windows 上整目录排除 |
+| `tests/posix/` | 反向用例：同一模块在非 Windows 上必须 fail-closed，或只在 POSIX 语义下成立（symlink、`chmod 0o000`、可执行位） | 在 Windows 上整目录排除 |
+| `tests/*.test.ts` | 跨平台：用假绑定表 / 注入 `platform` 验证 ACL 字节布局、SID 派生、遍历与释放算法等 | 两个平台都跑 |
 
-反例（2026-12，pi-sandbox #327）：一条入口用例留在跨平台 describe 里，ubuntu 上真的 spawn 了 `release.js`。该入口先解析 Win32 绑定表，非 Windows 上只往 stderr 写签名行、stdout 为空，用例的 `JSON.parse("")` 直接抛错——只有 CI 的 Linux 腿会红，本机 Windows 永远看不到。
+规则：一个文件的平台假设必须能由它所在目录单独回答；新增平台相关用例时把文件放进对应目录，而不是加 `skipIf`。存量文件（`confine`/`fence`/`policy`/`tool-storage-*` 里约 14 条 `it.skipIf`）按文件逐个迁移，新用例一律按本规则。
 
-反向提醒：用假绑定表 / 注入 `platform` 的 win32 模块用例**不要**门控。它们验证的是 ACL 字节布局、SID 派生、遍历与释放算法这类跨平台逻辑，两个 runner 上都该跑。
+反例（2026-12，pi-sandbox #327）：一条入口用例留在跨平台文件里、只靠 `it.skipIf` 之外的写法自保，ubuntu 上真的 spawn 了 `release.js`；该入口先解析 Win32 绑定表，非 Windows 上只往 stderr 写签名行、stdout 为空，`JSON.parse("")` 抛错——只有 CI 的 Linux 腿会红，本机 Windows 永远看不到。
 
 ### 异步等待
 

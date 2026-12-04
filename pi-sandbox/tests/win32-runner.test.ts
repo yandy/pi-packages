@@ -1,16 +1,12 @@
 // pi-sandbox/tests/win32-runner.test.ts
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import koffi from "koffi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as abi from "../src/win32/abi.js";
 import { lockFilePath } from "../src/win32/acl.js";
 import { main } from "../src/win32/runner.js";
-import { RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE } from "../src/win32/cli.js";
-import { describePosix, describeRealWin32 } from "./win32/platform";
 import { canonicalSidInput, workspaceWriteSid } from "../src/win32/sid.js";
 import { allocBytes, fakeAcl, labelAcl, plantImage, sidBytes } from "./win32/fake-acl";
 
@@ -400,32 +396,5 @@ describe("windows-acl runner main", () => {
 		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return /locked\.exe$/u.test(String(args[0])) ? -1n : next++; };
 		deps.stderr = { write: () => { throw new Error("stderr is closed"); } };
 		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
-	});
-});
-
-// 入口是真实进程：它在 argv 校验之后就会解析 Win32 绑定表，所以退出码与签名行只能在 Windows 上验证。
-describeRealWin32("runner entry (needs the Win32 API)", () => {
-	it("prints exactly one signature line and exits 127 as the entry point", () => {
-		const runner = fileURLToPath(new URL("../src/win32/runner.js", import.meta.url));
-		const missing = join(root, "missing-workspace");
-		const result = spawnSync(process.execPath, [runner, "--workspace", missing, "--temp", TMP, "--mode", "read-only", "--", "echo"], { encoding: "utf8" });
-		expect(result.status).toBe(RUNNER_FAILURE_EXIT);
-		expect(result.stderr).toBe(`${RUNNER_SIGNATURE}: --workspace is not an existing directory: ${missing}\n`);
-	});
-});
-
-// 非 Windows 上同一入口必须 fail-closed：符号链接入口也要跑到 main（旧的 URL 字面比较会静默 exit 0）。
-describePosix("runner entry off Windows", () => {
-	it("runs main through a symlinked entry point (realpath guard)", () => {
-		const runner = fileURLToPath(new URL("../src/win32/runner.js", import.meta.url));
-		const symlink = join(root, "runner-symlink.js");
-		symlinkSync(runner, symlink);
-		const result = spawnSync(
-			process.execPath,
-			[symlink, "--workspace", WS, "--temp", TMP, "--mode", "read-only", "--", "pwsh"],
-			{ encoding: "utf8" },
-		);
-		expect(result.status).toBe(RUNNER_FAILURE_EXIT);
-		expect(result.stderr).toContain(`${RUNNER_SIGNATURE}: `);
 	});
 });

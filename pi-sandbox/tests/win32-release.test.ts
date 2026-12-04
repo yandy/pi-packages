@@ -1,18 +1,13 @@
 // pi-sandbox/tests/win32-release.test.ts
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as abi from "../src/win32/abi.js";
 import { hasCapabilityAce, readAces } from "../src/win32/acl.js";
 import { decodeBytes, decodeSidAt, decodeUint16At, fromNtPath } from "../src/win32/ffi.js";
 import { inspectEntry, main, release } from "../src/win32/release.js";
 import { fakeAcl, labelAcl, LOW_SID, makeLabelApi, MEDIUM_SID, ownedWorkspaceSid, TEMP_SID, USER_SID, WORKSPACE_SID, WORLD_SID } from "./win32/fake-acl";
-import { describePosix, describeRealWin32 } from "./win32/platform";
-
-const RELEASE = fileURLToPath(new URL("../src/win32/release.js", import.meta.url));
 
 let root = "";
 beforeEach(() => {
@@ -235,25 +230,5 @@ describe("release main", () => {
 		expect(lines).toHaveLength(1);
 		expect(err[0]).toMatch(/^windows-acl-release: usage: /u);
 		expect(calls).toEqual([]);
-	});
-});
-
-// 入口是真实进程：它会先解析 Win32 绑定表，所以只能在 Windows 上验证输出契约。
-describeRealWin32("release entry (needs the Win32 API)", () => {
-	it("mirrors the exit code and prints one JSON line as the entry point", () => {
-		const plain = join(root, "plain-"); mkdirSync(plain);
-		const result = spawnSync(process.execPath, [RELEASE, plain], { encoding: "utf8" });
-		expect(result.status).toBe(1);
-		expect(JSON.parse(result.stdout.trim())).toEqual({ path: realpathSync.native(plain), error: "not a sandbox authorization root" });
-	});
-});
-
-// 反向线索：非 Windows 上同一入口必须 fail-closed（签名行 + 非零退出，stdout 为空）。
-describePosix("release entry off Windows", () => {
-	it("fails closed with the signature line", () => {
-		const result = spawnSync(process.execPath, [RELEASE, tmpdir()], { encoding: "utf8" });
-		expect(result.status).toBe(1);
-		expect(result.stdout).toBe("");
-		expect(result.stderr.startsWith("windows-acl-release: ")).toBe(true);
 	});
 });

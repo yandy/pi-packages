@@ -107,10 +107,6 @@ describe("win32 ffi helpers", () => {
 		expect(ffi.fromNtPath(String.raw`\\?\UNC\srv\share\d`)).toBe("\\\\srv\\share\\d");
 		expect(ffi.fromNtPath(String.raw`\\?\C:\x`)).toBe("C:\\x");
 	});
-	it.skipIf(process.platform === "win32")("leaves paths untouched off win32", () => {
-		expect(ffi.toNtPath("/tmp/a b")).toBe("/tmp/a b");
-		expect(ffi.fromNtPath("/tmp/a b")).toBe("/tmp/a b");
-	});
 	it.skipIf(process.platform !== "win32")("binds the handle-based security calls", () => {
 		const api = ffi.win32SyncBindings();
 		for (const name of ["getSecurityInfo", "setSecurityInfo", "getSecurityDescriptorControl"]) {
