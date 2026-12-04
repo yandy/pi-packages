@@ -235,7 +235,7 @@ describe("release main", () => {
 		expect(err[0]).toMatch(/^windows-acl-release: usage: /u);
 		expect(calls).toEqual([]);
 	});
-	it("mirrors the exit code and prints one JSON line as the entry point", () => {
+	it.skipIf(process.platform !== "win32")("mirrors the exit code and prints one JSON line as the entry point", () => {
 		const plain = join(root, "plain-"); mkdirSync(plain);
 		const result = spawnSync(process.execPath, [RELEASE, plain], { encoding: "utf8" });
 		expect(result.status).toBe(1);
