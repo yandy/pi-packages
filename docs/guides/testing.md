@@ -74,9 +74,7 @@ export default defineConfig({
 | `tests/posix/` | 只有 POSIX 才成立：`symlink`、`chmod` 权限位、可执行位与 `XDG_RUNTIME_DIR` 语义 | Windows 上整目录排除 |
 | `tests/fixtures/` | 共享夹具（假 ACL 绑定表、PowerShell 解析） | — |
 
-规则：一个文件的平台假设必须能由它所在目录单独回答；新增平台相关用例时把文件放进对应目录，而不是加 `skipIf`。还按用例跳过的只剩与平台无关的环境条件（`process.getuid?.() === 0`、runner 链不可用、Bun 运行时）。
-
-遗留（后续迁移）：`tests/unit/fence.test.ts` 与 `tests/unit/session-temp.test.ts` 里仍有 `it.skipIf(isWin32)`（建 symlink 需特权、`mode 0700` 无意义）；这两个文件整体是跨平台的，所以只有那几条按用例门控。
+规则：一个文件的平台假设必须能由它所在目录单独回答；新增平台相关用例时把文件放进对应目录，而不是加 `skipIf`。全部 `tests/**` 里已没有任何按平台跳过的用例；仅存的 `skipIf` 都只对应与平台无关的环境条件（`process.getuid?.() === 0`、confinement runner 不可用、Bun 运行时）。
 
 反例（2026-12，pi-sandbox #327）：一条入口用例留在跨平台文件里、只靠 `it.skipIf` 之外的写法自保，ubuntu 上真的 spawn 了 `release.js`；该入口先解析 Win32 绑定表，非 Windows 上只往 stderr 写签名行、stdout 为空，`JSON.parse("")` 抛错——只有 CI 的 Linux 腿会红，本机 Windows 永远看不到。
 

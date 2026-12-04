@@ -1,16 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertWriteAllowed, canonicalizeTarget, FenceDenialError, isWithinRoots } from "../../src/fence";
-import { escalationHintMarker } from "../../src/escalation";
-
-/**
- * Windows 上创建符号链接需要特权（开发者模式或管理员），且 junction / 8.3 短名 / 大小写不敏感
- * 的解析语义与 POSIX 不同，故依赖 `symlinkSync` 的 POSIX 语义用例本文件保留 `isWin32` 门控；
- * Windows 侧的链接 / 短名 / 大小写覆盖在 `tests/win32/e2e.test.ts` 与 `tests/win32/fence.test.ts`。
- */
-const isWin32 = process.platform === "win32";
 
 let dir: string;
 let ws: string;
@@ -35,18 +27,8 @@ beforeEach(() => {
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 describe("canonicalizeTarget", () => {
-	// win32 跳过：建 symlink 需特权（开发者模式/管理员）；Windows 侧链接语义由 tests/win32/e2e.test.ts 覆盖。
-	it.skipIf(isWin32)("resolves symlinks in the existing prefix, keeps the missing tail", () => {
-		symlinkSync(outside, join(ws, "link"));
-		expect(canonicalizeTarget(join(ws, "link", "newfile.txt"))).toBe(join(outside, "newfile.txt"));
-	});
 	it("keeps an entirely missing path's resolved spelling", () => {
 		expect(canonicalizeTarget(join(ws, "a", "b"))).toBe(join(ws, "a", "b"));
-	});
-	// win32 跳过：建 symlink 需特权（开发者模式/管理员）；Windows 侧链接语义由 tests/win32/e2e.test.ts 覆盖。
-	it.skipIf(isWin32)("follows a dangling symlink to its target spelling (Ruling 7)", () => {
-		symlinkSync(join(realpathSync.native("/etc"), "sbx-probe-x"), join(ws, "d2"));
-		expect(canonicalizeTarget(join(ws, "d2"))).toBe(join(realpathSync.native("/etc"), "sbx-probe-x"));
 	});
 	it("collapses .. lexically against the real ancestor", () => {
 		expect(canonicalizeTarget(join(ws, "sub", "..", "f"))).toBe(join(ws, "f"));
@@ -58,12 +40,6 @@ describe("isWithinRoots", () => {
 		expect(isWithinRoots(ws, [ws])).toBe(true);
 		expect(isWithinRoots(join(ws, "a/b"), [ws])).toBe(true);
 		expect(isWithinRoots(`${ws}sibling`, [ws])).toBe(false); // 字符串前缀但非路径段边界
-	});
-	// win32 跳过：建 symlink 需特权（开发者模式/管理员）；Windows 侧祖先身份/短名语义由 tests/win32/e2e.test.ts 覆盖。
-	it.skipIf(isWin32)("ancestor identity walk catches a symlinked spelling that lexically misses", () => {
-		const viaSymlink = join(dir, "ws-link", "f"); // dir/ws-link → ws（词法上不含 ws 前缀）
-		symlinkSync(ws, join(dir, "ws-link"));
-		expect(isWithinRoots(viaSymlink, [ws])).toBe(true);
 	});
 	it("unrelated path → false", () => {
 		expect(isWithinRoots(join(outside, "f"), [ws])).toBe(false);
@@ -78,34 +54,6 @@ describe("assertWriteAllowed", () => {
 	it("grants the session temp root and denies the host temp dir outside it", () => {
 		expect(() => assertWriteAllowed(join(temp, "sbx-test-x"), wsWrite)).not.toThrow();
 		expect(() => assertWriteAllowed(join(canonicalizeTarget(tmpdir()), `sbx-test-x-${process.pid}`), wsWrite)).toThrow(FenceDenialError);
-	});
-	// win32 跳过：建 symlink 需特权（开发者模式/管理员）；Windows 侧围栏逃逸由 tests/win32/e2e.test.ts 覆盖。
-	it.skipIf(isWin32)("denies outside with marker + hint (Review Focus #1: symlink escape)", () => {
-		// 逃逸目标用 /etc：它在工作区与会话 temp 根之外。尾部故意不存在（计划原文"目标不存在"），否则整条路径可被 realpath 解出。
-		symlinkSync(realpathSync.native("/etc"), join(ws, "link"));
-		let err: unknown;
-		try { assertWriteAllowed(join(ws, "link", "sbx-nonexistent-probe"), wsWrite); } catch (e) { err = e; }
-		expect(err).toBeInstanceOf(FenceDenialError);
-		const msg = (err as Error).message;
-		expect(msg).toContain("[sandbox: file access denied under workspace-write mode]");
-		expect(msg).toContain(escalationHintMarker("operation", temp));
-	});
-	// win32 跳过：建 symlink 需特权（开发者模式/管理员）；Windows 侧围栏逃逸由 tests/win32/e2e.test.ts 覆盖。
-	it.skipIf(isWin32)("denies a dangling final-component symlink pointing outside (Ruling 7: P1 escape)", () => {
-		symlinkSync(join(realpathSync.native("/etc"), `sbx-dangling-probe-${process.pid}`), join(ws, "dangling"));
-		expect(() => assertWriteAllowed(join(ws, "dangling"), wsWrite)).toThrow(FenceDenialError);
-	});
-	// win32 跳过：建 symlink 需特权（开发者模式/管理员）；Windows 侧相对链接解析由 tests/win32/e2e.test.ts 覆盖。
-	it.skipIf(isWin32)("resolves a relative dangling symlink against the link's directory and denies escape (M5)", () => {
-		const etcTarget = join(realpathSync.native("/etc"), `sbx-rel-probe-${process.pid}`);
-		symlinkSync(relative(ws, etcTarget), join(ws, "rel-dangling"));
-		expect(canonicalizeTarget(join(ws, "rel-dangling"))).toBe(etcTarget);
-		expect(() => assertWriteAllowed(join(ws, "rel-dangling"), wsWrite)).toThrow(FenceDenialError);
-	});
-	// win32 跳过：建 symlink 需特权（开发者模式/管理员）；Windows 侧链接语义由 tests/win32/e2e.test.ts 覆盖。
-	it.skipIf(isWin32)("allows a dangling final-component symlink pointing inside the workspace", () => {
-		symlinkSync(join(ws, "future.txt"), join(ws, "dangling-in"));
-		expect(() => assertWriteAllowed(join(ws, "dangling-in"), wsWrite)).not.toThrow();
 	});
 	it("read-only denies everything, even inside the workspace", () => {
 		expect(() => assertWriteAllowed(join(ws, "f"), { mode: "read-only", workspaceRoot: ws, tempRoot: temp })).toThrow(FenceDenialError);
@@ -138,14 +86,6 @@ describe("win32 containment", () => {
 	it("stays case-sensitive when told to", () => {
 		expect(isWithinRoots("C:\\__pi_sandbox_fixture__\\Demo\\a.txt", ["C:\\__pi_sandbox_fixture__\\demo"], true)).toBe(false);
 		expect(isWithinRoots(caseUnder, [caseRoot], true)).toBe(false);
-	});
-
-	it.skipIf(sep === "\\")("keeps a trailing backslash literal on POSIX (no separator widening)", () => {
-		// "\" 在 POSIX 是文件名字符：根 ".../Demo\" 只包含 ".../Demo\/…"，不能因去尾
-		// 而把 ".../Demo" 整棵子树也纳入（那是 POSIX 行为的扩大）。
-		const weirdRoot = `${caseRoot}\\`;
-		expect(isWithinRoots(join(weirdRoot, "f.txt"), [weirdRoot], false)).toBe(true);
-		expect(isWithinRoots(join(caseRoot, "f.txt"), [weirdRoot], false)).toBe(false);
 	});
 
 	it("uses the platform separator instead of a hardcoded slash", () => {

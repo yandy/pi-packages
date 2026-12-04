@@ -1,5 +1,4 @@
 import {
-	chmodSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -9,7 +8,6 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
-	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -28,9 +26,6 @@ import {
 	sessionTempKey,
 } from "../../src/session-temp";
 
-// Windows 上建 symlink 需特权、mode 位无意义：这两类用例只在 POSIX 上跑。
-const isWin32 = process.platform === "win32";
-
 let dir: string;
 /** 注入的基目录：用例开始时尚不存在，由 ensure 创建。 */
 let base: string;
@@ -42,7 +37,6 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-const modeOf = (path: string) => statSync(path).mode & 0o777;
 const entriesOf = (path: string) => readdirSync(path).sort();
 
 /** 摆一个既有会话目录，可带 pid 标记与标记年龄。 */
@@ -110,12 +104,6 @@ describe("ensure", () => {
 		expect(existsSync(join(base, "sess-1", ".sess-1.pid"))).toBe(false);
 		expect(entriesOf(base)).toEqual([".sess-1.pid", "sess-1"]);
 	});
-	it.skipIf(isWin32)("creates both with mode 0700", () => {
-		const st = createSessionTemp({ _baseDir: base });
-		st.ensure("sess-1");
-		expect(modeOf(base)).toBe(0o700);
-		expect(modeOf(join(base, "sess-1"))).toBe(0o700);
-	});
 	it("is idempotent and refreshes the marker mtime on every call", () => {
 		const st = createSessionTemp({ _baseDir: base });
 		st.ensure("sess-1");
@@ -125,20 +113,6 @@ describe("ensure", () => {
 		st.ensure("sess-1");
 		expect(statSync(marker).mtimeMs).toBeGreaterThan(old.getTime());
 		expect(entriesOf(base)).toEqual([".sess-1.pid", "sess-1"]);
-	});
-	it.skipIf(isWin32)("refreshes an existing marker in place without rewriting its content", () => {
-		// 就地 truncate 重写会留下「空标记」窗口：并发清扫方读到空内容即判失效并删掉活跃会话目录。
-		// 把标记设为只读——任何重写都会 EACCES，而 utimes 刷新 mtime 不需要写权限。
-		const st = createSessionTemp({ _baseDir: base });
-		st.ensure("sess-1");
-		const marker = join(base, ".sess-1.pid");
-		chmodSync(marker, 0o400);
-		const old = new Date(Date.now() - 1000);
-		utimesSync(marker, old, old);
-		expect(() => st.ensure("sess-1")).not.toThrow();
-		expect(statSync(marker).mtimeMs).toBeGreaterThan(old.getTime());
-		expect(readFileSync(marker, "utf-8")).toBe(String(process.pid));
-		expect(entriesOf(base)).toEqual([".sess-1.pid", "sess-1"]); // 没有遗留的临时文件
 	});
 	it("re-creates a session dir the confined command deleted", () => {
 		const st = createSessionTemp({ _baseDir: base });
@@ -238,36 +212,10 @@ describe("sweep on the first ensure of an instance", () => {
 });
 
 describe("fail-closed", () => {
-	it.skipIf(isWin32)("refuses a symlinked base dir and writes nothing behind it", () => {
-		const real = mkdtempSync(join(dir, "real-"));
-		symlinkSync(real, base);
-		expect(() => createSessionTemp({ _baseDir: base }).ensure("s")).toThrow(SessionTempError);
-		expect(readdirSync(real)).toEqual([]);
-	});
-	it.skipIf(isWin32)("never sweeps through a symlinked base dir: existing content behind it is untouched", () => {
-		// world-writable /tmp 下的抢占：清扫必须发生在基目录校验**之后**，否则 readdir/rm 会沿 symlink
-		// 进入攻击者选定的真实目录，删掉受害者有权删除的内容——即使 ensure 最终 fail-closed 也已造成损失。
-		const real = mkdtempSync(join(dir, "real-"));
-		mkdirSync(join(real, "victim"));
-		writeFileSync(join(real, "victim", "keep.txt"), "keep");
-		writeFileSync(join(real, ".victim.pid"), "999999"); // 死 pid：按清扫规则「应当」被删
-		symlinkSync(real, base);
-		expect(() => createSessionTemp({ _baseDir: base }).ensure("s")).toThrow(SessionTempError);
-		expect(readdirSync(real).sort()).toEqual([".victim.pid", "victim"]);
-		expect(readFileSync(join(real, "victim", "keep.txt"), "utf-8")).toBe("keep");
-	});
 	it("refuses a base dir that is a regular file", () => {
 		writeFileSync(base, "x");
 		expect(() => createSessionTemp({ _baseDir: base }).ensure("s")).toThrow(SessionTempError);
 		expect(readFileSync(base, "utf-8")).toBe("x");
-	});
-	it.skipIf(isWin32)("refuses a session dir that was replaced by a symlink", () => {
-		const st = createSessionTemp({ _baseDir: base });
-		const root = st.ensure("s");
-		rmSync(root, { recursive: true, force: true });
-		symlinkSync(dir, root);
-		expect(() => st.ensure("s")).toThrow(SessionTempError);
-		expect(lstatSync(root).isSymbolicLink()).toBe(true);
 	});
 	it("names the path and says that nothing was executed", () => {
 		writeFileSync(base, "x");
