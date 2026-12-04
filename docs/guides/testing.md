@@ -5,6 +5,7 @@
 ## 目录
 
 - [通用约定](#通用约定)
+  - [平台门控](#平台门控)
   - [异步等待](#异步等待)
 - [共享模块测试](#共享模块测试)
 - [环境隔离](#环境隔离)
@@ -60,6 +61,21 @@ export default defineConfig({
   }
 }
 ```
+
+### 平台门控
+
+测试文件在 Linux 与 Windows 两个 runner 上跑同一套。一个用例需要什么平台能力，决定它放在哪，**不要靠在用例上散落 `it.skipIf(process.platform …)`**：漏一条就会在另一平台的 CI 上变成假红（这类红看起来像产品缺陷，实际是测试自身的平台假设）。
+
+`pi-sandbox/tests/win32/platform.ts` 提供两个整块门控：
+
+| 门控 | 用在 | 非目标平台上的行为 |
+|---|---|---|
+| `describeRealWin32` | 需要真实 OS API 或**真实入口进程**的用例（spawn `runner.js` / `release.js`、真实 ACL 改写） | 整块跳过 |
+| `describePosix` | 反过来的用例：同一模块在非 Windows 上必须 fail-closed | 在 Windows 上整块跳过 |
+
+反例（2026-12，pi-sandbox #327）：一条入口用例留在跨平台 describe 里，ubuntu 上真的 spawn 了 `release.js`。该入口先解析 Win32 绑定表，非 Windows 上只往 stderr 写签名行、stdout 为空，用例的 `JSON.parse("")` 直接抛错——只有 CI 的 Linux 腿会红，本机 Windows 永远看不到。
+
+反向提醒：用假绑定表 / 注入 `platform` 的 win32 模块用例**不要**门控。它们验证的是 ACL 字节布局、SID 派生、遍历与释放算法这类跨平台逻辑，两个 runner 上都该跑。
 
 ### 异步等待
 
