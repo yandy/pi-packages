@@ -1,16 +1,17 @@
 /**
- * 只有 Windows 才成立的事实：`taskkill /T /F` 同步终止整棵进程树。这条断言依赖真实的 Windows
- * 任务树，所以放在 `tests/win32/`；其它平台由 `vitest.config.ts` 按目录排除。
+ * 只有 Windows 才成立的事实：`taskkill /T /F` 同步终止整棵进程树，以及带扩展名的命令垫片
+ * 在真实文件系统上先于裸名文件命中。这两类断言依赖真实的 Windows 文件系统与任务树，所以放在
+ * `tests/win32/`；其它平台由 `vitest.config.ts` 按目录排除。
  */
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { hostFor, terminateTree } from "../../src/host.js";
+import { hostFor, terminateTree, win32Paths } from "../../src/host.js";
 
 /** 临时目录，测试结束后删除。 */
 const tempRoots: string[] = [];
@@ -18,8 +19,8 @@ const tempRoots: string[] = [];
 /** 本次测试派生过的后代 pid，兜底强杀，避免失败路径把常驻进程留在 CI 里。 */
 const spawnedPids: number[] = [];
 
-function tempDir(): string {
-	const dir = mkdtempSync(join(tmpdir(), "pi-shared-host-tree-"));
+function tempDir(prefix = "pi-shared-host-tree-"): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
 	tempRoots.push(dir);
 	return dir;
 }
@@ -68,6 +69,35 @@ afterEach(() => {
 	for (const dir of tempRoots.splice(0)) {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+describe("command resolution on a real filesystem", () => {
+	it("an extensioned shim wins over the bare script next to it", () => {
+		const root = tempDir("pi-shared-host-resolve-");
+		const bin = join(root, "bin");
+		mkdirSync(bin);
+		// npm 的 bin 目录形态：裸名是给 POSIX 的 shell 脚本，Windows 真正的入口是 `.cmd` 垫片。
+		writeFileSync(join(bin, "srv"), '#!/bin/sh\nexec node "$basedir/srv.js"\n');
+		writeFileSync(join(bin, "srv.cmd"), '@node "%~dp0srv.js" %*\n');
+
+		const resolved = hostFor("win32").resolveCommand("srv", { env: { PATH: bin }, cwd: root });
+
+		expect(resolved).toBeDefined();
+		// 文件系统不区分大小写，探测顺序里靠前的 `srv.COM` 也会命中 `srv.cmd` 这个文件，适配器返回
+		// 命中的那个拼写；比较按平台的大小写规则折叠，但仍区分裸名与带扩展名的文件。
+		expect(win32Paths.key(String(resolved))).toBe(win32Paths.key(win32.join(bin, "srv.cmd")));
+	});
+
+	it("falls back to the bare file when no extensioned spelling exists", () => {
+		const root = tempDir("pi-shared-host-resolve-");
+		const bin = join(root, "bin");
+		mkdirSync(bin);
+		writeFileSync(join(bin, "srv"), '#!/bin/sh\n');
+
+		const resolved = hostFor("win32").resolveCommand("srv", { env: { PATH: bin }, cwd: root });
+
+		expect(resolved).toBe(join(bin, "srv"));
+	});
 });
 
 describe("tree termination", () => {

@@ -67,6 +67,9 @@ it("runs a .cmd server shim end to end and leaves nothing running after stop", a
 		await client.start();
 		expect(client.isAlive()).toBe(true);
 
+		// 服务器在 initialize 里才写 pid 文件，先握手再读它，否则只能等到超时。
+		await client.initialize();
+
 		const symbols = await client.documentSymbols(sampleFile);
 		expect(symbols.length).toBeGreaterThan(0);
 

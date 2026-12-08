@@ -78,10 +78,6 @@ export interface Host {
 	pathCandidates(command: string, options: { env: NodeJS.ProcessEnv; cwd: string }): string[];
 	/** 可执行文件名：调用方传不带扩展名的基本名 */
 	executableName(name: string): string;
-	/** 一个命令名在单个 PATH 目录内的拼写，按探测顺序 */
-	commandSpellings(command: string, env: NodeJS.ProcessEnv): readonly string[];
-	/** PATH 未设置时是否仍然探测 cwd */
-	readonly searchesCwdWhenPathIsUnset: boolean;
 	/** 解析命令名为可启动的文件；解析不到返回 undefined */
 	resolveCommand(
 		name: string,
@@ -101,7 +97,7 @@ export function buildWindowsCommandLine(command: string, args: readonly string[]
 
 规则：
 
-- 实现有 POSIX 与 Windows 两个，非 win32 平台共用 POSIX 实现。`hostFor` 对同一平台返回同一对象；`detectHost()` 是 pi-shared 唯一读取 `process.platform` 与 `process.arch` 的位置。`hostFor(platform)` 构造的适配器的 `arch` 同样取 `process.arch`：适配器按平台区分，不按架构区分。
+- 实现有 POSIX 与 Windows 两个，非 win32 平台共用 POSIX 实现。`hostFor` 对同一平台返回同一对象；`detectHost()` 是 pi-shared 唯一读取 `process.platform` 的位置；`process.arch` 只在适配器构造处读取（`detectHost()` 与 `hostFor(platform)` 构造的适配器的 `arch` 都取 `process.arch`）。
 - `paths`、`envValue`、`dirs`、`uid`、`hasUids`、`isExecutable`、`spawnDetached`、`killTree`、`PathSemantics`、`DirConventions` 的实现与语义自 pi-sandbox 的 `src/host.ts` 逐字迁入。
 - `userTempDir(name)` 取代 pi-sandbox 的 `tempBaseDir()`：POSIX 为 `join(tmpdir(), \`${name}-${uid}\`)`，Windows 为 `join(tmpdir(), name)`。`%TEMP%` 已按用户隔离，不再附加 uid。
 - `executableName`：Windows 返回 `${name}.exe`，POSIX 返回 `name`。

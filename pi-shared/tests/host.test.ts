@@ -374,4 +374,22 @@ describe("host contract", () => {
 		host.killTree(child as unknown as ChildProcess, "SIGKILL");
 		expect(child.kill).toHaveBeenCalledOnce();
 	});
+
+	it.each(["linux", "darwin", "win32"] as const)("%s launches a non-shim file unchanged", (platform) => {
+		// win32 只对 .cmd / .bat 垫片改成经 cmd.exe；其余文件与 POSIX 一样原样交给 spawn。
+		const file = platform === "win32" ? "C:\\T\\srv.exe" : "/opt/srv";
+
+		expect(hostFor(platform).launch(file, ["--stdio"])).toEqual({ file, args: ["--stdio"], options: {} });
+	});
+
+	it.each(["linux", "darwin", "win32"] as const)(
+		"%s tests only that file when the name carries a path separator",
+		(platform) => {
+			const host = hostFor(platform);
+			const name = platform === "win32" ? "C:\\T\\srv.exe" : "/opt/tool";
+
+			expect(host.resolveCommand(name, { isExecutable: (path) => path === name })).toBe(name);
+			expect(host.resolveCommand(name, { isExecutable: () => false })).toBeUndefined();
+		},
+	);
 });

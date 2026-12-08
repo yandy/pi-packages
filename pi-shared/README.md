@@ -37,8 +37,8 @@ a consumer's installed version is its own.
 
 Exports are explicit subpaths, so importing one module never eagerly loads the others. The
 published form stays TypeScript source — Pi loads it through jiti, so there is no build,
-bundler, or `dist` step anywhere in this package. No module imports a host-provided package and
-none keeps cross-call state.
+bundler, or `dist` step anywhere in this package. No module imports a host-provided package and,
+apart from the host adapter's per-platform memoization, none keeps cross-call state.
 
 | Export | Contents |
 |--------|----------|

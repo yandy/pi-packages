@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { hostFor } from "@yandy0725/pi-shared/host";
+import { detectHost, hostFor, type Host } from "@yandy0725/pi-shared/host";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { LspClient, launchCommand, type LspClientDeps } from "../../src/lsp/client";
 import type { ServerDef } from "../../src/lsp/servers";
@@ -25,6 +25,10 @@ class FakeChild extends EventEmitter {
 	kill = vi.fn();
 }
 
+// 假子进程的单位用例不得发出真实信号：stop() 按 proc.pid 杀整棵进程树，假 pid 会撞上真实进程或
+// 进程组。把 treeKill 覆盖为失败后 killTree 一律回退 child.kill(signal)，断言仍落在假子进程上。
+const inertHost: Host = { ...detectHost(), treeKill: () => false };
+
 /** 把假子进程接到 LspClient 的 spawnFn 上；事件都异步发出，模拟真实 spawn。 */
 function clientWithChild(child: FakeChild, emit: () => void): LspClient {
 	// 假子进程只有 LspClient 真正碰到的几个成员，整体按 spawnFn 的形状做一次转换。
@@ -32,7 +36,7 @@ function clientWithChild(child: FakeChild, emit: () => void): LspClient {
 		setImmediate(emit);
 		return child;
 	}) as unknown as NonNullable<LspClientDeps["spawnFn"]>;
-	return new LspClient(root, fakeServer, { spawnFn });
+	return new LspClient(root, fakeServer, { host: inertHost, spawnFn });
 }
 
 describe("launchCommand", () => {
@@ -85,6 +89,7 @@ describe("LspClient spawn handling", () => {
 
 	it("stop() is safe after the server has exited", async () => {
 		const child = new FakeChild();
+		// 假 pid 只用来走「有 pid」这条路；inertHost 让 killTree 不会真的去动它。
 		child.pid = 4242;
 		const client = clientWithChild(child, () => child.emit("spawn"));
 
