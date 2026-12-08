@@ -5,7 +5,7 @@
  * 只使用可擦除的 TypeScript 语法（不用 `enum`、`namespace`、参数属性）：本文件既经 jiti 加载，
  * 也可能被 `node:worker_threads` 以 Node 原生方式加载。
  */
-import type { ChildProcess } from "node:child_process";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,6 +50,23 @@ function createPaths(impl: typeof posix, caseSensitive: boolean, trailingSeparat
 
 export const posixPaths: PathSemantics = createPaths(posix, true, /\/+$/u);
 export const win32Paths: PathSemantics = createPaths(win32, false, /[\\/]+$/u);
+
+/** Everything a spawn needs once the host has decided how to run a command. */
+export interface CommandLaunch {
+	readonly file: string;
+	readonly args: readonly string[];
+	readonly options: SpawnOptions;
+}
+
+/** Inputs to {@link Host.resolveCommand}; every missing field defaults to the current process. */
+export interface ResolveCommandOptions {
+	/** Environment to read `PATH` / `PATHEXT` from. Default: `process.env`. */
+	env?: NodeJS.ProcessEnv;
+	/** Base for empty and relative `PATH` entries. Default: `process.cwd()`. */
+	cwd?: string;
+	/** Overrides the host's own executability test. */
+	isExecutable?: (path: string) => boolean;
+}
 
 /** 目录约定解析所需的上下文：环境变量与用户主目录。 */
 export interface DirContext {
@@ -181,6 +198,16 @@ export interface Host {
 	killTree(child: ChildProcess, signal: NodeJS.Signals): void;
 	/** 可执行文件名；调用方传不带扩展名的基本名。 */
 	executableName(name: string): string;
+	/** Spellings a command name may take inside one `PATH` directory, in probe order. */
+	commandSpellings(command: string, env: NodeJS.ProcessEnv): readonly string[];
+	/** Whether the lookup still probes the cwd when `PATH` is unset. */
+	readonly searchesCwdWhenPathIsUnset: boolean;
+	/** Every `PATH` candidate for a command name, in probe order. */
+	pathCandidates(command: string, options: { env: NodeJS.ProcessEnv; cwd: string }): string[];
+	/** Resolve a command name to a launchable file; undefined when nothing executable matches. */
+	resolveCommand(name: string, options?: ResolveCommandOptions): string | undefined;
+	/** How to spawn a resolved file: Windows command shims go through `cmd.exe`, the rest verbatim. */
+	launch(file: string, args: readonly string[]): CommandLaunch;
 }
 
 function posixIsExecutable(path: string): boolean {
@@ -229,6 +256,152 @@ function killTreeWith(this: Host, child: ChildProcess, signal: NodeJS.Signals): 
 	if (child.pid === undefined || !this.treeKill(child.pid, signal)) child.kill(signal);
 }
 
+/** Windows default applied when `PATHEXT` is missing or empty. */
+const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+
+/** A Windows command shim: Node 20+ refuses to spawn it without a shell. */
+const WINDOWS_SCRIPT = /\.(cmd|bat)$/iu;
+
+/**
+ * Spellings a Windows lookup may produce inside one `PATH` directory, in probe order.
+ *
+ * The bare command comes first (extensionless binaries) and each `PATHEXT` spelling follows.
+ * A command that already carries an extension is used verbatim: `node.exe` is never
+ * `node.exe.COM`.
+ */
+function windowsSpellings(command: string, pathext: string | undefined, impl: typeof posix): readonly string[] {
+	const names = [command];
+	if (impl.extname(command) !== "") return names;
+	const seen = new Set<string>([command.toLowerCase()]);
+	const extensions = pathext === undefined || pathext.length === 0 ? DEFAULT_PATHEXT : pathext;
+	for (const extension of extensions.split(";")) {
+		if (extension.length === 0) continue;
+		const name = `${command}${extension}`;
+		const key = name.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		names.push(name);
+	}
+	return names;
+}
+
+/** Windows spellings read `PATHEXT` case-insensitively through the host's own environment lookup. */
+function windowsCommandSpellings(this: Host, command: string, env: NodeJS.ProcessEnv): readonly string[] {
+	return windowsSpellings(command, this.envValue(env, "PATHEXT"), this.paths.impl);
+}
+
+/**
+ * Every path a `PATH` lookup probes for `command`, in probe order.
+ *
+ * Pure: no filesystem access and no caching, so the caller keeps its accept policy. An empty
+ * entry means the cwd itself and a relative entry resolves against `cwd`. An explicitly empty
+ * `PATH` is one empty entry; a missing one produces no candidates unless the platform still
+ * searches the cwd. Candidates are deduplicated by the platform's comparison key.
+ */
+function pathCandidatesWith(
+	this: Host,
+	command: string,
+	{ env, cwd }: { env: NodeJS.ProcessEnv; cwd: string },
+): string[] {
+	if (command.length === 0) return [];
+	const path = this.paths.impl;
+	const pathValue = this.envValue(env, "PATH");
+	if (pathValue === undefined && !this.searchesCwdWhenPathIsUnset) return [];
+
+	const names = this.commandSpellings(command, env);
+	const entries = (pathValue ?? "").split(this.dirs.listDelimiter);
+	const seen = new Set<string>();
+	const candidates: string[] = [];
+	for (const entry of entries) {
+		const directory = path.resolve(cwd, entry.length === 0 ? "." : entry);
+		for (const name of names) {
+			const candidate = path.join(directory, name);
+			const key = this.paths.key(candidate);
+			if (seen.has(key)) continue;
+			seen.add(key);
+			candidates.push(candidate);
+		}
+	}
+	return candidates;
+}
+
+/**
+ * Resolve a command name to a launchable file.
+ *
+ * A name that carries a path separator is a path: only that file is tested. Otherwise the `PATH`
+ * candidates are probed in order and the first executable one wins. With `preferExtension` the
+ * extensioned candidates go first: npm puts POSIX shell scripts under the bare name, which Windows
+ * cannot execute.
+ */
+function resolveCommandFrom(
+	host: Host,
+	name: string,
+	preferExtension: boolean,
+	options: ResolveCommandOptions = {},
+): string | undefined {
+	const env = options.env ?? process.env;
+	const cwd = options.cwd ?? process.cwd();
+	const isExecutable = options.isExecutable ?? ((path: string) => host.isExecutable(path));
+	if (name.includes("/") || name.includes("\\")) return isExecutable(name) ? name : undefined;
+
+	const candidates = host.pathCandidates(name, { env, cwd });
+	if (preferExtension) {
+		const extensioned = candidates.find(
+			(candidate) => host.paths.impl.extname(candidate) !== "" && isExecutable(candidate),
+		);
+		if (extensioned !== undefined) return extensioned;
+	}
+	return candidates.find((candidate) => isExecutable(candidate));
+}
+
+function posixResolveCommand(this: Host, name: string, options?: ResolveCommandOptions): string | undefined {
+	return resolveCommandFrom(this, name, false, options);
+}
+
+function windowsResolveCommand(this: Host, name: string, options?: ResolveCommandOptions): string | undefined {
+	return resolveCommandFrom(this, name, true, options);
+}
+
+/**
+ * Quote one argument for a cmd.exe command line.
+ *
+ * Internal quotes are doubled so that cmd.exe's quote state stays balanced; backslashes before a
+ * quote and before the closing quote are doubled so that the child does not read the delimiting
+ * quote as an escaped literal (Windows CRT rules).
+ */
+export function quoteWindowsShellArg(argument: unknown): string {
+	let quoted = '"';
+	let backslashes = 0;
+	for (const char of String(argument)) {
+		if (char === "\\") {
+			backslashes += 1;
+			continue;
+		}
+		if (char === '"') {
+			quoted += `${"\\".repeat(backslashes * 2)}""`;
+		} else {
+			quoted += "\\".repeat(backslashes) + char;
+		}
+		backslashes = 0;
+	}
+	return `${quoted}${"\\".repeat(backslashes * 2)}"`;
+}
+
+/** Build the full command line Windows `shell: true` needs; Node no longer escapes the arguments. */
+export function buildWindowsCommandLine(command: string, args: readonly string[]): string {
+	return [command, ...args].map((argument) => quoteWindowsShellArg(argument)).join(" ");
+}
+
+/** Windows runs `.cmd` / `.bat` shims through `ComSpec`, quoting the whole command line once more. */
+function windowsLaunch(this: Host, file: string, args: readonly string[]): CommandLaunch {
+	if (!WINDOWS_SCRIPT.test(file)) return { file, args, options: {} };
+	return {
+		file: this.envValue(process.env, "ComSpec") ?? "cmd.exe",
+		args: ["/d", "/s", "/c", `"${buildWindowsCommandLine(file, args)}"`],
+		options: { windowsVerbatimArguments: true },
+	};
+}
+
 function createPosixHost(platform: NodeJS.Platform): Host {
 	const uid = process.getuid?.() ?? null;
 	return {
@@ -246,6 +419,11 @@ function createPosixHost(platform: NodeJS.Platform): Host {
 		treeKill: posixTreeKill,
 		killTree: killTreeWith,
 		executableName: (name) => name,
+		commandSpellings: (command) => [command],
+		searchesCwdWhenPathIsUnset: false,
+		pathCandidates: pathCandidatesWith,
+		resolveCommand: posixResolveCommand,
+		launch: (file, args) => ({ file, args, options: {} }),
 	};
 }
 
@@ -265,6 +443,11 @@ function createWindowsHost(): Host {
 		treeKill: windowsTreeKill,
 		killTree: killTreeWith,
 		executableName: (name) => `${name}.exe`,
+		commandSpellings: windowsCommandSpellings,
+		searchesCwdWhenPathIsUnset: true,
+		pathCandidates: pathCandidatesWith,
+		resolveCommand: windowsResolveCommand,
+		launch: windowsLaunch,
 	};
 }
 

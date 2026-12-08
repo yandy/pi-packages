@@ -3,6 +3,7 @@ import { posix, win32 } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { enumeratePathCandidates } from "../src/path-exec.js";
+import { detectHost } from "../src/host.js";
 
 const WIN_CWD = win32.resolve("C:\\", "work");
 
@@ -171,14 +172,14 @@ describe("enumeratePathCandidates defaults", () => {
 	});
 
 	it("resolves relative entries against the default cwd", () => {
-		const api = process.platform === "win32" ? win32 : posix;
+		const api = detectHost().paths.impl;
 		const candidates = enumeratePathCandidates("uv", { env: { PATH: "relative-bin" } });
 
 		expect(candidates[0]).toBe(api.join(api.resolve(process.cwd(), "relative-bin"), "uv"));
 	});
 
 	it("reads PATH from process.env and the current platform by default", () => {
-		const api = process.platform === "win32" ? win32 : posix;
+		const api = detectHost().paths.impl;
 		const bin = api.join(api.parse(process.cwd()).root, "pi-shared-default-env");
 		vi.stubEnv("PATH", bin);
 

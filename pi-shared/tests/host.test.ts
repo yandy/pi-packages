@@ -5,7 +5,16 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { detectHost, hostFor, posixPaths, terminateTree, win32Paths } from "../src/host.js";
+import {
+	buildWindowsCommandLine,
+	detectHost,
+	hostFor,
+	posixPaths,
+	quoteWindowsShellArg,
+	terminateTree,
+	win32Paths,
+} from "../src/host.js";
+import { enumeratePathCandidates } from "../src/path-exec.js";
 
 describe("path semantics", () => {
 	it("win32: normalizes separators and dot segments, strips trailing separators, folds case", () => {
@@ -101,6 +110,161 @@ describe("executable names", () => {
 	it("win32 appends .exe, POSIX keeps the name", () => {
 		expect(hostFor("win32").executableName("ast-grep")).toBe("ast-grep.exe");
 		expect(hostFor("linux").executableName("ast-grep")).toBe("ast-grep");
+	});
+});
+
+describe("command spellings", () => {
+	it("posix: one spelling, PATHEXT ignored", () => {
+		expect(hostFor("linux").commandSpellings("pnpm", {})).toEqual(["pnpm"]);
+		expect(hostFor("linux").commandSpellings("pnpm", { PATHEXT: ".CMD;.EXE" })).toEqual(["pnpm"]);
+	});
+
+	it("win32: the bare name first, then every default PATHEXT spelling", () => {
+		expect(hostFor("win32").commandSpellings("pnpm", {})).toEqual([
+			"pnpm",
+			"pnpm.COM",
+			"pnpm.EXE",
+			"pnpm.BAT",
+			"pnpm.CMD",
+		]);
+	});
+
+	it("win32: a custom PATHEXT skips blank and repeated extensions", () => {
+		expect(hostFor("win32").commandSpellings("pnpm", { PATHEXT: ".PS1;;.ps1;.BAT" })).toEqual([
+			"pnpm",
+			"pnpm.PS1",
+			"pnpm.BAT",
+		]);
+	});
+
+	it("win32: a command that already has an extension is used verbatim", () => {
+		expect(hostFor("win32").commandSpellings("playwright.cmd", { PATHEXT: ".EXE" })).toEqual(["playwright.cmd"]);
+	});
+});
+
+describe("PATH lookup", () => {
+	it("win32 probes the cwd when PATH is unset, POSIX does not", () => {
+		expect(hostFor("win32").searchesCwdWhenPathIsUnset).toBe(true);
+		expect(hostFor("linux").searchesCwdWhenPathIsUnset).toBe(false);
+		expect(hostFor("darwin").searchesCwdWhenPathIsUnset).toBe(false);
+	});
+
+	it.each([
+		["pnpm.exe", { PATH: ["C:\\abs", "", "rel\\bin"].join(";") }, "C:\\work"],
+		["uv", { PATH: "/opt/a:/usr/bin" }, "/work"],
+	])("`pathCandidates` matches `enumeratePathCandidates` for %j", (command, env, cwd) => {
+		for (const platform of ["linux", "darwin", "win32"] as const) {
+			expect(hostFor(platform).pathCandidates(command, { env, cwd })).toEqual(
+				enumeratePathCandidates(command, { platform, env, cwd }),
+			);
+		}
+	});
+});
+
+describe("resolveCommand", () => {
+	it("a name with a path separator is tested as that file", () => {
+		const linux = hostFor("linux");
+		expect(linux.resolveCommand("/opt/x/tool", { isExecutable: (path) => path === "/opt/x/tool" })).toBe(
+			"/opt/x/tool",
+		);
+		expect(linux.resolveCommand("/opt/x/tool", { isExecutable: () => false })).toBeUndefined();
+	});
+
+	it("returns undefined when POSIX PATH is unset", () => {
+		expect(hostFor("linux").resolveCommand("node", { env: {} })).toBeUndefined();
+	});
+
+	it("returns the first executable candidate in probe order", () => {
+		expect(
+			hostFor("linux").resolveCommand("uv", {
+				env: { PATH: "/a:/b" },
+				cwd: "/work",
+				isExecutable: (path) => path === "/b/uv",
+			}),
+		).toBe("/b/uv");
+	});
+
+	it("win32 prefers an extensioned candidate over the bare name", () => {
+		expect(
+			hostFor("win32").resolveCommand("srv", {
+				env: { PATH: "C:\\npm" },
+				cwd: "C:\\",
+				isExecutable: (path) => !path.endsWith("\\srv"),
+			}),
+		).toBe("C:\\npm\\srv.COM");
+	});
+
+	it("win32 falls back to the bare name when nothing else is executable", () => {
+		expect(
+			hostFor("win32").resolveCommand("srv", {
+				env: { PATH: "C:\\npm" },
+				cwd: "C:\\",
+				isExecutable: (path) => path.endsWith("\\srv"),
+			}),
+		).toBe("C:\\npm\\srv");
+	});
+
+	it("uses its own executability test by default", () => {
+		expect(hostFor(process.platform).resolveCommand("pi-shared-no-such-command")).toBeUndefined();
+	});
+});
+
+describe("launch", () => {
+	it("posix: the file and its arguments as they are", () => {
+		expect(hostFor("linux").launch("/opt/srv", ["--stdio"])).toEqual({
+			file: "/opt/srv",
+			args: ["--stdio"],
+			options: {},
+		});
+	});
+
+	it("win32: an .exe is launched as it is", () => {
+		const launched = hostFor("win32").launch("C:\\T\\srv.exe", ["--stdio"]);
+
+		expect(launched.file).toBe("C:\\T\\srv.exe");
+		expect(launched.options).toEqual({});
+	});
+
+	it("win32: a .cmd goes through ComSpec with a quoted command line", () => {
+		const launched = hostFor("win32").launch("C:\\Tools\\srv.cmd", ["--stdio", "a b"]);
+
+		expect(launched.file).toBe(process.env.ComSpec ?? "cmd.exe");
+		expect(launched.args).toEqual(["/d", "/s", "/c", '""C:\\Tools\\srv.cmd" "--stdio" "a b""']);
+		expect(launched.options).toEqual({ windowsVerbatimArguments: true });
+	});
+
+	it("win32: the .bat extension is matched case-insensitively", () => {
+		const launched = hostFor("win32").launch("C:\\T\\SRV.BAT", []);
+
+		expect(launched.file).toBe(process.env.ComSpec ?? "cmd.exe");
+	});
+});
+
+describe("Windows shell argument quoting", () => {
+	it.each([
+		{ name: "empty argument", argument: "", expected: '""' },
+		{ name: "plain argument", argument: "plain", expected: '"plain"' },
+		{
+			name: "spaces",
+			argument: "C:\\Users\\John Doe\\Temp",
+			expected: '"C:\\Users\\John Doe\\Temp"',
+		},
+		{ name: "internal quotes", argument: 'say "hello"', expected: '"say ""hello"""' },
+		{
+			name: "backslashes before an internal quote",
+			argument: String.raw`a\"b`,
+			expected: String.raw`"a\\""b"`,
+		},
+		{ name: "trailing backslash", argument: "C:\\Temp\\", expected: '"C:\\Temp\\\\"' },
+		{ name: "cmd metacharacters", argument: "a & b ^ c | d", expected: '"a & b ^ c | d"' },
+	])("quotes $name", ({ argument, expected }) => {
+		expect(quoteWindowsShellArg(argument)).toBe(expected);
+	});
+
+	it("quotes the command and every argument in one command line", () => {
+		expect(buildWindowsCommandLine("C:\\Program Files\\nodejs\\node.exe", ["-e", "process.exit(3)"])).toBe(
+			'"C:\\Program Files\\nodejs\\node.exe" "-e" "process.exit(3)"',
+		);
 	});
 });
 
