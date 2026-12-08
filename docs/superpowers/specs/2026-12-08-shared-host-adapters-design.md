@@ -68,6 +68,14 @@ export interface Host {
 	readonly spawnDetached: boolean;
 	/** 杀掉子进程及其全部子孙 */
 	killTree(child: ChildProcess, signal: NodeJS.Signals): void;
+	/** 对一棵进程树执行强杀，返回强杀命令是否成功；不回退 */
+	readonly treeKill: (pid: number, signal: NodeJS.Signals) => boolean;
+	/** 一个命令名在单个 PATH 目录内的拼写，按探测顺序 */
+	commandSpellings(command: string, env: NodeJS.ProcessEnv): readonly string[];
+	/** PATH 未设置时是否仍然探测 cwd */
+	readonly searchesCwdWhenPathIsUnset: boolean;
+	/** 命令名的全部 PATH 候选，按探测顺序 */
+	pathCandidates(command: string, options: { env: NodeJS.ProcessEnv; cwd: string }): string[];
 	/** 可执行文件名：调用方传不带扩展名的基本名 */
 	executableName(name: string): string;
 	/** 一个命令名在单个 PATH 目录内的拼写，按探测顺序 */
@@ -99,14 +107,14 @@ export function buildWindowsCommandLine(command: string, args: readonly string[]
 - `executableName`：Windows 返回 `${name}.exe`，POSIX 返回 `name`。
 - `commandSpellings`：POSIX 为 `[command]`；Windows 为 `[command, ...PATHEXT 的每个扩展名]`，`PATHEXT` 缺失或为空时取 `.COM;.EXE;.BAT;.CMD`，空扩展名与重复扩展名跳过，命令本身已带扩展名时只有 `[command]`。实现自 `path-exec.ts` 的 `windowsNames` 迁入。
 - `searchesCwdWhenPathIsUnset`：Windows 为 true，POSIX 为 false。
-- `killTree` 调用 `terminateTree`：POSIX 杀进程组；Windows 执行 `taskkill /PID <pid> /T /F`，它同步终止整棵树。`terminateTree` 返回强杀命令是否成功，没有 pid 时为 false；`killTree` 在它返回 false 时回退 `child.kill(signal)`。强杀命令的执行器是适配器的内部依赖，测试注入。
+- `killTree` 调用 `treeKill`：POSIX 杀进程组；Windows 执行 `taskkill /PID <pid> /T /F`，它同步终止整棵树。`treeKill` 返回强杀命令是否成功，没有 pid 时为 false；`killTree` 在它返回 false 时回退 `child.kill(signal)`。`killTree` 经 `this` 读取 `treeKill`，测试用覆盖该字段的宿主对象注入。
 - `resolveCommand`：命令名含路径分隔符时只判定该文件；否则按 `enumeratePathCandidates` 的顺序取第一个可执行的候选。Windows 上带 `PATHEXT` 扩展名的候选优先于裸名候选：npm 的 bin 目录里的裸名文件是给 POSIX 用的 shell 脚本，Windows 无法执行。没有任何带扩展名的候选可执行时才返回裸名候选。`env`、`cwd` 与可执行性判定的缺省值是 `process.env`、`process.cwd()` 与适配器自己的 `isExecutable`。
 - `launch`：POSIX 原样返回。Windows 上 `file` 的扩展名是 `.cmd` 或 `.bat`（大小写无关）时经 `ComSpec`（缺省 `cmd.exe`，经 `envValue` 读取）：`file` 为该解释器，`args` 为 `["/d", "/s", "/c", "<命令行>"]`，其中命令行是 `buildWindowsCommandLine(file, args)` 外加一层双引号，`options` 为 `{ windowsVerbatimArguments: true }`。其余文件原样返回。
 - `quoteWindowsShellArg` 与 `buildWindowsCommandLine` 的实现自 `scripts/lib/process-tree.ts` 逐字迁入。
 
 ## 4. `path-exec` 读取适配器
 
-`enumeratePathCandidates(command, options)` 的签名、结果与文档注释里的规则不变，`platform` 仍是 `PathCandidateOptions` 的字段。函数体里的 6 处分支改为读取 `hostFor(options.platform ?? detectHost().platform)` 的字段：
+`enumeratePathCandidates(command, options)` 的签名、结果与文档注释里的规则不变，`platform` 仍是 `PathCandidateOptions` 的字段。函数体改为委托：取 `hostFor(options.platform ?? detectHost().platform)`，调用它的 `pathCandidates`。候选枚举的逻辑迁入 `pathCandidates`，其中的 6 处分支改为读取适配器字段：
 
 | 原分支 | 改为 |
 |---|---|
