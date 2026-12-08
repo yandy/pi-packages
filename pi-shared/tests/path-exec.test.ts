@@ -2,8 +2,8 @@ import { posix, win32 } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { enumeratePathCandidates } from "../src/path-exec.js";
 import { detectHost } from "../src/host.js";
+import { enumeratePathCandidates } from "../src/path-exec.js";
 
 const WIN_CWD = win32.resolve("C:\\", "work");
 

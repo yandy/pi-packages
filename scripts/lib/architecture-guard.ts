@@ -13,6 +13,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
+import { SOURCE_EXTENSIONS } from "./source-scan.ts";
+
 /** 守卫的输入。所有路径缺省值都相对 `packageDir`。 */
 export interface ArchitectureGuardOptions {
 	/** 包目录的绝对路径 */
@@ -52,11 +54,13 @@ function platformOrMechanism(mechanismNames: readonly string[]): RegExp {
 	return new RegExp(`(?:===|!==)\\s*"(?:${names})"|"(?:${names})"\\s*(?:===|!==)`, "u");
 }
 
-function tsFiles(dir: string): string[] {
+/** 源码目录下的源文件：扩展名清单与 `source-scan.ts` 共用，`node_modules` 不参与扫描。 */
+function sourceFilesUnder(dir: string): string[] {
 	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+		if (entry.name === "node_modules") return [];
 		const path = join(dir, entry.name);
-		if (entry.isDirectory()) return tsFiles(path);
-		return entry.name.endsWith(".ts") ? [path] : [];
+		if (entry.isDirectory()) return sourceFilesUnder(path);
+		return SOURCE_EXTENSIONS.test(entry.name) ? [path] : [];
 	});
 }
 
@@ -65,14 +69,16 @@ function relativeToParent(packageDir: string, file: string): string {
 	return relative(dirname(resolve(packageDir)), file).replaceAll("\\", "/");
 }
 
-/** 通用层源文件：入口文件（缺省 index.ts，不存在则跳过）加源码目录下全部 .ts，去掉适配器路径。 */
+/** 通用层源文件：入口文件（缺省 index.ts，不存在则跳过）加源码目录下全部源文件，每个文件只算一次，再去掉适配器路径。 */
 function genericSourceFiles(options: ArchitectureGuardOptions): string[] {
 	const packageDir = resolve(options.packageDir);
 	const entry = join(packageDir, options.entry ?? "index.ts");
 	const sourceDir = join(packageDir, options.sourceDir ?? "src");
 	const adapterPaths = options.adapterPaths ?? [];
-	const files = [entry, ...(existsSync(sourceDir) ? tsFiles(sourceDir) : [])].filter((file) => existsSync(file));
+	// 入口文件可以位于源码目录里（例如 `entry: "src/index.ts"`）：去重，否则同一文件会被检查两次。
+	const files = [...new Set([entry, ...(existsSync(sourceDir) ? sourceFilesUnder(sourceDir) : [])])];
 	return files.filter((file) => {
+		if (!existsSync(file)) return false;
 		const path = relative(packageDir, file).replaceAll("\\", "/");
 		return !adapterPaths.some((adapter) => path === adapter || path.startsWith(`${adapter}/`));
 	});

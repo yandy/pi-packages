@@ -101,6 +101,7 @@ describe("tree termination", () => {
 	);
 
 	it("`terminateTree` reports false for a pid that does not exist", () => {
-		expect(terminateTree({ pid: 999999 } as ChildProcess, "SIGKILL", hostFor("win32"))).toBe(false);
+		// pid 0 无法被终止（taskkill 直接拒绝），也不会碰巧是别的进程。
+		expect(terminateTree({ pid: 0 } as ChildProcess, "SIGKILL", hostFor("win32"))).toBe(false);
 	});
 });

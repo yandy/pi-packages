@@ -57,6 +57,15 @@ describe("scanPlatformBranching", () => {
 		expect(scanPlatformBranching({ packageDir, adapterPaths: ["src/host.ts"] })).toEqual([]);
 	});
 
+	it("skips every file beneath an adapter directory", () => {
+		expect(
+			scan(
+				{ "index.ts": "", "src/backends/x.ts": "export const platform = process.platform;\n" },
+				{ adapterPaths: ["src/backends"] },
+			),
+		).toEqual([]);
+	});
+
 	it("reports comparisons against platform names", () => {
 		expect(scan({ "index.ts": "", [GENERIC]: 'const windows = platform === "win32";\n' })).toEqual([
 			{ file: "demo/src/generic.ts", rule: "platform or mechanism comparison" },
@@ -72,6 +81,16 @@ describe("scanPlatformBranching", () => {
 			{ file: "demo/src/generic.ts", rule: "platform or mechanism comparison" },
 		]);
 		expect(scan(files)).toEqual([]);
+	});
+
+	it("matches a mechanism name containing a regex metacharacter literally", () => {
+		const literal = { "index.ts": "", [GENERIC]: 'const kind = backend === "a+b";\n' };
+		expect(scan(literal, { mechanismNames: ["a+b"] })).toEqual([
+			{ file: "demo/src/generic.ts", rule: "platform or mechanism comparison" },
+		]);
+		// 未转义的 `a+b` 会把 "aaab" 也当成命中。
+		const other = { "index.ts": "", [GENERIC]: 'const kind = backend === "aaab";\n' };
+		expect(scan(other, { mechanismNames: ["a+b"] })).toEqual([]);
 	});
 
 	it("does not report platform names inside longer strings or plain lists", () => {
@@ -95,6 +114,12 @@ describe("scanPlatformBranching", () => {
 		expect(scanPlatformBranching({ packageDir: makePackage({}) })).toEqual([
 			{ file: "demo", rule: "no source files scanned" },
 		]);
+	});
+
+	it("does not report an empty source directory when the entry file exists", () => {
+		const packageDir = makePackage({ "index.ts": "" });
+		mkdirSync(join(packageDir, "src"));
+		expect(scanPlatformBranching({ packageDir })).toEqual([]);
 	});
 });
 

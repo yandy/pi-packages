@@ -204,11 +204,11 @@ export interface Host {
 	commandSpellings(command: string, env: NodeJS.ProcessEnv): readonly string[];
 	/** Whether the lookup still probes the cwd when `PATH` is unset. */
 	readonly searchesCwdWhenPathIsUnset: boolean;
-	/** Every `PATH` candidate for a command name, in probe order. */
+	/** Every `PATH` candidate for a command name, in probe order. Must be called through the host object: the implementation reads paths, envValue, commandSpellings, dirs and searchesCwdWhenPathIsUnset through `this`. */
 	pathCandidates(command: string, options: { env: NodeJS.ProcessEnv; cwd: string }): string[];
-	/** Resolve a command name to a launchable file; undefined when nothing executable matches. */
+	/** Resolve a command name to a launchable file; undefined when nothing executable matches. Must be called through the host object: the implementation reads pathCandidates, paths and isExecutable through `this`. */
 	resolveCommand(name: string, options?: ResolveCommandOptions): string | undefined;
-	/** How to spawn a resolved file: Windows command shims go through `cmd.exe`, the rest verbatim. */
+	/** How to spawn a resolved file: Windows command shims go through `cmd.exe`, the rest verbatim. Must be called through the host object: the Windows implementation reads envValue (ComSpec) through `this`. */
 	launch(file: string, args: readonly string[]): CommandLaunch;
 }
 

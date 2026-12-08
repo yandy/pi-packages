@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,7 +14,6 @@ import {
 	terminateTree,
 	win32Paths,
 } from "../src/host.js";
-import { enumeratePathCandidates } from "../src/path-exec.js";
 
 describe("path semantics", () => {
 	it("win32: normalizes separators and dot segments, strips trailing separators, folds case", () => {
@@ -149,15 +148,24 @@ describe("PATH lookup", () => {
 		expect(hostFor("darwin").searchesCwdWhenPathIsUnset).toBe(false);
 	});
 
-	it.each([
-		["pnpm.exe", { PATH: ["C:\\abs", "", "rel\\bin"].join(";") }, "C:\\work"],
-		["uv", { PATH: "/opt/a:/usr/bin" }, "/work"],
-	])("`pathCandidates` matches `enumeratePathCandidates` for %j", (command, env, cwd) => {
-		for (const platform of ["linux", "darwin", "win32"] as const) {
-			expect(hostFor(platform).pathCandidates(command, { env, cwd })).toEqual(
-				enumeratePathCandidates(command, { platform, env, cwd }),
-			);
-		}
+	it("win32: absolute PATH entries, then the cwd itself, then relative entries against the cwd", () => {
+		expect(
+			hostFor("win32").pathCandidates("pnpm.exe", {
+				env: { PATH: ["C:\\abs", "", "rel\\bin"].join(";") },
+				cwd: "C:\\work",
+			}),
+		).toEqual([
+			win32.join("C:\\abs", "pnpm.exe"),
+			win32.join("C:\\work", "pnpm.exe"),
+			win32.join("C:\\work\\rel\\bin", "pnpm.exe"),
+		]);
+	});
+
+	it("posix: one candidate per absolute PATH entry and no cwd entry", () => {
+		expect(hostFor("linux").pathCandidates("uv", { env: { PATH: "/opt/a:/usr/bin" }, cwd: "/work" })).toEqual([
+			posix.join("/opt/a", "uv"),
+			posix.join("/usr/bin", "uv"),
+		]);
 	});
 });
 
@@ -222,6 +230,7 @@ describe("launch", () => {
 		const launched = hostFor("win32").launch("C:\\T\\srv.exe", ["--stdio"]);
 
 		expect(launched.file).toBe("C:\\T\\srv.exe");
+		expect(launched.args).toEqual(["--stdio"]);
 		expect(launched.options).toEqual({});
 	});
 
