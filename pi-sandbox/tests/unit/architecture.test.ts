@@ -21,10 +21,12 @@ function tsFiles(dir: string): string[] {
 }
 
 const genericFiles = [ENTRY, ...tsFiles(SRC)].filter((file) => {
-	const rel = relative(SRC, file);
-	return !ADAPTER_PATHS.some((adapter) => rel === adapter || rel.startsWith(`${adapter}/`));
+	const path = relative(SRC, file).replaceAll("\\", "/");
+	return !ADAPTER_PATHS.some((adapter) => path === adapter || path.startsWith(`${adapter}/`));
 });
-const rel = (file: string) => relative(fileURLToPath(new URL("../..", import.meta.url)), file);
+/** 仓库相对路径，一律正斜杠：Windows 上 `relative()` 产出反斜杠，目录前缀与断言都会错位。 */
+const rel = (file: string) =>
+	relative(fileURLToPath(new URL("../..", import.meta.url)), file).replaceAll("\\", "/");
 const sourceOf = (file: string) => readFileSync(file, "utf8");
 
 const PLATFORM_OR_BACKEND = /(?:===|!==)\s*"(?:win32|linux|darwin|bwrap|landlock|seatbelt|windows-acl)"|"(?:win32|linux|darwin|bwrap|landlock|seatbelt|windows-acl)"\s*(?:===|!==)/u;

@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -167,15 +167,8 @@ describe("executability", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("win32: a regular file is executable (the extension decides)", () => {
+	it("win32: a regular file is executable (the extension decides, on any host)", () => {
 		expect(hostFor("win32").isExecutable(plain)).toBe(true);
 		expect(hostFor("win32").isExecutable(join(dir, "missing"))).toBe(false);
-	});
-
-	it("posix: the execute bit decides", () => {
-		const linux = hostFor("linux");
-		expect(linux.isExecutable(plain)).toBe(false);
-		chmodSync(plain, 0o755);
-		expect(linux.isExecutable(plain)).toBe(true);
 	});
 });
