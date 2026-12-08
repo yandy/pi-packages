@@ -1,7 +1,7 @@
 import { bwrapBackend } from "./bwrap";
 import { landlockBackend } from "./landlock";
 import { seatbeltBackend } from "./seatbelt";
-import type { BackendHooks, PlatformBackend, RunnerKind, SelectedRunner } from "./types";
+import type { BackendHooks, PlatformBackend, RunnerKind, SandboxBackend, SelectedRunner } from "./types";
 import { windowsAclBackend } from "./windows-acl";
 
 export * from "./types";
@@ -45,4 +45,40 @@ function chainVerdict(probeTimeoutMs: number, hooks: BackendHooks): SelectedRunn
 		if (enforcement !== "unusable") return { runner: backend.kind, enforcement };
 	}
 	return { runner: "unavailable" };
+}
+
+export interface BackendGovernance {
+	/** 进程侧：受限命令的 argv 与额外根。 */
+	readonly process: SandboxBackend;
+	/** 围栏侧：进程内 write/edit 的路径检查。 */
+	readonly fence: PlatformBackend;
+}
+
+const hasCustomRunner = (runnerCommand: readonly string[] | null | undefined): boolean => (runnerCommand?.length ?? 0) > 0;
+
+/** 围栏侧后端：自定义 runner 与没有任何后端的平台都按 bwrap 行；不探测 runner，配置加载也可调用。 */
+export function fenceBackendFor(
+	platform: NodeJS.Platform,
+	runnerCommand: readonly string[] | null | undefined,
+): PlatformBackend {
+	if (hasCustomRunner(runnerCommand)) return backendFor("bwrap");
+	return chainFor(platform)[0] ?? backendFor("bwrap");
+}
+
+/** 进程侧后端：实际选中的后端；没有可用后端时取平台链首位（命令随后即被拒绝，能力行只用于装配参数）。 */
+export function processBackendFor(platform: NodeJS.Platform, selected: SelectedRunner): SandboxBackend {
+	if (selected.runner !== "unavailable") return backendFor(selected.runner);
+	return chainFor(platform)[0] ?? backendFor("bwrap");
+}
+
+/** 一次调用的两侧后端；自定义 runner 的两侧能力行都与 bwrap 相同。 */
+export function resolveGovernance(
+	platform: NodeJS.Platform,
+	runnerCommand: readonly string[] | null | undefined,
+	selected: SelectedRunner,
+): BackendGovernance {
+	return {
+		process: hasCustomRunner(runnerCommand) ? backendFor("bwrap") : processBackendFor(platform, selected),
+		fence: fenceBackendFor(platform, runnerCommand),
+	};
 }

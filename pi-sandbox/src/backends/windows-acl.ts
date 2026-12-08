@@ -104,6 +104,16 @@ export const windowsAclBackend: PlatformBackend = {
 	// 同名字样误判为 runner 失败（命令确实跑过时绝不判 runner 失败）。
 	failureRules: [{ allowedExitCodes: [127], fatalSignatures: ["windows-acl-run: "] }],
 	discoversGpuDevices: false,
+	// windows-acl 平台链上的授予面（spec §3/§9）：进程侧一个额外根都不授予，围栏侧只保留配置的
+	// extraWritableDirs（内置工具存储也不授予）。状态行必须如实标注，否则 `extra writable` 会被读成
+	// 受限命令也能写（实际只有进程内 write/edit 可以）。
+	extraWritableStatusSuffix: " (file tools only on Windows — confined commands are denied)",
+	// 不探测、不创建：windows-acl 下内置工具存储本就不在授予面里，探测结果没有意义。
+	toolStorageStatusLine: "tool storage: not granted on Windows",
+	// 显式打开也无效，必须说清而不是静默忽略：共享存储上的 Low 完整性标签会沿目录继承，
+	// 把沙箱外的可执行文件一起打上标签（spec 2026-12-03 §3/§9）。
+	toolStorageIgnoredWarning:
+		"sandbox: toolStorage is ignored on Windows — granting shared tool storage would spread Low integrity labels to executables outside the sandbox. Commands that need to write tool storage fail confined and go through escalation.",
 	prepare: (hooks) => {
 		const resolved = windowsAclAvailability(hooks);
 		if (resolved === undefined) {

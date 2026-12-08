@@ -1366,6 +1366,26 @@ describe("windows tool wiring", () => {
 		}
 	});
 
+	it("runner unavailable: the process side resolves no extra roots and never touches built-in storage", async () => {
+		const { deps } = makeDeps({
+			platform: "win32",
+			_hostCreatePowerShellToolDefinition: fakePowerShellBuilder(),
+			selected: { runner: "unavailable" },
+		});
+		// 没有可用 runner 的调用会被 confine 拒绝：拒绝之前不得为它解析（更不得物化）内置工具存储根。
+		Object.defineProperty(deps, "_toolStorageRoots", {
+			get() {
+				throw new Error("built-in roots must not be resolved without a usable runner");
+			},
+		});
+		// 本文件把 pwsh 的受限 ops 工厂替换成了哨兵，所以这里只断言装配出的 options；拒绝本身由 confine 的用例覆盖。
+		const { powershell } = createSandboxTools(deps);
+		await powershell!.execute("pwsh-unavailable", { command: "Get-ChildItem" }, undefined, undefined, toolCtx() as never);
+		expect(createSandboxPowerShellOpsMock).toHaveBeenLastCalledWith(
+			expect.objectContaining({ selected: { runner: "unavailable" }, extraRoots: [] }),
+		);
+	});
+
 	it("windows-acl: write/edit keep sandbox-writable.json dirs but are fenced out of built-in storage", async () => {
 		const manual = join(dir, "manual");
 		const builtin = join(dir, "builtin");

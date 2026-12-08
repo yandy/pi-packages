@@ -36,10 +36,17 @@ import { getEscalationBroker } from "./escalation-broker";
 import { assertWriteAllowed, FenceDenialError, type FencePolicy } from "./fence";
 import { announceApproval, type EmitEvent } from "./notification";
 import { type PermissionState, readSessionId } from "./permission";
-import { canonicalPath, isWindowsAclPlatformChain, resolveEffectiveMode, type SandboxMode } from "./policy";
+import { canonicalPath, resolveEffectiveMode, type SandboxMode } from "./policy";
 import { createSandboxPowerShellOps } from "./powershell-ops";
 import { getProactiveEscalationLimiter } from "./proactive-escalation-limiter";
-import { backendFor, type BackendHooks, type ExtraRootCapability, selectRunner } from "./backends";
+import {
+	type BackendGovernance,
+	type BackendHooks,
+	type ExtraRootCapability,
+	resolveGovernance,
+	type SelectedRunner,
+	selectRunner,
+} from "./backends";
 import type { SessionTemp } from "./session-temp";
 import { toolStorageRoots } from "./tool-storage/index";
 
@@ -502,19 +509,26 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		return sessionId === null ? undefined : () => getDenialLedger().record(sessionId, kind);
 	};
 
-	/** 命令类工具的可写根与 runner 选择；M3：配置了自定义 runnerCommand 时跳过链探测。
-	 *  进程侧能力行按**实际选中的 runner** 查；未选受限 runner（danger-full-access、配置了
-	 *  runnerCommand——自定义 runner 自担其责，或 unavailable——confine 会先抛错）时按 bwrap 行。 */
+	/**
+	 * 一次调用的后端归属（spec 2026-12-08 §5）：进程侧是实际选中的后端，围栏侧是平台链首位；
+	 * 配置了自定义 runner 时两侧都按 bwrap 行。配置了自定义 runnerCommand 时跳过链探测（自定义 runner
+	 * 自担其责），danger-full-access 也不选 runner——这两种调用的能力行都不会被读取。
+	 */
+	function runnerSelection(prepared: PreparedCall): SelectedRunner | undefined {
+		return prepared.mode === "danger-full-access" || (prepared.config.runnerCommand?.length ?? 0) > 0
+			? undefined
+			: (deps.selected ?? selectRunner(prepared.config.probeTimeoutMs, deps.hooks));
+	}
+
+	function governanceOf(prepared: PreparedCall, selected: SelectedRunner | undefined): BackendGovernance {
+		return resolveGovernance(platform as NodeJS.Platform, prepared.config.runnerCommand, selected ?? { runner: "unavailable" });
+	}
+
+	/** 命令类工具的可写根与 runner 选择；进程侧能力行按本次调用的进程侧后端读取。 */
 	function shellOptions(prepared: PreparedCall, subject: "command" | "operation") {
-		const selected =
-			prepared.mode === "danger-full-access" || (prepared.config.runnerCommand?.length ?? 0) > 0
-				? undefined
-				: (deps.selected ?? selectRunner(prepared.config.probeTimeoutMs, deps.hooks));
-		const capability =
-			selected === undefined || selected.runner === "unavailable"
-				? backendFor("bwrap").processExtraRoots
-				: backendFor(selected.runner).processExtraRoots;
-		return {
+		const selected = runnerSelection(prepared);
+		const capability = governanceOf(prepared, selected).process.processExtraRoots;
+	return {
 			mode: prepared.mode,
 			workspaceRoot: prepared.workspaceRoot,
 			tempRoot: prepared.tempRoot,
@@ -542,9 +556,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			prepared.workspaceRoot,
 			prepared.config,
 			prepared.mode,
-			isWindowsAclPlatformChain(platform, prepared.config.runnerCommand)
-				? backendFor("windows-acl").fenceExtraRoots
-				: backendFor("bwrap").fenceExtraRoots,
+			governanceOf(prepared, runnerSelection(prepared)).fence.fenceExtraRoots,
 		),
 	});
 

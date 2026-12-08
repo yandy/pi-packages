@@ -6,7 +6,6 @@ import {
 	canonicalPath,
 	canonicalRoots,
 	isSandboxMode,
-	isWindowsAclPlatformChain,
 	resolveEffectiveMode,
 	SANDBOX_MODES,
 	writableRoots,
@@ -67,16 +66,6 @@ describe("isSandboxMode", () => {
 		for (const m of SANDBOX_MODES) expect(isSandboxMode(m)).toBe(true);
 		expect(isSandboxMode("nope")).toBe(false);
 		expect(isSandboxMode(undefined)).toBe(false);
-	});
-});
-
-describe("isWindowsAclPlatformChain", () => {
-	it("windows-acl is the platform chain's sole candidate only on win32 without a custom runner", () => {
-		expect(isWindowsAclPlatformChain("win32", null)).toBe(true);
-		expect(isWindowsAclPlatformChain("win32", undefined)).toBe(true);
-		expect(isWindowsAclPlatformChain("win32", ["custom-runner"])).toBe(false);
-		expect(isWindowsAclPlatformChain("linux", null)).toBe(false);
-		expect(isWindowsAclPlatformChain("darwin", null)).toBe(false);
 	});
 });
 
