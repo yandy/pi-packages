@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve as resolvePath, sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { fenceBackendFor } from "./backends";
+import { detectHost } from "./host";
 import { reportConfigWarning } from "./config-warnings";
 import { isSandboxMode, type SandboxMode } from "./policy";
 
@@ -203,7 +204,12 @@ export function loadWritableDirs(): string[] {
  * 交给模型；不解析、不校验、不告警（决策与被否方案见 docs/superpowers/specs/2026-10-14-global-only-config-decision.md）。
  * 额外可写目录读独立的 `sandbox-writable.json`（2026-10-24 决策），项目级同名文件同样静默忽略。
  */
-export function loadSandboxConfig(): SandboxConfig {
+export interface LoadSandboxConfigDeps {
+	/** 平台链所在的平台（注入点）；缺省为运行中的宿主。加载配置不探测 runner。 */
+	platform?: NodeJS.Platform;
+}
+
+export function loadSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfig {
 	const globalPath = resolvePath(getAgentDir(), "sandbox.json");
 	const globalRaw = readJsonFile(globalPath) ?? {};
 
@@ -223,18 +229,21 @@ export function loadSandboxConfig(): SandboxConfig {
 
 	const validated = validateSandboxConfig(globalRaw, globalPath);
 	// 按 JSON 里的字面 true 判定：缺省或 false 都本就没有授权意图，不算被忽略。
-	const ignoredWarning = fenceBackendFor(process.platform, validated.runnerCommand).toolStorageIgnoredWarning;
+	const ignoredWarning = fenceBackendFor(
+		deps.platform ?? detectHost().platform,
+		validated.runnerCommand,
+	).toolStorageIgnoredWarning;
 	if (globalRaw.toolStorage === true && ignoredWarning !== undefined) reportConfigWarning(ignoredWarning);
 	return { ...validated, extraWritableDirs: loadWritableDirs() };
 }
 
 let cachedConfig: SandboxConfig | undefined;
 
-/** 安全加载（fail-safe，I2）：任何加载/校验错误回落默认配置（仍是受约束的 workspace-write），进程内缓存一次。 */
-export function getSandboxConfig(): SandboxConfig {
+/** 安全加载（fail-safe，I2）：任何加载/校验错误回落默认配置（仍是受约束的 workspace-write），进程内缓存一次；首次调用的依赖项决定缓存内容。 */
+export function getSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfig {
 	if (cachedConfig === undefined) {
 		try {
-			cachedConfig = loadSandboxConfig();
+			cachedConfig = loadSandboxConfig(deps);
 		} catch (err) {
 			reportConfigWarning(
 				`sandbox: failed to load config, falling back to defaults (mode "${DEFAULT_SANDBOX_CONFIG.mode}"): ${err instanceof Error ? err.message : String(err)}`,

@@ -1,15 +1,15 @@
 import { spawn } from "node:child_process";
 import { win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getSandboxConfig } from "./config";
-import { processPermissionState } from "./permission";
-import { canonicalPath, type SandboxMode } from "./policy";
+import { getSandboxConfig } from "../../config";
+import { processPermissionState } from "../../permission";
+import { canonicalPath, type SandboxMode } from "../../policy";
 
 /**
  * 独立入口的路径。TypeScript 侧**不 import** `src/win32/release.js`（那是一个普通 ESM JS，
  * 在装出来的包里也必须能直接由 node 执行），只按路径 spawn 它。
  */
-export const RELEASE_ENTRY = fileURLToPath(new URL("./win32/release.js", import.meta.url));
+export const RELEASE_ENTRY = fileURLToPath(new URL("../../win32/release.js", import.meta.url));
 
 /**
  * 入口每条 stdout 行是一个 JSON 报告：成功的目录带删除计数与复核计数（`notes` 只在复核计数非零时出现），
@@ -194,11 +194,7 @@ interface SandboxReleaseContext {
 }
 
 /** 释放已经运行后，任何摘要出口都不能让陈旧 ctx 或宿主 UI 错误冒泡。 */
-function notifyBestEffort(
-	ctx: SandboxReleaseContext,
-	message: string,
-	level: "info" | "warning" | "error",
-): void {
+function notifyBestEffort(ctx: SandboxReleaseContext, message: string, level: "info" | "warning" | "error"): void {
 	try {
 		ctx.ui.notify(message, level);
 	} catch {
@@ -247,9 +243,7 @@ export function createSandboxReleaseCommand(deps: SandboxReleaseDeps = {}) {
 			}
 			let { text, level } = summarizeRelease(reports, { workspaceRoot, mode });
 			const hasSuccess = reports.some((report) => report.error === undefined);
-			const unfinished = run.failure !== undefined
-				|| (run.status !== 0 && hasSuccess)
-				|| reports.length !== paths.length;
+			const unfinished = run.failure !== undefined || (run.status !== 0 && hasSuccess) || reports.length !== paths.length;
 			if (unfinished) {
 				text += `\nsandbox-release: the release entry did not finish: ${unfinishedReleaseDetail(run)} (${reports.length} of ${paths.length} directories reported, exit ${run.status})`;
 				level = "error";

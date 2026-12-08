@@ -14,8 +14,9 @@
  *    §10.2.
  */
 import { describe, expect, it } from "vitest";
-import { assertShellAllowed, classifyRunnerFailure, UnsupportedWindowsShellError } from "../../src/confine";
+import { assertShellAllowed, classifyRunnerFailure } from "../../src/confine";
 import { backendFor } from "../../src/backends";
+import { UnsupportedWindowsShellError, hostFor } from "../../src/host";
 
 const RUNNER_SIGNATURE = "windows-acl-run: ";
 
@@ -83,11 +84,11 @@ describe("windows-acl denial assertion guard (all platforms)", () => {
  */
 describe("windows-acl bash refusal (TypeScript layer, all platforms)", () => {
 	it("refuses bash in both win32 confined modes with powershell-only guidance", () => {
-		expect(() => assertShellAllowed("bash", "win32", "workspace-write")).toThrowError(UnsupportedWindowsShellError);
-		expect(() => assertShellAllowed("bash", "win32", "read-only")).toThrowError(UnsupportedWindowsShellError);
+		expect(() => assertShellAllowed("bash", hostFor("win32"), "workspace-write")).toThrowError(UnsupportedWindowsShellError);
+		expect(() => assertShellAllowed("bash", hostFor("win32"), "read-only")).toThrowError(UnsupportedWindowsShellError);
 		let message = "";
 		try {
-			assertShellAllowed("bash", "win32", "workspace-write");
+			assertShellAllowed("bash", hostFor("win32"), "workspace-write");
 		} catch (error) {
 			message = error instanceof Error ? error.message : String(error);
 		}
@@ -100,8 +101,8 @@ describe("windows-acl bash refusal (TypeScript layer, all platforms)", () => {
 		expect(message).not.toContain("defaultTools");
 		// danger-full-access is the documented escape hatch; other platforms and
 		// the powershell shell are unaffected.
-		expect(() => assertShellAllowed("bash", "win32", "danger-full-access")).not.toThrow();
-		expect(() => assertShellAllowed("bash", "linux", "workspace-write")).not.toThrow();
-		expect(() => assertShellAllowed("powershell", "win32", "workspace-write")).not.toThrow();
+		expect(() => assertShellAllowed("bash", hostFor("win32"), "danger-full-access")).not.toThrow();
+		expect(() => assertShellAllowed("bash", hostFor("linux"), "workspace-write")).not.toThrow();
+		expect(() => assertShellAllowed("powershell", hostFor("win32"), "workspace-write")).not.toThrow();
 	});
 });

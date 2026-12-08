@@ -5,9 +5,9 @@ import {
 	classifyRunnerFailure,
 	confine,
 	SandboxUnavailableError,
-	UnsupportedWindowsShellError,
 } from "../../src/confine";
 import { backendFor } from "../../src/backends";
+import { UnsupportedWindowsShellError, hostFor } from "../../src/host";
 
 const noGpuDevices = () => [] as const;
 const hooks = { launcherPath: () => "/opt/landlock-run", discoverGpuDevices: noGpuDevices };
@@ -217,11 +217,11 @@ describe("windows-acl dialect", () => {
 	});
 
 	it("refuses bash on win32 confined modes and nothing else", () => {
-		expect(() => assertShellAllowed("bash", "win32", "workspace-write")).toThrowError(UnsupportedWindowsShellError);
-		expect(() => assertShellAllowed("bash", "win32", "read-only")).toThrowError(UnsupportedWindowsShellError);
-		expect(() => assertShellAllowed("bash", "win32", "danger-full-access")).not.toThrow();
-		expect(() => assertShellAllowed("bash", "linux", "workspace-write")).not.toThrow();
-		expect(() => assertShellAllowed("powershell", "win32", "read-only")).not.toThrow();
+		expect(() => assertShellAllowed("bash", hostFor("win32"), "workspace-write")).toThrowError(UnsupportedWindowsShellError);
+		expect(() => assertShellAllowed("bash", hostFor("win32"), "read-only")).toThrowError(UnsupportedWindowsShellError);
+		expect(() => assertShellAllowed("bash", hostFor("win32"), "danger-full-access")).not.toThrow();
+		expect(() => assertShellAllowed("bash", hostFor("linux"), "workspace-write")).not.toThrow();
+		expect(() => assertShellAllowed("powershell", hostFor("win32"), "read-only")).not.toThrow();
 	});
 });
 

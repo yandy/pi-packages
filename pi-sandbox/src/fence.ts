@@ -1,6 +1,7 @@
 import { basename, dirname, join, resolve as resolvePath, sep } from "node:path";
 import { lstatSync, readlinkSync, realpathSync, statSync, type Stats } from "node:fs";
 import { escalationHintMarker, sandboxDenialMarker } from "./escalation";
+import { detectHost } from "./host";
 import { writableRoots, type SandboxMode } from "./policy";
 
 /** fs 写围栏拒绝：message 携带模型可见的双行标记（spec §7）。 */
@@ -135,7 +136,7 @@ function isLexicallyUnder(target: string, root: string, caseSensitive: boolean):
 export function isWithinRoots(
 	target: string,
 	roots: readonly string[],
-	caseSensitive: boolean = process.platform !== "win32",
+	caseSensitive: boolean = detectHost().paths.caseSensitive,
 ): boolean {
 	// win32：裸盘符与盘符相对路径按 per-drive CWD 解析，结果随进程 CWD 漂移；
 	// 围栏判定必须确定，故一律视为不在任何授予根内（POSIX 宿主无此语义，不适用）。
@@ -188,7 +189,7 @@ export function assertWriteAllowed(absPath: string, policy: FencePolicy): void {
 	if (policy.mode === "danger-full-access") return;
 	const roots = writableRoots(policy.mode, policy.workspaceRoot, policy.tempRoot, policy.extraRoots);
 	const target = canonicalizeTarget(absPath);
-	const caseSensitive = policy.caseSensitive ?? process.platform !== "win32";
+	const caseSensitive = policy.caseSensitive ?? detectHost().paths.caseSensitive;
 	if (!isWithinRoots(target, roots, caseSensitive))
 		throw new FenceDenialError(resolvePath(absPath), policy.mode, policy.tempRoot);
 }

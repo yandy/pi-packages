@@ -10,11 +10,10 @@ import {
 	type SelectedRunner,
 } from "./backends";
 import { discoverGpuDevices } from "./gpu";
-import { hostFor, UnsupportedWindowsShellError } from "./host";
+import type { Host } from "./host";
 import { canonicalPath, canonicalRoots, type ConfinedSandboxMode, type SandboxMode } from "./policy";
 
 export type { RunnerFailureRule };
-export { UnsupportedWindowsShellError };
 
 export interface ConfinedArgv {
 	argv: string[];
@@ -37,13 +36,12 @@ export class SandboxUnavailableError extends Error {
 }
 
 /**
- * Windows 受限模式只支持 pwsh（Ruling 2）：bash 在任何受限模式下拒绝执行，绝不 spawn。
+ * 被宿主拒绝的 shell 在任何受限模式下都不执行，绝不 spawn（Windows 受限模式只支持 pwsh，Ruling 2）。
  * @param shell - 待执行的 shell 名（`"bash"` / `"powershell"`）。
- * @param platform - 宿平台（注入点）。
+ * @param host - 宿主适配器（注入点）。
  * @param mode - 本次调用解析出的生效模式。
  */
-export function assertShellAllowed(shell: string, platform: string, mode: SandboxMode): void {
-	const host = hostFor(platform as NodeJS.Platform);
+export function assertShellAllowed(shell: string, host: Host, mode: SandboxMode): void {
 	if (host.refusedShells.some((refused) => refused === shell) && mode !== "danger-full-access") {
 		throw host.unsupportedShellError(shell);
 	}

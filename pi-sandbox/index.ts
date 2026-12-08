@@ -14,12 +14,11 @@ import { proactiveTokenConsumedReminder } from "./src/escalation";
 import { announceApproval } from "./src/notification";
 import { createPermissionCommand, processPermissionState } from "./src/permission";
 import { canonicalPath } from "./src/policy";
-import { fenceBackendFor, selectRunner } from "./src/backends";
-import { createSandboxReleaseCommand } from "./src/sandbox-release";
+import { chainFor, fenceBackendFor, selectRunner, skillPathsFor } from "./src/backends";
 import { createSessionTemp } from "./src/session-temp";
 import { detectedToolStorageProfiles } from "./src/tool-storage/index";
+import { type Host, detectHost } from "./src/host";
 import { createSandboxTools } from "./src/tools";
-import { aclSkillPaths } from "./src/win32/skill-paths";
 
 /**
  * ctx 的每个成员都是取值器且先 assertActive()：会话替换 / reload 之后读取会抛
@@ -85,24 +84,31 @@ function relayConfigWarnings(ctx: {
 }
 
 /**
- * Ruling 8 的 `/permission` 状态行：win32 上受限 shell 只有 PowerShell（本包覆盖注册的 `powershell`
- * 作为扩展工具自动激活；本包的 bash 以 `exposure: "hidden"` 注册，永不进活动列表）。
- * 能判断出 pwsh 不在活动工具里就注明尚未激活——`/permission` 是用户排查“bash 为何被拒”的第一站。
- * 取值失败（陈旧 ctx / 取值器抛错）时注明 `activation unknown`：不断言激活状态，避免裸
- * `shell: powershell only` 被读成“已启用”（T15 修订）。
+ * `/permission` 的 shell 状态行（Ruling 8）：宿主拒绝某个默认工具（Windows 上的 bash）时才输出，
+ * 说明受限模式下可用的 shell，以及它们是否已在活动工具里——`/permission` 是用户排查“bash 为何被拒”的
+ * 第一站。能判断出 pwsh 不在活动工具里就注明尚未激活；取值失败（陈旧 ctx / 取值器抛错）时注明
+ * `activation unknown`：不断言激活状态，避免裸 `shell: powershell only` 被读成“已启用”（T15 修订）。
  */
-function win32ShellStatusLine(pi: ExtensionAPI): string | null {
-	if (process.platform !== "win32") return null;
+function shellStatusLine(host: Host, pi: ExtensionAPI): string | null {
+	if (!host.refusedShells.includes("bash")) return null;
+	const shells = host.confinableShells.join(" ");
 	const active = readActiveTools(pi);
-	if (active === undefined) return "shell: powershell only (activation unknown)";
-	return active.includes("powershell") ? "shell: powershell only" : "shell: powershell only (not activated)";
+	if (active === undefined) return `shell: ${shells} only (activation unknown)`;
+	const activated = host.confinableShells.every((shell) => active.includes(shell));
+	return activated ? `shell: ${shells} only` : `shell: ${shells} only (not activated)`;
 }
 
-export default function (pi: ExtensionAPI) {
+export interface SandboxExtensionDeps {
+	/** 宿主适配器（注入点）；缺省为运行中的宿主。 */
+	host?: Host;
+}
+
+export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionDeps = {}): void {
+	const host = deps.host ?? detectHost();
 	const cwd = process.cwd();
 	// I2 fail-safe：坏配置在此 warn 并回落 DEFAULT（仍是受约束的 workspace-write），
 	// 绝不 throw——throw 会让 pi 把整个扩展置 null，三个基础工具随即无沙箱裸跑（fail-open）。
-	getSandboxConfig();
+	getSandboxConfig({ platform: host.platform });
 
 	// C1：/permission 覆盖用进程级模块单例（spec §9）——pi 对每个会话（含 subagent 子会话）
 	// 重新调用本 factory，activate 闭包不跨会话共享；模块单例才能覆盖父/子全部会话。
@@ -125,14 +131,14 @@ export default function (pi: ExtensionAPI) {
 			proactiveReminderPending = true;
 		},
 	});
-	// win32 上 bash 是“注册但模型不可达”的覆盖（tools.ts 按平台加 exposure: "hidden"）：既不进模型
+	// 被宿主拒绝的 shell（Windows 上的 bash）是“注册但模型不可达”的覆盖（tools.ts 按宿主加 exposure: "hidden"）：既不进模型
 	// 工具列表、也不可被命名激活，又保证 bash 这个名字命中的是本包的拒绝壳，而不是 pi 内置的未受限 bash。
 	pi.registerTool(tools.bash as never);
 	pi.registerTool(tools.write as never);
 	pi.registerTool(tools.edit as never);
-	// Ruling 9：技能按平台**追加**贡献（pi 侧是 mergePaths 合并语义）。只返回本包的技能路径，
-	// 或空数组 = 什么也不加（非 win32 上零目录条目）；绝不返回“完整集合”而抹掉其他来源。
-	pi.on("resources_discover", () => ({ skillPaths: aclSkillPaths() }));
+	// Ruling 9：技能按平台**追加**贡献（pi 侧是 mergePaths 合并语义）。只返回本包各后端贡献的技能路径，
+	// 或空数组 = 什么也不加；绝不返回“完整集合”而抹掉其他来源。
+	pi.on("resources_discover", () => ({ skillPaths: [...skillPathsFor(host.platform)] }));
 	// 非 win32 平台不装配 pwsh 覆盖 → tools.powershell 为 undefined：跳过注册。
 	if (tools.powershell !== undefined) pi.registerTool(tools.powershell as never);
 	// 注入点必须是 context_with_system 而不是 context：context 的 handler 一旦改动消息列表，宿主会把
@@ -173,7 +179,7 @@ export default function (pi: ExtensionAPI) {
 				} else if (cfg.runnerCommand !== null && cfg.runnerCommand.length > 0) {
 					runnerText = `custom command (${cfg.runnerCommand.join(" ")})`;
 				} else {
-					const selected = selectRunner(cfg.probeTimeoutMs);
+					const selected = selectRunner(cfg.probeTimeoutMs, { platform: host.platform });
 					runnerText =
 						selected.runner === "unavailable"
 							? "unavailable (fail-closed: confined commands will be refused)"
@@ -181,7 +187,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				const canonicalWorkspace = canonicalPath(effectiveCwd);
 				// 授予面文案跟随围栏侧后端：windows-acl 平台链上进程侧一个额外根都不授予。
-				const fenceBackend = fenceBackendFor(process.platform, cfg.runnerCommand);
+				const fenceBackend = fenceBackendFor(host.platform, cfg.runnerCommand);
 				const lines = [
 					`sandbox mode: ${effective} (${source})`,
 					`runner: ${runnerText}`,
@@ -204,15 +210,14 @@ export default function (pi: ExtensionAPI) {
 					const profiles = detectedToolStorageProfiles(canonicalWorkspace);
 					lines.push(`tool storage: auto (${profiles.length > 0 ? profiles.join(", ") : "none detected"})${suffix}`);
 				}
-				const shellLine = win32ShellStatusLine(pi);
+				const shellLine = shellStatusLine(host, pi);
 				if (shellLine !== null) lines.push(shellLine);
 				return lines.join("\n");
 			},
 		}),
 	);
-	// 手工释放常设授权面（spec §6）：入口是独立 JS（Task 10），win32 之外没有能力 ACE / Low 标签可释放，
-	// 所以只在 win32 注册。有效模式与 /permission 同源（进程级覆盖 > 配置默认）。
-	if (process.platform === "win32") pi.registerCommand("sandbox-release", createSandboxReleaseCommand());
+	// 平台专属命令由各后端声明（windows-acl 的手工释放命令，spec §6）：没有后端声明的宿主不注册。
+	for (const backend of chainFor(host.platform)) backend.contribute?.(pi);
 
 	// 提权审批转发（spec 2026-09-30 §4.5）：子会话 hasUI=false，其提权请求经 broker 路由到父会话弹窗。
 	// broker 挂 globalThis——父子是各自独立的 jiti 实例，模块单例不共享。
@@ -279,4 +284,8 @@ export default function (pi: ExtensionAPI) {
 		getDenialLedger().forget(registeredSessionId); // 会话销毁：清掉未消费的拒绝记录（防 Map 泄漏）
 		registeredSessionId = null;
 	});
+}
+
+export default function (pi: ExtensionAPI): void {
+	createSandboxExtension(pi);
 }

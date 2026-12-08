@@ -12,8 +12,10 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+// 本模块会被 node:worker_threads 以 Node 原生类型剥离直接加载（tests/unit/session-temp.test.ts 的并发用例），
+// 纯 Node 的 ESM 解析不做扩展名推断：相对导入必须带扩展名，与 src/win32/*.js 的约束相同。
+import { detectHost, hostFor } from "./host.ts";
 
 /**
  * 会话 temp 根（spec 2026-12-02）：每个会话一个的真实宿主目录，是 workspace-write 下唯一的 temp
@@ -59,10 +61,9 @@ export function sessionTempKey(sessionId: string | null, pid: number = process.p
 	return key.replace(/^\.+/, (dots) => "_".repeat(dots.length)) || "session";
 }
 
-/** 基目录：跟随 pi 进程的 os.tmpdir()（内存盘还是磁盘沿用宿主的 temp 策略）。 */
-export function sessionTempBaseDir(platform: string = process.platform): string {
-	const user = process.getuid?.() ?? "user";
-	return platform === "win32" ? join(tmpdir(), "pi-sandbox") : join(tmpdir(), `pi-sandbox-${user}`);
+/** 基目录：跟随 pi 进程的 os.tmpdir()（内存盘还是磁盘沿用宿主的 temp 策略）；布局约定来自宿主适配器。 */
+export function sessionTempBaseDir(platform: NodeJS.Platform = detectHost().platform): string {
+	return hostFor(platform).tempBaseDir();
 }
 
 /** 子进程 env 的增量：三个变量都指向会话 temp 根，覆盖继承值。 */

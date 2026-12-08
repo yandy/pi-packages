@@ -7,9 +7,7 @@ import type { ConfinedSandboxMode } from "../policy";
 
 export type SandboxEnforcement = "full" | "partial";
 export type RunnerKind = "bwrap" | "landlock" | "seatbelt" | "windows-acl";
-export type SelectedRunner =
-	| { runner: RunnerKind; enforcement: SandboxEnforcement }
-	| { runner: "unavailable" };
+export type SelectedRunner = { runner: RunnerKind; enforcement: SandboxEnforcement } | { runner: "unavailable" };
 
 /**
  * 额外可写根的授予能力。判定输入有两个：授予面（进程 argv / 围栏）与本包在该面上的策略

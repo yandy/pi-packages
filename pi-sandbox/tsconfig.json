@@ -1,5 +1,8 @@
 {
 	"extends": "../tsconfig.base.json",
-	"compilerOptions": {},
+	"compilerOptions": {
+		// src/session-temp.ts 由纯 Node 直接加载，其相对导入带 .ts 扩展名。
+		"allowImportingTsExtensions": true
+	},
 	"include": ["index.ts", "src/**/*.ts"]
 }

@@ -1,5 +1,5 @@
 // pi-sandbox/tests/unit/win32/label.test.ts
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import * as abi from "../../../src/win32/abi.js";
 import { fromNtPath } from "../../../src/win32/ffi.js";
 import { clearExemptionMarker, exemptMultiLinkImages, exemptionMarkerPath, formatExemptionLine, readExemptionMarker, writeExemptionMarker } from "../../../src/win32/label.js";
 import { HIGH_SID, labelAcl, LOW_SID, MEDIUM_SID, makeLabelApi, plantImage } from "../../fixtures/fake-acl";
+import { symlinkOrJunction } from "../../fixtures/links";
 
 let root: string;
 beforeEach(() => {
@@ -65,7 +66,7 @@ describe("win32 image exemption", () => {
 	it("rewrites an unlabeled image and never follows a reparse point that looks like an image", () => {
 		const ws = join(root, "ws"); mkdirSync(ws); plantImage(root, ws, "tool.exe");
 		mkdirSync(join(ws, "target-dir"));
-		symlinkSync(join(ws, "target-dir"), join(ws, "link.exe"), process.platform === "win32" ? "junction" : "dir");
+		symlinkOrJunction(join(ws, "target-dir"), join(ws, "link.exe"));
 		const { api, calls } = makeLabelApi({ tempRoot: root });
 		exemptMultiLinkImages(api as never, ws, MEDIUM_SID);
 		expect(calls.filter((c) => c.name === "setSecurityInfo")).toHaveLength(1);

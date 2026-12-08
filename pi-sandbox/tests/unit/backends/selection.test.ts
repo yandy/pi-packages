@@ -30,6 +30,16 @@ describe("selectRunner", () => {
 		// win32 的可解析与不可解析两条路径见下方（注入 hook）。
 		expect(selectRunner(100, { platform: "freebsd" })).toEqual({ runner: "unavailable" });
 	});
+	it("caches per platform: another platform's verdict never leaks into the chain under test", () => {
+		resetRunnerCache();
+		const probeBwrap = vi.fn(() => true);
+		const windowsAclRung = vi.fn(() => ({ node: "C:\\node.exe", runner: "C:\\runner.js" }));
+		expect(selectRunner(100, { platform: "linux", probeBwrap })).toEqual({ runner: "bwrap", enforcement: "full" });
+		expect(selectRunner(100, { platform: "win32", windowsAclRung, probeBwrap })).toEqual({ runner: "windows-acl", enforcement: "partial" });
+		expect(probeBwrap).toHaveBeenCalledTimes(1);
+		expect(windowsAclRung).toHaveBeenCalledTimes(1);
+	});
+
 	it("caches the verdict: a second call does not re-probe", () => {
 		resetRunnerCache();
 		const probeBwrap = vi.fn(() => true);

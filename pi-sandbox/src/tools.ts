@@ -37,6 +37,7 @@ import { assertWriteAllowed, FenceDenialError, type FencePolicy } from "./fence"
 import { announceApproval, type EmitEvent } from "./notification";
 import { type PermissionState, readSessionId } from "./permission";
 import { canonicalPath, resolveEffectiveMode, type SandboxMode } from "./policy";
+import { type Host, detectHost } from "./host";
 import { createSandboxPowerShellOps } from "./powershell-ops";
 import { getProactiveEscalationLimiter } from "./proactive-escalation-limiter";
 import {
@@ -79,10 +80,9 @@ export interface SandboxToolDeps {
 	spawnFn?: SpawnFn;
 	/** 测试注入的预解析 runner；生产缺省走 selectRunner 缓存。 */
 	selected?: ReturnType<typeof selectRunner>;
-	/** 宿平台（默认 process.platform）：决定 pwsh 工具是否注册、bash 是否标记为默认不激活（win32），
-	 *  并透传给 shell ops——bash 在 win32 上的拒绝由 bash-ops 的 guard（assertShellAllowed）实现，
-	 *  本文件只负责把 platform 送到。 */
-	platform?: string;
+	/** 宿主适配器（缺省 detectHost()）：决定 pwsh 工具是否注册、bash 是否对模型不可达，
+	 *  并透传给 shell ops——被拒绝的 shell 由 bash-ops 的 guard（assertShellAllowed）实现，本文件只负责把宿主送到。 */
+	host?: Host;
 	/** 测试注入（testing.md「参数注入」）：替换缺省的 createSandboxBashOps；生产不传。 */
 	_buildBashOps?: typeof createSandboxBashOps;
 	/** 纯测试注入：缺省用宿主的 createPowerShellToolDefinition；测试可注入抛错的 builder 或 spy。 */
@@ -463,13 +463,13 @@ function decorateTool<T extends ToolMetadata>(base: T): T {
 }
 
 export function createSandboxTools(deps: SandboxToolDeps) {
-	// 宿平台一次性解析：pwsh 注册门控与 shell ops 的 platform 注入共用同一个值。
-	const platform = deps.platform ?? process.platform;
+	// 宿主一次性解析：pwsh 注册门控、后端归属与 shell ops 的注入共用同一个适配器。
+	const host = deps.host ?? detectHost();
 	// 测试注入优先；生产缺省为真实的 createSandboxBashOps。
 	const buildBashOps = deps._buildBashOps ?? createSandboxBashOps;
-	// pwsh 覆盖（spec §4.8）：仅 win32 装配；非 win32 为 undefined，且不触碰 builder。
+	// pwsh 覆盖（spec §4.8）：只在注册 pwsh 的宿主上装配；其余宿主为 undefined，且不触碰 builder。
 	let createHostPowerShell: typeof createPowerShellToolDefinition | undefined;
-	if (platform === "win32") {
+	if (host.registerPowerShellTool) {
 		const candidate = deps._hostCreatePowerShellToolDefinition ?? createPowerShellToolDefinition;
 		createHostPowerShell = candidate;
 	}
@@ -517,24 +517,25 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	function runnerSelection(prepared: PreparedCall): SelectedRunner | undefined {
 		return prepared.mode === "danger-full-access" || (prepared.config.runnerCommand?.length ?? 0) > 0
 			? undefined
-			: (deps.selected ?? selectRunner(prepared.config.probeTimeoutMs, deps.hooks));
+			: (deps.selected ??
+					selectRunner(prepared.config.probeTimeoutMs, { ...deps.hooks, platform: deps.hooks?.platform ?? host.platform }));
 	}
 
 	function governanceOf(prepared: PreparedCall, selected: SelectedRunner | undefined): BackendGovernance {
-		return resolveGovernance(platform as NodeJS.Platform, prepared.config.runnerCommand, selected ?? { runner: "unavailable" });
+		return resolveGovernance(host.platform, prepared.config.runnerCommand, selected ?? { runner: "unavailable" });
 	}
 
 	/** 命令类工具的可写根与 runner 选择；进程侧能力行按本次调用的进程侧后端读取。 */
 	function shellOptions(prepared: PreparedCall, subject: "command" | "operation") {
 		const selected = runnerSelection(prepared);
 		const capability = governanceOf(prepared, selected).process.processExtraRoots;
-	return {
+		return {
 			mode: prepared.mode,
 			workspaceRoot: prepared.workspaceRoot,
 			tempRoot: prepared.tempRoot,
 			extraRoots: extraRootsForCall(deps, prepared.workspaceRoot, prepared.config, prepared.mode, capability),
 			selected,
-			platform,
+			host,
 			runnerCommand: prepared.config.runnerCommand,
 			runnerFailureSignatures: prepared.config.runnerFailureSignatures,
 			probeTimeoutMs: prepared.config.probeTimeoutMs,
@@ -578,7 +579,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	// 注册 + hidden = 名字被遮蔽、模型不可达，无 fail-open 路径。非 win32 不设该键：bash 必须默认激活。
 	const bash = {
 		...decorateTool(baseBash),
-		...(platform === "win32" ? { exposure: "hidden" as const } : {}),
+		...(host.refusedShells.includes("bash") ? { exposure: "hidden" as const } : {}),
 		async execute(
 			toolCallId: string,
 			params: Record<string, unknown>,

@@ -1,3 +1,4 @@
+import { detectHost } from "../host";
 import { bwrapBackend } from "./bwrap";
 import { landlockBackend } from "./landlock";
 import { seatbeltBackend } from "./seatbelt";
@@ -21,11 +22,11 @@ export function backendFor(kind: RunnerKind): PlatformBackend {
 	return backend;
 }
 
-let cachedVerdict: SelectedRunner | undefined;
+const cache = new Map<NodeJS.Platform, SelectedRunner>();
 
-/** 清探测缓存（测试用；生产进程内探测只做一次）。 */
+/** 清探测缓存（测试用；生产进程内每个平台只探测一次）。 */
 export function resetRunnerCache(): void {
-	cachedVerdict = undefined;
+	cache.clear();
 }
 
 /**
@@ -33,12 +34,17 @@ export function resetRunnerCache(): void {
  * 全不可用或链为空 → unavailable（调用方必须抛错，绝不裸跑）。
  */
 export function selectRunner(probeTimeoutMs: number, hooks: BackendHooks = {}): SelectedRunner {
-	cachedVerdict ??= chainVerdict(probeTimeoutMs, hooks);
-	return cachedVerdict;
+	const platform = (hooks.platform ?? detectHost().platform) as NodeJS.Platform;
+	let verdict = cache.get(platform);
+	if (verdict === undefined) {
+		verdict = chainVerdict(platform, probeTimeoutMs, hooks);
+		cache.set(platform, verdict);
+	}
+	return verdict;
 }
 
-function chainVerdict(probeTimeoutMs: number, hooks: BackendHooks): SelectedRunner {
-	const chain = chainFor((hooks.platform ?? process.platform) as NodeJS.Platform);
+function chainVerdict(platform: NodeJS.Platform, probeTimeoutMs: number, hooks: BackendHooks): SelectedRunner {
+	const chain = chainFor(platform);
 	for (const backend of chain) {
 		if (!backend.prepare(hooks).ok) continue;
 		const enforcement = backend.probe?.(hooks, probeTimeoutMs) ?? backend.enforcement;
@@ -54,7 +60,8 @@ export interface BackendGovernance {
 	readonly fence: PlatformBackend;
 }
 
-const hasCustomRunner = (runnerCommand: readonly string[] | null | undefined): boolean => (runnerCommand?.length ?? 0) > 0;
+const hasCustomRunner = (runnerCommand: readonly string[] | null | undefined): boolean =>
+	(runnerCommand?.length ?? 0) > 0;
 
 /** 围栏侧后端：自定义 runner 与没有任何后端的平台都按 bwrap 行；不探测 runner，配置加载也可调用。 */
 export function fenceBackendFor(
@@ -81,4 +88,9 @@ export function resolveGovernance(
 		process: hasCustomRunner(runnerCommand) ? backendFor("bwrap") : processBackendFor(platform, selected),
 		fence: fenceBackendFor(platform, runnerCommand),
 	};
+}
+
+/** 某个平台上各后端贡献的技能目录（pi 侧是合并语义，这里只返回本包的追加部分）。 */
+export function skillPathsFor(platform: NodeJS.Platform): readonly string[] {
+	return chainFor(platform).flatMap((backend) => backend.skillPaths ?? []);
 }

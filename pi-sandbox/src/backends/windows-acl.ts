@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { createSandboxReleaseCommand } from "./windows-acl/release-command";
 import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
 import type { BackendHooks, ExtraRootCapability, PlatformBackend, RunnerPolicy } from "./types";
 
@@ -8,6 +9,12 @@ import type { BackendHooks, ExtraRootCapability, PlatformBackend, RunnerPolicy }
  * windows-acl 后端的 TS 侧：可用性前置检查与 runner argv 契约。受限进程本身由 `src/win32/runner.js`
  * 在独立 node 进程里建立（WRITE_RESTRICTED 令牌 + Low 完整性 + kill-on-close Job）。
  */
+
+/**
+ * 诊断技能目录的绝对路径。相对路径不可用：pi 把 `resources_discover` 返回的路径按**会话 cwd** 解析，
+ * `baseDir` 只进来源标注。技能位于非约定目录 `resources/skills/`，否则会被 pi 的包自动发现加载到所有平台。
+ */
+const ACL_SKILL_DIR = fileURLToPath(new URL("../../resources/skills/diagnose-windows-sandbox-acl", import.meta.url));
 
 /** 默认 runner 入口：包内 src/win32/runner.js（相对本模块，发布后位于 node_modules 内）。 */
 function defaultWindowsRunnerPath(): string {
@@ -104,6 +111,12 @@ export const windowsAclBackend: PlatformBackend = {
 	// 同名字样误判为 runner 失败（命令确实跑过时绝不判 runner 失败）。
 	failureRules: [{ allowedExitCodes: [127], fatalSignatures: ["windows-acl-run: "] }],
 	discoversGpuDevices: false,
+	// 技能按平台追加（Ruling 9）：只返回本后端的技能目录，空数组等于什么也不加，不抹掉其他来源。
+	skillPaths: [ACL_SKILL_DIR],
+	// 手工释放常设授权面（spec §6）：只有本后端有能力 ACE / Low 标签可释放。
+	contribute: (pi) => {
+		pi.registerCommand("sandbox-release", createSandboxReleaseCommand());
+	},
 	// windows-acl 平台链上的授予面（spec §3/§9）：进程侧一个额外根都不授予，围栏侧只保留配置的
 	// extraWritableDirs（内置工具存储也不授予）。状态行必须如实标注，否则 `extra writable` 会被读成
 	// 受限命令也能写（实际只有进程内 write/edit 可以）。
