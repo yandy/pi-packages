@@ -17,9 +17,13 @@
  * `true`，强杀失败或等待超时都必须由调用方报告。
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+
+import { buildWindowsCommandLine, hostFor, terminateTree } from "../../pi-shared/src/host.ts";
+
+export { buildWindowsCommandLine, quoteWindowsShellArg } from "../../pi-shared/src/host.ts";
 
 /** Windows 上 `pnpm` 是 `.cmd`/`.exe` 包装，Node 20+ 不允许无 shell 直接 spawn `.cmd`。 */
 export const IS_WINDOWS = process.platform === "win32";
@@ -78,35 +82,6 @@ export interface TrackedResult {
 
 function delay(ms: number): Promise<void> {
 	return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
-}
-
-/**
- * 把一个参数编码为 cmd.exe 命令行中的单个参数。
- *
- * 内部引号翻倍，保证 cmd.exe 的引号状态保持配对；引号前与末尾的反斜杠也翻倍，
- * 避免子进程按 Windows CRT 规则把定界引号当成转义后的字面引号。
- */
-export function quoteWindowsShellArg(argument: unknown): string {
-	let quoted = '"';
-	let backslashes = 0;
-	for (const char of String(argument)) {
-		if (char === "\\") {
-			backslashes += 1;
-			continue;
-		}
-		if (char === '"') {
-			quoted += `${"\\".repeat(backslashes * 2)}""`;
-		} else {
-			quoted += "\\".repeat(backslashes) + char;
-		}
-		backslashes = 0;
-	}
-	return `${quoted}${"\\".repeat(backslashes * 2)}"`;
-}
-
-/** 构造 Windows shell:true 所需的完整命令行；Node 不再自行拼接未转义的 args。 */
-export function buildWindowsCommandLine(command: string, args: string[]): string {
-	return [command, ...args].map((argument) => quoteWindowsShellArg(argument)).join(" ");
 }
 
 /**
@@ -196,8 +171,7 @@ export function processGroupAlive(groupId: number): boolean {
 export function killTree(child: ChildProcess | null | undefined): boolean {
 	if (child?.pid === undefined) return false;
 	if (IS_WINDOWS) {
-		const result = spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-		return result.error === undefined && result.status === 0;
+		return terminateTree(child, "SIGKILL", hostFor("win32"));
 	}
 	try {
 		process.kill(-child.pid, "SIGKILL");
