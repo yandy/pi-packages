@@ -19,6 +19,7 @@
 		"./notify-contract": "./src/notify-contract.ts",
 		"./subagent-contract": "./src/subagent-contract.ts",
 		"./path-exec": "./src/path-exec.ts",
+		"./host": "./src/host.ts",
 		"./dialog": "./src/dialog.ts"
 	},
 	"scripts": {
