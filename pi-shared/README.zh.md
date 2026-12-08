@@ -180,8 +180,8 @@ parser 对「不是对象、或缺少非空白字符串 `title`」的载荷返�
   命令名解析成具体可执行文件；
 - `launch`——启动形态：Windows 的 `.cmd` / `.bat` 垫片经 `ComSpec` 并带 `windowsVerbatimArguments`，其余原样启动。
 
-不变量：`killTree`、`pathCandidates`、`resolveCommand` 与 `launch` 通过 `this` 读取宿主状态。必须作为宿主对象
-的方法调用，不得解构下来单独调用。
+不变量：`commandSpellings`、`killTree`、`pathCandidates`、`resolveCommand` 与 `launch` 通过 `this` 读取宿主
+状态。必须作为宿主对象的方法调用，不得解构下来单独调用。
 
 边界：候选是否可接受（`existsSync`、最小体积、`X_OK`、注入的谓词）以及是否回查平台包，仍由调用方决定——
 `@yandy0725/pi-shared/path-exec` 就是这样的调用方，它只委派给 `pathCandidates`。哪种 shell 可以受限运行、

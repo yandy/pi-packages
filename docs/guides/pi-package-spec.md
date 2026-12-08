@@ -76,7 +76,7 @@ README 至少包含：功能简介、安装方式、工具/命令/参数的完�
 - **平台名与架构只在适配器里读**：`process.platform` 只在 `detectHost()` 读取，`process.arch` 只在共享适配器的构造处读取，各包的通用层只读取适配器的字段——不比较平台名，不按平台判断环境变量形态，也不直接 import `node:path` 的 `win32` / `posix` 实现。
 - **机制事实写成定义对象**：通用层只按定义查表（当前后端 / 机制、它的 argv 与失败规则），不与机制名、后端名做比较；新增一种机制就是往定义集合里加一项，而不是在通用层加一条 `===` 分支。
 
-守卫：每个包的 `tests/architecture.test.ts` 调用 `scripts/lib/architecture-guard.ts` 的 `scanPlatformBranching`（pi-sandbox 的用例在 `tests/unit/architecture.test.ts`）。`adapterPaths` 列出允许出现平台判断的路径（等于它或位于其下），`mechanismNames` 列出通用层不得比较的机制名；不加 `adapterPaths` 时整个包都按通用层检查。
+守卫：每个包的 `tests/architecture.test.ts` 调用 `scripts/lib/architecture-guard.ts` 的 `scanPlatformBranching`（pi-sandbox 的用例在 `tests/unit/architecture.test.ts`）。`adapterPaths` 列出允许出现平台判断的路径（等于它或位于其下），`mechanismNames` 列出通用层不得比较的机制名；不加 `adapterPaths` 时入口文件与 `src/` 全部按通用层检查。
 
 ### License：全仓单一来源
 

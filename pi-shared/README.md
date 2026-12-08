@@ -201,8 +201,8 @@ What the fields hold:
 - `launch` — the spawn shape: a Windows `.cmd` / `.bat` shim goes through `ComSpec` with
   `windowsVerbatimArguments`, everything else is spawned verbatim.
 
-Invariant: `killTree`, `pathCandidates`, `resolveCommand` and `launch` read host state through
-`this`. Call them as methods of the host object and never destructure them off it.
+Invariant: `commandSpellings`, `killTree`, `pathCandidates`, `resolveCommand` and `launch` read host
+state through `this`. Call them as methods of the host object and never destructure them off it.
 
 Boundary: candidate acceptance (`existsSync`, a minimum file size, an `X_OK` check, an injected
 predicate) and whether to fall back to a platform package stay with the caller —

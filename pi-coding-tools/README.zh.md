@@ -21,7 +21,8 @@ Gradle/Maven 元数据）都相对它解析。
 
 服务器命令经宿主适配器启动：第一个词按 `PATH` 解析成具体文件，Windows 上的 `.cmd` / `.bat` 垫片（npm
 安装 typescript-language-server、pyright 这类服务器的方式）经 `cmd.exe` 启动；解析不到时按原名交给 spawn。
-关闭一个客户端会终止该服务器的整棵进程树。
+关闭一个客户端会关闭服务器的 stdin：Windows 上随后的强杀终止整棵进程树（`taskkill /T /F`），POSIX 上服务器
+随 stdin 关闭退出，回落的 kill 只到直接子进程。
 
 | 语言 | LSP 服务器 | 安装 |
 |------|-----------|------|

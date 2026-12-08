@@ -200,7 +200,7 @@ export interface Host {
 	killTree(child: ChildProcess, signal: NodeJS.Signals): void;
 	/** Executable file name; callers pass the extension-less base name. */
 	executableName(name: string): string;
-	/** Spellings a command name may take inside one `PATH` directory, in probe order. */
+	/** Spellings a command name may take inside one `PATH` directory, in probe order. Must be called through the host object: the Windows implementation reads envValue and paths through `this`. */
 	commandSpellings(command: string, env: NodeJS.ProcessEnv): readonly string[];
 	/** Whether the lookup still probes the cwd when `PATH` is unset. */
 	readonly searchesCwdWhenPathIsUnset: boolean;

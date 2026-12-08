@@ -213,7 +213,7 @@ pnpm run typecheck
 
 平台知识只落在两处：
 
-- 宿主适配器——操作系统事实来自本包捆绑的共享宿主适配器（`@yandy0725/pi-shared/host`）：路径语义（分隔符、大小写折叠、盘根规则）、环境变量读取、目录约定（XDG、`~/Library`、AppData）、uid 与 temp 根事实、进程控制（进程组与 Job Object）。`src/host.ts` 只追加沙箱特有的 shell 策略——`confinableShells`、`refusedShells`、`registerPowerShellTool`、`unsupportedShellError`、`tempBaseDir()`——并在 Windows 上覆盖 `killTree`：只终止直接子进程，子孙由 Job Object 负责。`detectHost()` 是全包唯一读取 `process.platform` 的位置。
+- 宿主适配器——操作系统事实来自本包捆绑的共享宿主适配器（`@yandy0725/pi-shared/host`）：路径语义（分隔符、大小写折叠、盘根规则）、环境变量读取、目录约定（XDG、`~/Library`、AppData）、uid 与 temp 根事实、进程控制（`spawnDetached` 与进程树终止：POSIX 用进程组，Windows 用 `taskkill /T /F`）。`src/host.ts` 只追加沙箱特有的 shell 策略——`confinableShells`、`refusedShells`、`registerPowerShellTool`、`unsupportedShellError`、`tempBaseDir()`——并在 Windows 上覆盖 `killTree`：只终止直接子进程，子孙由 Job Object 负责。`src/host.ts` 只在 `detectHost()` 里读取 `process.platform`。
 - `src/backends/`——每种沙箱机制一个定义（`bwrap`、`landlock`、`seatbelt`、`windows-acl`，以及自定义 runner）：argv 前缀、可用性与探测、拒绝方言、失败规则、额外根能力，以及该后端贡献的平台专属命令与技能。
 
 其余代码只读取这些对象，不比较平台名或后端名；`tests/unit/architecture.test.ts` 守住这条边界。新增后端就在 `BACKENDS` 里加一个定义；支持新的操作系统就扩展共享适配器。测试通过注入 `hostFor(platform)` 覆盖另一平台的分支与词法路径语义——依赖真实系统行为（ACL、大小写不敏感的文件系统、junction、权限位）的用例留在 `tests/win32/` 与 `tests/posix/`。

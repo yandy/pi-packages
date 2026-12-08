@@ -79,9 +79,11 @@ export default defineConfig({
 });
 ```
 
+`test` 的其余选项由各包自定，这段只是必须一致的那一部分（pi-sandbox 另设了 `fileParallelism: false`）。
+
 | 目录 | 放什么 | 平台过滤 |
 |---|---|---|
-| `tests/` | 跨平台：纯逻辑、注入宿主适配器或依赖的用例 | 两个平台都跑 |
+| `tests/` | 跨平台：纯逻辑、注入宿主适配器或依赖的用例（pi-sandbox 的跨平台用例放在它的 `tests/unit/` 下） | 两个平台都跑 |
 | `tests/win32/` | 只有 Windows 才有意义：真实入口进程（spawn `runner.js` / `release.js`）、真实 Win32 API 与 ACL 改写、win32 路径 / 分隔符语义、真机 e2e | 非 Windows 上整目录排除 |
 | `tests/posix/` | 只有 POSIX 才成立：`symlink`、`chmod` 权限位、可执行位与 `XDG_RUNTIME_DIR` 语义 | Windows 上整目录排除 |
 | `tests/fixtures/` | 共享夹具（假 ACL 绑定表、PowerShell 解析、按宿主选择 symlink 或 junction 的目录链接） | — |
