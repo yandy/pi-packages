@@ -36,12 +36,13 @@ describe.each(BACKEND_CASES)("backend contract: %s", (_name, backend) => {
 			backend === CUSTOM
 				? { tempRoot: TEMP, runnerCommand: ["myrunner"], runnerFailureSignatures: ["myrunner: "], hooks }
 				: { tempRoot: TEMP, selected: { runner: (backend as PlatformBackend).kind, enforcement: backend.enforcement }, hooks };
-		const confined = confine(["prog", "--flag"], "read-only", "/ws", opts);
+		const confined = confine(["prog", "--flag"], "read-only", WS, opts);
 		expect(confined.argv.slice(-3)).toEqual(["--", "prog", "--flag"]);
 		expect(confined.argv.slice(0, -3)).toEqual(prefixOf(backend, POLICIES["read-only"], hooks));
 		expect(confined.enforcement).toBe(backend.enforcement);
-		expect(confined.denialSignatures).toBe(backend.denialSignatures);
-		expect(confined.runnerFailureRules).toBe(backend.failureRules);
+		// 自定义 runner 的后端由 confine 按配置重新构造，所以比较内容而不是引用。
+		expect(confined.denialSignatures).toEqual(backend.denialSignatures);
+		expect(confined.runnerFailureRules).toEqual(backend.failureRules);
 		// 同一策略两次构造的前缀相同。
 		expect(prefixOf(backend, POLICIES["workspace-write"], hooks)).toEqual(prefixOf(backend, POLICIES["workspace-write"], hooks));
 	});
