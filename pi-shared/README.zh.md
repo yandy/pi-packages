@@ -34,7 +34,7 @@ pi-packages monorepo 内部的私有共享工具包。
 
 导出使用显式子路径，import 一个模块不会顺带加载其它模块。发布形态仍是 TypeScript 源码：
 Pi 通过 jiti 直接加载，本包没有构建、bundler 或 `dist` 阶段。任何模块都不 import 宿主提供包，
-也不保存跨调用状态。
+除宿主适配器按平台做记忆化外，也不保存跨调用状态。
 
 | 导出 | 内容 |
 |------|------|
@@ -43,6 +43,7 @@ Pi 通过 jiti 直接加载，本包没有构建、bundler 或 `dist` 阶段。�
 | `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST`、`NotifyUrgency`、`NotifyRequest`、`parseNotifyRequest()` |
 | `@yandy0725/pi-shared/subagent-contract` | `SUBAGENT_CHILD_SPAWNING`、`SUBAGENT_CHILD_SESSION_CREATED`、`SUBAGENT_CHILD_COMPLETED`、`SUBAGENT_CHILD_DISPOSED`、`SUBAGENT_RECORD_CUSTOM_TYPE`、事件与记录类型、`parseChildSessionCreatedEvent()`、`parseChildDisposedEvent()`、`parseSubagentRecordData()` |
 | `@yandy0725/pi-shared/path-exec` | `PathCandidateOptions`、`enumeratePathCandidates()` |
+| `@yandy0725/pi-shared/host` | `Host`、`PathSemantics`、`DirContext`、`DirConventions`、`CommandLaunch`、`ResolveCommandOptions`、`hostFor()`、`detectHost()`、`posixPaths`、`win32Paths`、`terminateTree()`、`quoteWindowsShellArg()`、`buildWindowsCommandLine()` |
 | `@yandy0725/pi-shared/dialog` | `DialogCancelReason`、`DialogCallOptions`、`DialogOutcome<T>`、`DialogSettlement`、`createDialogSettlement()` |
 
 ### `model`
@@ -142,6 +143,50 @@ parser 对「不是对象、或缺少非空白字符串 `title`」的载荷返�
 
 边界：候选是否可接受（`existsSync`、最小体积、`X_OK`、注入的谓词）以及是否回查平台包，都由调用方
 决定。需要相对 `process.cwd()` 之外的根解析时，显式传 `cwd`。
+
+### `host`
+
+操作系统事实集中在同一个适配器上。通用层读取这里的字段，不按平台分支：`process.platform` 只在
+`detectHost()` 读取，`process.arch` 只在适配器的构造处读取。
+
+- `hostFor(platform)` → 该平台的 `Host`，每个平台一个缓存对象；除 `win32` 外的平台都用 POSIX 语义
+- `detectHost()` → 当前进程的适配器
+- `Host`：`platform`、`arch`、`paths`、`envValue(env, name)`、`dirs`、`uid`、`hasUids`、
+  `userTempDir(name)`、`isExecutable(path)`、`spawnDetached`、`treeKill(pid, signal)`、
+  `killTree(child, signal)`、`executableName(name)`、`commandSpellings(command, env)`、
+  `searchesCwdWhenPathIsUnset`、`pathCandidates(command, { env, cwd })`、
+  `resolveCommand(name, options?)`、`launch(file, args)`
+- `posixPaths` / `win32Paths`：`PathSemantics`——所用的 `node:path` 实现、大小写规则、
+  `key(path)`（比较键）与 `isSameOrUnder(child, root)`
+- `terminateTree(child, signal, host?)` → 终止命令是否成功，不带回落
+- `quoteWindowsShellArg(argument)` / `buildWindowsCommandLine(command, args)` → `shell: true` 启动所需的
+  `cmd.exe` 引号处理
+- 类型：`PathSemantics`、`DirContext`、`DirConventions`、`CommandLaunch`、`ResolveCommandOptions`
+
+字段承载的事实：
+
+- `paths`——分隔符、大小写折叠、盘根规则，以及该用哪个 `node:path` 实现，因此通用文件不自己 import
+  `win32` / `posix`；
+- `envValue`——读单个变量，Windows 上大小写无关（`pAtH` 即 `PATH`）；
+- `dirs`——缓存、数据、状态与用户目录约定：XDG 变量（只接受绝对值）、macOS 的 `~/Library`、Windows 的
+  `LOCALAPPDATA` / `APPDATA`，另有 `listDelimiter` 与 `runtimeRoot`。只在一侧平台存在的约定在另一侧返回
+  `undefined`，调用方用 `??` 接另一侧的位置；
+- `userTempDir`——POSIX 按 uid 隔开（`<tmpdir>/<name>-<uid>`），Windows 的 `%TEMP%` 本来就按用户隔离；
+  `uid` 与 `hasUids` 表达同一区别；
+- `isExecutable`——POSIX 检查文件类型与可执行位，Windows 只认普通文件；
+- `spawnDetached` / `treeKill` / `killTree`——spawn 是否建立独立进程组、如何强杀整棵树
+  （`process.kill(-pid)`、`taskkill /T /F`），以及没有 pid 或终止命令失败时回落到 `child.kill(signal)`；
+- `commandSpellings` / `pathCandidates` / `resolveCommand`——`PATHEXT` 展开、空条目与相对条目、去重，以及把
+  命令名解析成具体可执行文件；
+- `launch`——启动形态：Windows 的 `.cmd` / `.bat` 垫片经 `ComSpec` 并带 `windowsVerbatimArguments`，其余原样启动。
+
+不变量：`commandSpellings`、`killTree`、`pathCandidates`、`resolveCommand` 与 `launch` 通过 `this` 读取宿主
+状态。必须作为宿主对象的方法调用，不得解构下来单独调用。
+
+边界：候选是否可接受（`existsSync`、最小体积、`X_OK`、注入的谓词）以及是否回查平台包，仍由调用方决定——
+`@yandy0725/pi-shared/path-exec` 就是这样的调用方，它只委派给 `pathCandidates`。哪种 shell 可以受限运行、
+用哪个后端、会话 temp 目录布局，留在消费方。需要另一平台的分支时注入 `hostFor(platform)`，不要改写
+`process.platform`。
 
 ### `dialog`
 

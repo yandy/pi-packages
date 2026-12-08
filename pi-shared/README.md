@@ -37,8 +37,8 @@ a consumer's installed version is its own.
 
 Exports are explicit subpaths, so importing one module never eagerly loads the others. The
 published form stays TypeScript source — Pi loads it through jiti, so there is no build,
-bundler, or `dist` step anywhere in this package. No module imports a host-provided package and
-none keeps cross-call state.
+bundler, or `dist` step anywhere in this package. No module imports a host-provided package and,
+apart from the host adapter's per-platform memoization, none keeps cross-call state.
 
 | Export | Contents |
 |--------|----------|
@@ -47,6 +47,7 @@ none keeps cross-call state.
 | `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST`, `NotifyUrgency`, `NotifyRequest`, `parseNotifyRequest()` |
 | `@yandy0725/pi-shared/subagent-contract` | `SUBAGENT_CHILD_SPAWNING`, `SUBAGENT_CHILD_SESSION_CREATED`, `SUBAGENT_CHILD_COMPLETED`, `SUBAGENT_CHILD_DISPOSED`, `SUBAGENT_RECORD_CUSTOM_TYPE`, the event and record types, `parseChildSessionCreatedEvent()`, `parseChildDisposedEvent()`, `parseSubagentRecordData()` |
 | `@yandy0725/pi-shared/path-exec` | `PathCandidateOptions`, `enumeratePathCandidates()` |
+| `@yandy0725/pi-shared/host` | `Host`, `PathSemantics`, `DirContext`, `DirConventions`, `CommandLaunch`, `ResolveCommandOptions`, `hostFor()`, `detectHost()`, `posixPaths`, `win32Paths`, `terminateTree()`, `quoteWindowsShellArg()`, `buildWindowsCommandLine()` |
 | `@yandy0725/pi-shared/dialog` | `DialogCancelReason`, `DialogCallOptions`, `DialogOutcome<T>`, `DialogSettlement`, `createDialogSettlement()` |
 
 ### `model`
@@ -157,6 +158,58 @@ Rules:
 Boundary: the caller decides whether a candidate is acceptable (`existsSync`, a minimum file size,
 an `X_OK` check, an injected predicate) and whether to fall back to a platform package. Callers
 that resolve against a root other than `process.cwd()` pass `cwd` explicitly.
+
+### `host`
+
+The operating-system facts, behind one adapter. Generic code reads these fields instead of branching
+on the platform: `process.platform` is read only in `detectHost()`, and `process.arch` only where the
+adapter is constructed.
+
+- `hostFor(platform)` → the `Host` of that platform, one cached object per platform; every platform
+  other than `win32` uses POSIX semantics
+- `detectHost()` → the adapter of the running process
+- `Host`: `platform`, `arch`, `paths`, `envValue(env, name)`, `dirs`, `uid`, `hasUids`,
+  `userTempDir(name)`, `isExecutable(path)`, `spawnDetached`, `treeKill(pid, signal)`,
+  `killTree(child, signal)`, `executableName(name)`, `commandSpellings(command, env)`,
+  `searchesCwdWhenPathIsUnset`, `pathCandidates(command, { env, cwd })`,
+  `resolveCommand(name, options?)`, `launch(file, args)`
+- `posixPaths` / `win32Paths`: `PathSemantics` — the `node:path` implementation, the case rule,
+  `key(path)` (the comparison key) and `isSameOrUnder(child, root)`
+- `terminateTree(child, signal, host?)` → whether the kill command succeeded, with no fallback
+- `quoteWindowsShellArg(argument)` / `buildWindowsCommandLine(command, args)` → `cmd.exe` quoting for
+  a `shell: true` spawn
+- types: `PathSemantics`, `DirContext`, `DirConventions`, `CommandLaunch`, `ResolveCommandOptions`
+
+What the fields hold:
+
+- `paths` — separators, case folding and drive roots, plus the `node:path` implementation itself, so
+  no generic file imports `win32` / `posix` on its own;
+- `envValue` — one variable, matched case-insensitively on Windows (`pAtH` is `PATH`);
+- `dirs` — cache, data, state and user directory conventions: XDG variables (absolute values only),
+  `~/Library` on macOS, `LOCALAPPDATA` / `APPDATA` on Windows, plus `listDelimiter` and
+  `runtimeRoot`. A convention that exists in one platform family only returns `undefined` on the
+  other side, so callers chain the other side's location with `??`;
+- `userTempDir` — POSIX separates by uid (`<tmpdir>/<name>-<uid>`), Windows `%TEMP%` is already per
+  user; `uid` and `hasUids` report the same distinction;
+- `isExecutable` — POSIX checks the file type and the execute bit, Windows only accepts regular
+  files;
+- `spawnDetached` / `treeKill` / `killTree` — whether a spawn creates its own process group, how a
+  tree is force-killed (`process.kill(-pid)`, `taskkill /T /F`), and the fallback to
+  `child.kill(signal)` when there is no pid or the kill command fails;
+- `commandSpellings` / `pathCandidates` / `resolveCommand` — `PATHEXT` expansion, empty and relative
+  `PATH` entries, deduplication, and resolving a name to a concrete executable file;
+- `launch` — the spawn shape: a Windows `.cmd` / `.bat` shim goes through `ComSpec` with
+  `windowsVerbatimArguments`, everything else is spawned verbatim.
+
+Invariant: `commandSpellings`, `killTree`, `pathCandidates`, `resolveCommand` and `launch` read host
+state through `this`. Call them as methods of the host object and never destructure them off it.
+
+Boundary: candidate acceptance (`existsSync`, a minimum file size, an `X_OK` check, an injected
+predicate) and whether to fall back to a platform package stay with the caller —
+`@yandy0725/pi-shared/path-exec` is one such caller and only delegates to `pathCandidates`. Which
+shell may run confined, which backend applies and the session temp layout stay with the consuming
+package. A test that needs another platform injects `hostFor(platform)` instead of rewriting
+`process.platform`.
 
 ### `dialog`
 

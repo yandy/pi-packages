@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
+import { detectHost } from "@yandy0725/pi-shared/host";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_SERVERS, detectLanguage, isCommandOnPath, resolveServerForFile } from "../../src/lsp/servers";
 
@@ -121,7 +122,7 @@ describe("servers", () => {
 	it("finds an installed server through PATH", () => {
 		const bin = join(root, "bin");
 		mkdirSync(bin, { recursive: true });
-		writeFileSync(join(bin, process.platform === "win32" ? "clangd.exe" : "clangd"), "");
+		writeFileSync(join(bin, detectHost().executableName("clangd")), "");
 		vi.stubEnv("PATH", bin);
 
 		const r = resolveServerForFile("a.cpp", root);
@@ -140,11 +141,11 @@ describe("isCommandOnPath", () => {
 		vi.restoreAllMocks();
 	});
 
-	it.skipIf(process.platform === "win32")("does not search cwd when POSIX PATH is missing", () => {
+	it("does not search cwd when POSIX PATH is missing", () => {
 		vi.spyOn(process, "cwd").mockReturnValue("/work");
 		vi.stubEnv("PATH", undefined);
 
-		expect(isCommandOnPath("clangd", { exists: () => true })).toBe(false);
+		expect(isCommandOnPath("clangd", { exists: () => true, platform: "linux" })).toBe(false);
 	});
 
 	it("probes the candidates produced by the shared enumerator in order", () => {

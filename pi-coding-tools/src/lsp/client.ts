@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { detectHost, type CommandLaunch, type Host } from "@yandy0725/pi-shared/host";
 import {
 	createMessageConnection,
 	type MessageConnection,
@@ -13,9 +14,25 @@ import type { DocumentSymbol, Hover, Location, LocationLink, SymbolInformation }
 
 const POST_OPEN_DELAY_MS = 200;
 
+/** Injected dependencies: the host adapter picks the launch shape, `spawnFn` lets tests fake the child. */
+export interface LspClientDeps {
+	host?: Host;
+	spawnFn?: typeof spawn;
+}
+
+/**
+ * Resolve a server command to something spawnable: the executable is looked up on `PATH` first,
+ * and the host decides how to run it (a Windows `.cmd` / `.bat` shim goes through `cmd.exe`).
+ */
+export function launchCommand(host: Host, command: readonly string[]): CommandLaunch {
+	const [name = "", ...args] = command;
+	return host.launch(host.resolveCommand(name) ?? name, args);
+}
+
 export class LspClient {
 	private conn: MessageConnection | null = null;
-	private proc: import("node:child_process").ChildProcess | null = null;
+	private proc: ChildProcess | null = null;
+	private readonly host: Host;
 	private readonly openedFiles = new Set<string>();
 	private readonly documentVersions = new Map<string, number>();
 	private readonly lastMtime = new Map<string, number>();
@@ -24,7 +41,10 @@ export class LspClient {
 	constructor(
 		private readonly root: string,
 		private readonly server: ServerDef,
-	) {}
+		private readonly deps: LspClientDeps = {},
+	) {
+		this.host = deps.host ?? detectHost();
+	}
 
 	command(): string[] {
 		return this.server.command;
@@ -35,15 +55,53 @@ export class LspClient {
 	}
 
 	async start(): Promise<void> {
-		const [cmd, ...args] = this.server.command;
-		const proc = spawn(cmd, args, { cwd: this.root, stdio: ["pipe", "pipe", "pipe"] });
+		const launch = launchCommand(this.host, this.server.command);
+		const spawnFn = this.deps.spawnFn ?? spawn;
+		const proc = spawnFn(launch.file, [...launch.args], {
+			...launch.options,
+			cwd: this.root,
+			stdio: ["pipe", "pipe", "pipe"],
+		});
 		this.proc = proc;
-		this.alive = true;
+		// Listeners go on first: a spawnFn can emit `spawn` or `error` right after it returns.
+		// A runtime error kills the client and releases the connection: an `exit` event may never follow.
+		proc.on("error", () => {
+			this.alive = false;
+			this.disposeConnection();
+		});
 		proc.once("exit", () => {
 			this.alive = false;
 		});
+		let rejectSpawned: ((error: Error) => void) | undefined;
+		const spawned = new Promise<void>((resolveSpawned, reject) => {
+			rejectSpawned = reject;
+			proc.once("spawn", () => {
+				this.alive = true;
+				resolveSpawned();
+			});
+		});
+		// A failed spawn releases the connection the client may already hold, then rejects.
+		const onSpawnError = (error: Error): void => {
+			this.disposeConnection();
+			rejectSpawned?.(error);
+		};
+		proc.once("error", onSpawnError);
 		this.conn = createMessageConnection(new StreamMessageReader(proc.stdout), new StreamMessageWriter(proc.stdin));
 		this.conn.listen();
+		try {
+			await spawned;
+		} finally {
+			// The rejecting listener only matters until the start promise settles; a later error goes to the
+			// persistent listener above instead of firing a handler nobody can observe.
+			proc.off("error", onSpawnError);
+		}
+	}
+
+	/** Dispose the JSON-RPC connection (if any) and forget it, so a dead client holds no open streams. */
+	private disposeConnection(): void {
+		if (!this.conn) return;
+		this.conn.dispose();
+		this.conn = null;
 	}
 
 	async initialize(): Promise<void> {
@@ -144,13 +202,12 @@ export class LspClient {
 			if (this.conn) {
 				await this.conn.sendRequest("shutdown", null).catch(() => {});
 				await this.conn.sendNotification("exit", null).catch(() => {});
-				this.conn.dispose();
 			}
 		} catch {}
-		this.conn = null;
+		this.disposeConnection();
 		if (this.proc) {
 			this.proc.stdin?.destroy();
-			this.proc.kill("SIGKILL");
+			this.host.killTree(this.proc, "SIGKILL");
 			this.proc = null;
 		}
 	}

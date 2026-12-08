@@ -19,6 +19,13 @@ Pi package providing AST/LSP code-intelligence tools for pi.
 Servers are started with the pi session working directory as their root, so project-scoped files
 (`node_modules`, `compile_commands.json`, Gradle/Maven metadata) are resolved relative to it.
 
+A server command is started through the host adapter: the first word is resolved on `PATH` to a
+concrete file, and on Windows a `.cmd` / `.bat` shim — how npm installs servers such as
+typescript-language-server or pyright — is started through `cmd.exe`. When nothing resolves, the
+name is spawned unchanged. Stopping a client closes the server's stdin; on Windows the kill that
+follows terminates the server's whole process tree (`taskkill /T /F`), while on POSIX the server
+exits when its stdin closes and the fallback kill reaches the direct child only.
+
 | Language | LSP server | Install |
 |------|-----------|------|
 | TypeScript/JavaScript | tsc (native, TypeScript ≥ 7) → typescript-language-server | nothing for TypeScript ≥ 7; for ≤ 6: `npm i -g typescript-language-server typescript@6` |

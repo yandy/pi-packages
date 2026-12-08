@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { detectHost, type Host } from "@yandy0725/pi-shared/host";
 import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
 
 const MIN_BINARY_SIZE_BYTES = 10_000;
@@ -31,13 +32,25 @@ const PLATFORM_PACKAGE_MAP: Record<string, string> = {
 	"win32-arm64": "@ast-grep/cli-win32-arm64-msvc",
 };
 
-/** 当前平台对应的 ast-grep 平台包名；未知平台返回 null（导出仅供单测）。 */
-export function getPlatformPackageName(): string | null {
-	return PLATFORM_PACKAGE_MAP[`${process.platform}-${process.arch}`] ?? null;
+/** 平台与架构组合对应的 ast-grep 平台包名；未知组合返回 null。 */
+export function platformPackageFor(platform: string, arch: string): string | null {
+	return PLATFORM_PACKAGE_MAP[`${platform}-${arch}`] ?? null;
 }
 
-function findOnPath(binaryName: string): string | null {
-	for (const candidate of enumeratePathCandidates(binaryName)) {
+/** 目标平台对应的 ast-grep 平台包名；未知平台返回 null（导出仅供单测）。 */
+export function getPlatformPackageName(host: Host = detectHost()): string | null {
+	return platformPackageFor(host.platform, host.arch);
+}
+
+/** 解析 ast-grep 路径的可注入依赖：目标平台与 PATH 环境，缺省时读当前进程。 */
+export interface AstGrepLookupDeps {
+	host?: Host;
+	env?: NodeJS.ProcessEnv;
+}
+
+function findOnPath(binaryName: string, deps: AstGrepLookupDeps): string | null {
+	const candidates = enumeratePathCandidates(binaryName, { env: deps.env, platform: deps.host?.platform });
+	for (const candidate of candidates) {
 		if (existsSync(candidate) && isValidBinary(candidate)) return candidate;
 	}
 	return null;
@@ -47,12 +60,12 @@ function findOnPath(binaryName: string): string | null {
 // @ast-grep/cli npm package internal shim is named `sg`.
 // sg is NOT searched on PATH — it collides with Unix sg(1) (switch-group).
 // The sg shim is still found via findBinaryInCliPackage() (package-internal).
-function findBinaryInCliPackage(binaryName: string): string | null {
+function findBinaryInCliPackage(host: Host): string | null {
 	try {
 		const require = createRequire(import.meta.url);
 		const cliPackageJsonPath = require.resolve("@ast-grep/cli/package.json");
 		const cliDirectory = dirname(cliPackageJsonPath);
-		const p = join(cliDirectory, binaryName);
+		const p = join(cliDirectory, host.executableName("sg"));
 		if (existsSync(p) && isValidBinary(p)) return p;
 	} catch {}
 	return null;
@@ -67,30 +80,31 @@ function findBinaryInCliPackage(binaryName: string): string | null {
  *
  * `cliDirectory` 仅供单测注入具体布局，生产调用不传。
  */
-export function findBinaryInPlatformPackage(cliDirectory?: string): string | null {
-	const platformPackage = getPlatformPackageName();
+export function findBinaryInPlatformPackage(cliDirectory?: string, host: Host = detectHost()): string | null {
+	const platformPackage = getPlatformPackageName(host);
 	if (platformPackage === null) return null;
 	try {
 		const require = createRequire(import.meta.url);
 		const from = cliDirectory ?? dirname(require.resolve("@ast-grep/cli/package.json"));
 		const packageJsonPath = require.resolve(`${platformPackage}/package.json`, { paths: [from] });
 		const packageDirectory = dirname(packageJsonPath);
-		const binaryName = process.platform === "win32" ? "ast-grep.exe" : "ast-grep";
-		const p = join(packageDirectory, binaryName);
+		const p = join(packageDirectory, host.executableName("ast-grep"));
 		if (existsSync(p) && isValidBinary(p)) return p;
 	} catch {}
 	return null;
 }
 
-export function findAstGrepPathSync(): string | null {
+export function findAstGrepPathSync(deps: AstGrepLookupDeps = {}): string | null {
+	const host = deps.host ?? detectHost();
 	// 1. PATH: only ast-grep (sg collides with Unix switch-group command)
-	const onPath = findOnPath("ast-grep");
+	// 不预先拼扩展名：平台相关的 PATHEXT 展开在 enumeratePathCandidates 里做。
+	const onPath = findOnPath("ast-grep", deps);
 	if (onPath) return onPath;
 	// 2. @ast-grep/cli 包内 sg shim
-	const inCli = findBinaryInCliPackage(process.platform === "win32" ? "sg.exe" : "sg");
+	const inCli = findBinaryInCliPackage(host);
 	if (inCli) return inCli;
 	// 3. 平台 npm 包（二进制名 ast-grep）
-	const inPlatform = findBinaryInPlatformPackage();
+	const inPlatform = findBinaryInPlatformPackage(undefined, host);
 	if (inPlatform) return inPlatform;
 	return null;
 }

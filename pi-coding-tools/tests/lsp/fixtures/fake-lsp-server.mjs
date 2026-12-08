@@ -14,12 +14,13 @@ function persistCounts() {
 	if (!rootDir) return;
 	writeFileSync(
 		`${rootDir}/.lsp-counts.json`,
-		JSON.stringify({ didOpen: didOpenCount, didClose: didCloseCount }),
+		JSON.stringify({ didOpen: didOpenCount, didClose: didCloseCount, pid: process.pid }),
 	);
 }
 
 conn.onRequest("initialize", (p) => {
 	rootDir = p?.rootUri ? fileURLToPath(p.rootUri) : null;
+	persistCounts();
 	return {
 		capabilities: {
 			hoverProvider: true,

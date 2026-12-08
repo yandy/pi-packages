@@ -280,7 +280,8 @@ tools: -edit, -write, -bash     # 只读调研：继承一切，去掉会写文�
 ## 会话记录与清理
 
 子代理的 transcript 写在父会话目录内：`<父会话所在目录>/<父会话文件名去掉 .jsonl>/tasks/`。
-父会话未持久化时（headless / API 模式）退到 `$TMPDIR/pi-subagents-<uid>/<编码后的 cwd>/tasks/`。
+父会话未持久化时（headless / API 模式）退到按包区分的 temp 根：Linux 与 macOS 上是 `$TMPDIR/pi-subagents-<uid>/<编码后的 cwd>/tasks/`，
+Windows 上是 `%TEMP%\pi-subagents\<编码后的 cwd>\tasks\`（Windows 的 `%TEMP%` 本身已按用户隔离）。
 
 代理结束 10 分钟后被清理：释放会话（触发 `subagents:child:disposed`）。只有已落盘的会话会留下一条可导航记录，
 供 `/subagents:sessions` 重新读取。
