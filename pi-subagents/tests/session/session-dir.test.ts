@@ -1,4 +1,6 @@
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { hostFor } from "@yandy0725/pi-shared/host";
 import { describe, expect, it } from "vitest";
 import { deriveSubagentSessionDir } from "../../src/session/session-dir";
 
@@ -23,5 +25,15 @@ describe("deriveSubagentSessionDir", () => {
 		expect(result).toMatch(/pi-subagents/);
 		expect(result).toContain("home-user-project");
 		expect(result).toMatch(/tasks$/);
+	});
+
+	it("win32 keeps the temp root per package, without a uid", () => {
+		const result = deriveSubagentSessionDir(undefined, "C:\\work\\proj", hostFor("win32"));
+		expect(result).toBe(join(tmpdir(), "pi-subagents", "work-proj", "tasks"));
+	});
+
+	it("posix scopes the temp root by uid", () => {
+		const result = deriveSubagentSessionDir(undefined, "/home/user/project", hostFor("linux"));
+		expect(result).toBe(join(tmpdir(), `pi-subagents-${process.getuid?.() ?? 0}`, "home-user-project", "tasks"));
 	});
 });

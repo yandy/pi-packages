@@ -2,6 +2,7 @@
  * env.ts — Detect environment info (git, platform) for subagent system prompts.
  */
 
+import { detectHost } from "@yandy0725/pi-shared/host";
 import { debugLog } from "../debug";
 import type { ShellExec } from "../types";
 
@@ -11,7 +12,12 @@ export interface EnvInfo {
 	platform: string;
 }
 
-export async function detectEnv(exec: ShellExec, cwd: string): Promise<EnvInfo> {
+/** Target platform defaults to the running process; tests inject another one. */
+export async function detectEnv(
+	exec: ShellExec,
+	cwd: string,
+	platform: NodeJS.Platform = detectHost().platform,
+): Promise<EnvInfo> {
 	let isGitRepo = false;
 	let branch = "";
 
@@ -35,6 +41,6 @@ export async function detectEnv(exec: ShellExec, cwd: string): Promise<EnvInfo> 
 	return {
 		isGitRepo,
 		branch,
-		platform: process.platform,
+		platform,
 	};
 }

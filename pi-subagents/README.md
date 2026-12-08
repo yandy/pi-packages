@@ -293,7 +293,8 @@ no turn or wall-clock guard — only the parent's abort signal applies.
 
 A child transcript lives inside the parent session directory:
 `<parent session dir>/<parent file name without .jsonl>/tasks/`. When the parent session is not persisted
-(headless / API mode) it falls back to `$TMPDIR/pi-subagents-<uid>/<encoded cwd>/tasks/`.
+(headless / API mode) it falls back to a per-package temp root: `$TMPDIR/pi-subagents-<uid>/<encoded cwd>/tasks/`
+on Linux and macOS, `%TEMP%\pi-subagents\<encoded cwd>\tasks\` on Windows (its `%TEMP%` is already per user).
 
 10 minutes after an agent finishes it is cleaned up: the session is disposed (emitting `subagents:child:disposed`).
 Only sessions that reached disk leave a navigable record behind for `/subagents:sessions` to re-read.
