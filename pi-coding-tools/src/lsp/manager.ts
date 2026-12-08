@@ -1,5 +1,6 @@
+import { detectHost, type Host } from "@yandy0725/pi-shared/host";
 import type { CodingToolsConfig } from "../config";
-import { LspClient } from "./client";
+import { LspClient, type LspClientDeps } from "./client";
 import { resolveServerForFile, type ServerDef } from "./servers";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
@@ -15,7 +16,9 @@ export interface LspManagerOptions {
 	idleTimeoutMs?: number;
 	reaperIntervalMs?: number;
 	now?: () => number;
-	clientFactory?: (root: string, server: ServerDef) => LspClient;
+	clientFactory?: (root: string, server: ServerDef, deps?: LspClientDeps) => LspClient;
+	/** 宿主适配器；缺省用当前进程的。 */
+	host?: Host;
 }
 
 export class LspManager {
@@ -25,13 +28,15 @@ export class LspManager {
 	private readonly idleTimeoutMs: number;
 	private readonly reaperIntervalMs: number;
 	private readonly now: () => number;
-	private readonly clientFactory: (root: string, server: ServerDef) => LspClient;
+	private readonly host: Host;
+	private readonly clientFactory: (root: string, server: ServerDef, deps?: LspClientDeps) => LspClient;
 
 	constructor(opts: LspManagerOptions = {}) {
 		this.idleTimeoutMs = opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
 		this.reaperIntervalMs = opts.reaperIntervalMs ?? DEFAULT_REAPER_INTERVAL_MS;
 		this.now = opts.now ?? (() => Date.now());
-		this.clientFactory = opts.clientFactory ?? ((root, server) => new LspClient(root, server));
+		this.host = opts.host ?? detectHost();
+		this.clientFactory = opts.clientFactory ?? ((root, server) => new LspClient(root, server, { host: this.host }));
 		this.startReaper();
 	}
 
@@ -72,7 +77,7 @@ export class LspManager {
 			m = undefined;
 		}
 		if (!m) {
-			const client = this.clientFactory(root, server);
+			const client = this.clientFactory(root, server, { host: this.host });
 			await client.start();
 			await client.initialize();
 			m = { client, server, lastUsedAt: this.now() };

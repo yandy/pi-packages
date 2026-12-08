@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { detectHost, type CommandLaunch, type Host } from "@yandy0725/pi-shared/host";
 import {
 	createMessageConnection,
 	type MessageConnection,
@@ -13,9 +14,25 @@ import type { DocumentSymbol, Hover, Location, LocationLink, SymbolInformation }
 
 const POST_OPEN_DELAY_MS = 200;
 
+/** Injected dependencies: the host adapter picks the launch shape, `spawnFn` lets tests fake the child. */
+export interface LspClientDeps {
+	host?: Host;
+	spawnFn?: typeof spawn;
+}
+
+/**
+ * Resolve a server command to something spawnable: the executable is looked up on `PATH` first,
+ * and the host decides how to run it (a Windows `.cmd` / `.bat` shim goes through `cmd.exe`).
+ */
+export function launchCommand(host: Host, command: readonly string[]): CommandLaunch {
+	const [name = "", ...args] = command;
+	return host.launch(host.resolveCommand(name) ?? name, args);
+}
+
 export class LspClient {
 	private conn: MessageConnection | null = null;
-	private proc: import("node:child_process").ChildProcess | null = null;
+	private proc: ChildProcess | null = null;
+	private readonly host: Host;
 	private readonly openedFiles = new Set<string>();
 	private readonly documentVersions = new Map<string, number>();
 	private readonly lastMtime = new Map<string, number>();
@@ -24,7 +41,10 @@ export class LspClient {
 	constructor(
 		private readonly root: string,
 		private readonly server: ServerDef,
-	) {}
+		private readonly deps: LspClientDeps = {},
+	) {
+		this.host = deps.host ?? detectHost();
+	}
 
 	command(): string[] {
 		return this.server.command;
@@ -35,15 +55,31 @@ export class LspClient {
 	}
 
 	async start(): Promise<void> {
-		const [cmd, ...args] = this.server.command;
-		const proc = spawn(cmd, args, { cwd: this.root, stdio: ["pipe", "pipe", "pipe"] });
+		const launch = launchCommand(this.host, this.server.command);
+		const spawnFn = this.deps.spawnFn ?? spawn;
+		const proc = spawnFn(launch.file, [...launch.args], {
+			...launch.options,
+			cwd: this.root,
+			stdio: ["pipe", "pipe", "pipe"],
+		});
 		this.proc = proc;
-		this.alive = true;
+		// Listeners go on first: a spawnFn can emit `spawn` or `error` right after it returns.
+		proc.on("error", () => {
+			this.alive = false;
+		});
 		proc.once("exit", () => {
 			this.alive = false;
 		});
+		const spawned = new Promise<void>((resolveSpawned, rejectSpawned) => {
+			proc.once("spawn", () => {
+				this.alive = true;
+				resolveSpawned();
+			});
+			proc.once("error", rejectSpawned);
+		});
 		this.conn = createMessageConnection(new StreamMessageReader(proc.stdout), new StreamMessageWriter(proc.stdin));
 		this.conn.listen();
+		await spawned;
 	}
 
 	async initialize(): Promise<void> {
@@ -150,7 +186,7 @@ export class LspClient {
 		this.conn = null;
 		if (this.proc) {
 			this.proc.stdin?.destroy();
-			this.proc.kill("SIGKILL");
+			this.host.killTree(this.proc, "SIGKILL");
 			this.proc = null;
 		}
 	}

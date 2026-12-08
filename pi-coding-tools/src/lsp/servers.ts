@@ -21,6 +21,8 @@ export type ServerDef = ServerSpec & { command: string[] };
 
 /** 命令探测的窄依赖：候选生成与本地验收谓词，缺省即生产实现（注入仅供单测）。 */
 export interface CommandLookupDeps {
+	/** 候选枚举的目标平台；缺省为当前进程的平台。 */
+	platform?: NodeJS.Platform;
 	/** PATH 候选枚举；缺省走共享 `enumeratePathCandidates`。 */
 	enumerate?: (command: string) => readonly string[];
 	/** 候选验收谓词；缺省 `existsSync`。 */
@@ -32,7 +34,7 @@ export interface CommandLookupDeps {
  * （那套拼接把 Windows `Path`、PATHEXT 和相对条目带成了另一套规则）。
  */
 export function isCommandOnPath(command: string, deps: CommandLookupDeps = {}): boolean {
-	const enumerate = deps.enumerate ?? enumeratePathCandidates;
+	const enumerate = deps.enumerate ?? ((name: string) => enumeratePathCandidates(name, { platform: deps.platform }));
 	const exists = deps.exists ?? existsSync;
 	for (const candidate of enumerate(command)) {
 		if (exists(candidate)) return true;

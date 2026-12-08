@@ -1,5 +1,6 @@
+import { hostFor } from "@yandy0725/pi-shared/host";
 import { describe, expect, it, vi } from "vitest";
-import type { LspClient } from "../../src/lsp/client";
+import type { LspClient, LspClientDeps } from "../../src/lsp/client";
 import { LspManager } from "../../src/lsp/manager";
 import type { ServerDef } from "../../src/lsp/servers";
 
@@ -103,5 +104,15 @@ describe("LspManager", () => {
 		await m.getClientForFile("/p/a.ts", "/p", undefined);
 		await m.dispose();
 		expect(fake.stops).toBeGreaterThanOrEqual(1);
+	});
+
+	it("passes the injected host to the client factory", async () => {
+		const factory = vi.fn(
+			(root: string, server: ServerDef, _deps?: LspClientDeps) => new FakeLspClient(root, server) as unknown as LspClient,
+		);
+		const m = new LspManager({ clientFactory: factory, host: hostFor("win32") });
+		await m.getClientForFile("/p/a.ts", "/p", undefined);
+		expect(factory.mock.calls[0][2]).toEqual({ host: hostFor("win32") });
+		await m.dispose();
 	});
 });
