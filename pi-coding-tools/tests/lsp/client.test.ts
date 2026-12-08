@@ -69,6 +69,20 @@ describe("LspClient spawn handling", () => {
 		expect(client.isAlive()).toBe(false);
 	});
 
+	it("releases the connection when the server errors without exiting", async () => {
+		const child = new FakeChild();
+		const client = clientWithChild(child, () => child.emit("spawn"));
+		await client.start();
+		expect(client.isAlive()).toBe(true);
+
+		child.emit("error", new Error("EPIPE"));
+		expect(client.isAlive()).toBe(false);
+
+		// 只有 error、没有 exit：连接已在常驻监听里释放，stop() 不会卡在等不到响应的 shutdown 上。
+		await expect(client.stop()).resolves.toBeUndefined();
+		expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+	});
+
 	it("stop() is safe after the server has exited", async () => {
 		const child = new FakeChild();
 		child.pid = 4242;
@@ -84,6 +98,7 @@ describe("LspClient spawn handling", () => {
 
 		await expect(client.stop()).resolves.toBeUndefined();
 		expect(client.isAlive()).toBe(false);
+		expect(child.kill).toHaveBeenCalledWith("SIGKILL");
 	});
 });
 

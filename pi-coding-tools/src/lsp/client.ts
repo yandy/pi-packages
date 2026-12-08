@@ -64,22 +64,44 @@ export class LspClient {
 		});
 		this.proc = proc;
 		// Listeners go on first: a spawnFn can emit `spawn` or `error` right after it returns.
+		// A runtime error kills the client and releases the connection: an `exit` event may never follow.
 		proc.on("error", () => {
 			this.alive = false;
+			this.disposeConnection();
 		});
 		proc.once("exit", () => {
 			this.alive = false;
 		});
-		const spawned = new Promise<void>((resolveSpawned, rejectSpawned) => {
+		let rejectSpawned: ((error: Error) => void) | undefined;
+		const spawned = new Promise<void>((resolveSpawned, reject) => {
+			rejectSpawned = reject;
 			proc.once("spawn", () => {
 				this.alive = true;
 				resolveSpawned();
 			});
-			proc.once("error", rejectSpawned);
 		});
+		// A failed spawn releases the connection the client may already hold, then rejects.
+		const onSpawnError = (error: Error): void => {
+			this.disposeConnection();
+			rejectSpawned?.(error);
+		};
+		proc.once("error", onSpawnError);
 		this.conn = createMessageConnection(new StreamMessageReader(proc.stdout), new StreamMessageWriter(proc.stdin));
 		this.conn.listen();
-		await spawned;
+		try {
+			await spawned;
+		} finally {
+			// The rejecting listener only matters until the start promise settles; a later error goes to the
+			// persistent listener above instead of firing a handler nobody can observe.
+			proc.off("error", onSpawnError);
+		}
+	}
+
+	/** Dispose the JSON-RPC connection (if any) and forget it, so a dead client holds no open streams. */
+	private disposeConnection(): void {
+		if (!this.conn) return;
+		this.conn.dispose();
+		this.conn = null;
 	}
 
 	async initialize(): Promise<void> {
@@ -180,10 +202,9 @@ export class LspClient {
 			if (this.conn) {
 				await this.conn.sendRequest("shutdown", null).catch(() => {});
 				await this.conn.sendNotification("exit", null).catch(() => {});
-				this.conn.dispose();
 			}
 		} catch {}
-		this.conn = null;
+		this.disposeConnection();
 		if (this.proc) {
 			this.proc.stdin?.destroy();
 			this.host.killTree(this.proc, "SIGKILL");
