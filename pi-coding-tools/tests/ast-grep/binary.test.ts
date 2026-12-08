@@ -2,15 +2,32 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { detectHost, hostFor } from "@yandy0725/pi-shared/host";
 import {
 	findAstGrepPathSync,
 	findBinaryInPlatformPackage,
 	getPlatformPackageName,
+	platformPackageFor,
 	resetResolvedForTests,
 } from "../../src/ast-grep/binary";
 
 /** 与 `binary.ts` 的 `isValidBinary` 阈值一致：小于 10KB 的是 JS 壳，不是真二进制。 */
 const MIN_BINARY_SIZE_BYTES = 10_000;
+
+describe("platformPackageFor", () => {
+	it.each<[string, string, string | null]>([
+		["darwin", "arm64", "@ast-grep/cli-darwin-arm64"],
+		["darwin", "x64", "@ast-grep/cli-darwin-x64"],
+		["linux", "arm64", "@ast-grep/cli-linux-arm64-gnu"],
+		["linux", "x64", "@ast-grep/cli-linux-x64-gnu"],
+		["win32", "x64", "@ast-grep/cli-win32-x64-msvc"],
+		["win32", "arm64", "@ast-grep/cli-win32-arm64-msvc"],
+		["win32", "x86", null],
+		["freebsd", "x64", null],
+	])("maps %s-%s to %s", (platform, arch, expected) => {
+		expect(platformPackageFor(platform, arch)).toBe(expected);
+	});
+});
 
 // 为什么不在真实 checkout 上断言 `findAstGrepPathSync() !== null`：vitest 的解析环境
 // 比运行时宽松（它把 `node_modules/.pnpm/node_modules` 放进了解析链），所以在测试里
@@ -41,11 +58,28 @@ describe("ast-grep 平台包解析", () => {
 		mkdirSync(platformDir, { recursive: true });
 		writeFileSync(join(platformDir, "package.json"), JSON.stringify({ name: platformPackage, version: "0.0.0" }));
 
-		const binaryName = process.platform === "win32" ? "ast-grep.exe" : "ast-grep";
+		const binaryName = detectHost().executableName("ast-grep");
 		const binaryPath = join(platformDir, binaryName);
 		writeFileSync(binaryPath, Buffer.alloc(MIN_BINARY_SIZE_BYTES + 1));
 
-		 expect(findBinaryInPlatformPackage(cliDir)).toBe(binaryPath);
+		expect(findBinaryInPlatformPackage(cliDir)).toBe(binaryPath);
+	});
+
+	// win32 只映射 x64 与 arm64 两个架构；其余架构上无法构造这条布局。
+	it("win32 在平台包里找 .exe 名字", () => {
+		const platformPackage = getPlatformPackageName(hostFor("win32"));
+		if (platformPackage === null) return;
+
+		const cliDir = join(dir, "node_modules", "@ast-grep", "cli");
+		const platformDir = join(dir, "node_modules", platformPackage);
+		mkdirSync(cliDir, { recursive: true });
+		mkdirSync(platformDir, { recursive: true });
+		writeFileSync(join(platformDir, "package.json"), JSON.stringify({ name: platformPackage, version: "0.0.0" }));
+
+		const binaryPath = join(platformDir, "ast-grep.exe");
+		writeFileSync(binaryPath, Buffer.alloc(MIN_BINARY_SIZE_BYTES + 1));
+
+		expect(findBinaryInPlatformPackage(cliDir, hostFor("win32"))).toBe(binaryPath);
 	});
 
 	// 第二条钉的是「这个 checkout 真的装上了二进制」：两个 integration 套件的入口是
@@ -59,13 +93,13 @@ describe("ast-grep 平台包解析", () => {
 		expect(statSync(path as string).size).toBeGreaterThan(MIN_BINARY_SIZE_BYTES);
 	});
 
-	it.skipIf(process.platform === "win32")("POSIX PATH 缺失时不把 cwd 中的 ast-grep 当作 PATH 命中", () => {
+	it("POSIX PATH 缺失时不把 cwd 中的 ast-grep 当作 PATH 命中", () => {
 		const fromCwd = join(dir, "ast-grep");
 		writeFileSync(fromCwd, Buffer.alloc(MIN_BINARY_SIZE_BYTES + 1));
 		vi.spyOn(process, "cwd").mockReturnValue(dir);
 		vi.stubEnv("PATH", undefined);
 
-		expect(findAstGrepPathSync()).not.toBe(fromCwd);
+		expect(findAstGrepPathSync({ host: hostFor("linux"), env: {} })).not.toBe(fromCwd);
 	});
 
 	// PATH 候选枚举已迁到共享 `./path-exec`；验收策略（exists + 最小体积）仍留在本包，
