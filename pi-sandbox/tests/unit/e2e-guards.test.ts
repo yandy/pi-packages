@@ -14,7 +14,8 @@
  *    §10.2.
  */
 import { describe, expect, it } from "vitest";
-import { assertShellAllowed, classifyRunnerFailure, RUNNER_FAILURE_RULES, UnsupportedWindowsShellError } from "../../src/confine";
+import { assertShellAllowed, classifyRunnerFailure, UnsupportedWindowsShellError } from "../../src/confine";
+import { backendFor } from "../../src/backends";
 
 const RUNNER_SIGNATURE = "windows-acl-run: ";
 
@@ -50,7 +51,7 @@ function expectDenied(result: ConfinedResult, options: { requireNonZeroExit?: bo
 	if (options.requireNonZeroExit ?? true) {
 		expect(result.status, `expected a non-zero exit; output:\n${denialText(result)}`).not.toBe(0);
 	}
-	const fatal = classifyRunnerFailure(result.status, result.stderr, RUNNER_FAILURE_RULES["windows-acl"]);
+	const fatal = classifyRunnerFailure(result.status, result.stderr, backendFor("windows-acl").failureRules);
 	expect(
 		fatal,
 		`runner failed before the command ran — a runner failure is never a denial; output:\n${denialText(result)}`,

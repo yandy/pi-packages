@@ -39,13 +39,7 @@ import { type PermissionState, readSessionId } from "./permission";
 import { canonicalPath, isWindowsAclPlatformChain, resolveEffectiveMode, type SandboxMode } from "./policy";
 import { createSandboxPowerShellOps } from "./powershell-ops";
 import { getProactiveEscalationLimiter } from "./proactive-escalation-limiter";
-import {
-	type ExtraRootCapability,
-	FENCE_EXTRA_ROOTS,
-	PROCESS_EXTRA_ROOTS,
-	type RunnerHooks,
-	selectRunner,
-} from "./runners";
+import { backendFor, type BackendHooks, type ExtraRootCapability, selectRunner } from "./backends";
 import type { SessionTemp } from "./session-temp";
 import { toolStorageRoots } from "./tool-storage/index";
 
@@ -74,7 +68,7 @@ export interface SandboxToolDeps {
 	/** 测试注入用；生产缺省用 getSandboxConfig()（全局配置，进程内缓存一次）。 */
 	getConfig?(): SandboxConfig;
 	permission: PermissionState;
-	hooks?: RunnerHooks;
+	hooks?: BackendHooks;
 	spawnFn?: SpawnFn;
 	/** 测试注入的预解析 runner；生产缺省走 selectRunner 缓存。 */
 	selected?: ReturnType<typeof selectRunner>;
@@ -518,8 +512,8 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 				: (deps.selected ?? selectRunner(prepared.config.probeTimeoutMs, deps.hooks));
 		const capability =
 			selected === undefined || selected.runner === "unavailable"
-				? PROCESS_EXTRA_ROOTS.bwrap
-				: PROCESS_EXTRA_ROOTS[selected.runner];
+				? backendFor("bwrap").processExtraRoots
+				: backendFor(selected.runner).processExtraRoots;
 		return {
 			mode: prepared.mode,
 			workspaceRoot: prepared.workspaceRoot,
@@ -549,8 +543,8 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			prepared.config,
 			prepared.mode,
 			isWindowsAclPlatformChain(platform, prepared.config.runnerCommand)
-				? FENCE_EXTRA_ROOTS["windows-acl"]
-				: FENCE_EXTRA_ROOTS.bwrap,
+				? backendFor("windows-acl").fenceExtraRoots
+				: backendFor("bwrap").fenceExtraRoots,
 		),
 	});
 

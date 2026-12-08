@@ -1,11 +1,9 @@
 import {
-	BACKENDS,
 	backendFor,
 	customRunnerBackend,
 	selectRunner,
 	type BackendHooks,
 	type RunnerFailureRule,
-	type RunnerKind,
 	type RunnerPolicy,
 	type SandboxBackend,
 	type SandboxEnforcement,
@@ -37,15 +35,6 @@ export class SandboxUnavailableError extends Error {
 		this.name = "SandboxUnavailableError";
 	}
 }
-
-/** 每个后端自己的拒绝方言（禁止跨后端并集，spec §6）；来源是各后端定义。 */
-export const DENIAL_SIGNATURES: Record<RunnerKind, readonly string[]> = Object.fromEntries(
-	BACKENDS.map((backend) => [backend.kind, backend.denialSignatures]),
-) as Record<RunnerKind, readonly string[]>;
-
-export const RUNNER_FAILURE_RULES: Record<RunnerKind, readonly RunnerFailureRule[]> = Object.fromEntries(
-	BACKENDS.map((backend) => [backend.kind, backend.failureRules]),
-) as Record<RunnerKind, readonly RunnerFailureRule[]>;
 
 /**
  * Windows 受限模式只支持 pwsh（Ruling 2）：bash 在任何受限模式下拒绝执行，绝不 spawn。

@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isEntryPoint, parseArgs, requireDirectory, RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE } from "../../../src/win32/cli.js";
-import { classifyRunnerFailure, RUNNER_FAILURE_RULES } from "../../../src/confine";
+import { classifyRunnerFailure } from "../../../src/confine";
+import { backendFor } from "../../../src/backends";
 
 const base = ["--workspace", "C:\\ws", "--temp", "C:\\tmp", "--mode", "workspace-write", "--", "pwsh.exe", "-Command", "echo hi"];
 
@@ -73,7 +74,7 @@ describe("win32 runner cli", () => {
 		expect(RUNNER_FAILURE_EXIT).toBe(127);
 		// 跨模块一致性：confine.ts 的 windows-acl 失败规则是手写字面量（不经 cli.js 导入），
 		// 任一侧单方面漂移都会让 runner 失败漏判/误判，这里钉在 runner 侧同一组常量上。
-		const rules = RUNNER_FAILURE_RULES["windows-acl"];
+		const rules = backendFor("windows-acl").failureRules;
 		expect(rules).toHaveLength(1);
 		expect(rules[0]?.allowedExitCodes).toEqual([RUNNER_FAILURE_EXIT]);
 		expect(rules[0]?.fatalSignatures).toEqual([`${RUNNER_SIGNATURE}: `]);

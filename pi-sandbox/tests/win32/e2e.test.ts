@@ -44,9 +44,10 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { classifyDenial, classifyRunnerFailure, DENIAL_SIGNATURES, RUNNER_FAILURE_RULES } from "../../src/confine";
+import { classifyDenial, classifyRunnerFailure } from "../../src/confine";
+import { backendFor } from "../../src/backends";
 import { canonicalPath, writableRoots } from "../../src/policy";
-import { windowsAclRunnerArgv } from "../../src/runners";
+import { windowsAclRunnerArgv } from "../../src/backends/windows-acl";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
 import { createPermissionState } from "../../src/permission";
 import { createSandboxTools } from "../../src/tools";
@@ -150,7 +151,7 @@ function expectDenied(result: ConfinedResult, options: { requireNonZeroExit?: bo
 	if (options.requireNonZeroExit ?? true) {
 		expect(result.status, `expected a non-zero exit; output:\n${denialText(result)}`).not.toBe(0);
 	}
-	const fatal = classifyRunnerFailure(result.status, result.stderr, RUNNER_FAILURE_RULES["windows-acl"]);
+	const fatal = classifyRunnerFailure(result.status, result.stderr, backendFor("windows-acl").failureRules);
 	expect(
 		fatal,
 		`runner failed before the command ran — a runner failure is never a denial; output:\n${denialText(result)}`,
@@ -160,7 +161,7 @@ function expectDenied(result: ConfinedResult, options: { requireNonZeroExit?: bo
 /** First denial dialect present in `stderr` — the stream production classifies. */
 function matchedDenialSignature(result: ConfinedResult): string | undefined {
 	const lower = result.stderr.toLowerCase();
-	return DENIAL_SIGNATURES["windows-acl"].find((signature) => lower.includes(signature));
+	return backendFor("windows-acl").denialSignatures.find((signature) => lower.includes(signature));
 }
 
 /**
@@ -888,8 +889,8 @@ describe("windows-acl end-to-end (real runner)", () => {
 		expect(lines[0].startsWith(RUNNER_SIGNATURE)).toBe(true);
 		// The TS classifier must read exactly this line as a runner failure —
 		// the command never ran — and never as a denial.
-		expect(classifyRunnerFailure(result.status, result.stderr, RUNNER_FAILURE_RULES["windows-acl"])).toBe(lines[0]);
-		expect(classifyDenial(result.status, result.stderr, DENIAL_SIGNATURES["windows-acl"])).toBe(false);
+		expect(classifyRunnerFailure(result.status, result.stderr, backendFor("windows-acl").failureRules)).toBe(lines[0]);
+		expect(classifyDenial(result.status, result.stderr, backendFor("windows-acl").denialSignatures)).toBe(false);
 	});
 
 	it("classifies a Win32-backed runner failure as a runner failure, not a denial", { timeout: E2E_TIMEOUT }, () => {
@@ -910,7 +911,7 @@ describe("windows-acl end-to-end (real runner)", () => {
 		// denials; `expectDenied` must refuse this even though the text carries a
 		// dialect on an English host. The forged companion case in the
 		// all-platform describe pins that overlap independently of the locale.
-		expect(classifyRunnerFailure(result.status, result.stderr, RUNNER_FAILURE_RULES["windows-acl"])).toBe(lines[0]);
+		expect(classifyRunnerFailure(result.status, result.stderr, backendFor("windows-acl").failureRules)).toBe(lines[0]);
 		expect(() => expectDenied(result)).toThrowError(/runner failure is never a denial/u);
 	});
 
@@ -919,7 +920,7 @@ describe("windows-acl end-to-end (real runner)", () => {
 		const sessionTemp = join(makeRealTempFixture(), "pi-sandbox", "e2e-agreement");
 		mkdirSync(sessionTemp, { recursive: true });
 		const expected = writableRoots("workspace-write", workspace, canonicalPath(sessionTemp));
-		// The production seam (runners.ts windowsAclRunnerArgv) is the construction
+		// The production seam (backends/windows-acl.ts windowsAclRunnerArgv) is the construction
 		// under test: --workspace is the canonical workspace and --temp is the
 		// canonical session temp root.
 		const seamArgv = windowsAclRunnerArgv(

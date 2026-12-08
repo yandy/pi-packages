@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSandboxBashOps } from "../../src/bash-ops";
-import { resetRunnerCache, selectRunner } from "../../src/runners";
+import { resetRunnerCache, selectRunner } from "../../src/backends";
 import type { ConfinedSandboxMode } from "../../src/policy";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
 import { createPermissionState } from "../../src/permission";
