@@ -3,6 +3,7 @@ import { win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getSandboxConfig } from "../../config";
 import { processPermissionState } from "../../permission";
+import { win32Paths } from "../../host";
 import { canonicalPath, type SandboxMode } from "../../policy";
 
 /**
@@ -114,14 +115,6 @@ export function parseReleaseReports(stdout: string): ReleaseReport[] {
 const NOT_A_ROOT = "not a sandbox authorization root";
 const EMPTY_DACL = "releasing would leave an empty DACL";
 
-/** 比较“同一目录”用：去掉尾部路径分隔符、统一成 `/`、忽略大小写（Windows 路径语义）。 */
-function comparablePath(path: string): string {
-	return path
-		.replace(/[\\/]+$/u, "")
-		.replace(/\\/gu, "/")
-		.toLowerCase();
-}
-
 /** 以句号收尾；入口的报错文案自带句号（`… Access is denied.`），不能重复追加。 */
 function sentence(text: string): string {
 	return text.endsWith(".") ? text : `${text}.`;
@@ -136,7 +129,7 @@ export function summarizeRelease(
 	context: { workspaceRoot: string; mode: SandboxMode },
 ): { text: string; level: "info" | "warning" | "error" } {
 	const lines: string[] = [];
-	const workspace = comparablePath(context.workspaceRoot);
+	const workspace = win32Paths.key(context.workspaceRoot);
 	let failed = false;
 	let warning = false;
 	for (const report of reports) {
@@ -161,7 +154,7 @@ export function summarizeRelease(
 		}
 		lines.push(line);
 		// 释放当前 workspace 只是暂时的：下一条受限命令会重新授予它（workspace-write 才有授予面）。
-		if (context.mode === "workspace-write" && comparablePath(report.path) === workspace) {
+		if (context.mode === "workspace-write" && win32Paths.key(report.path) === workspace) {
 			lines.push(`${report.path} is the current workspace: the next confined command grants it again.`);
 		}
 	}

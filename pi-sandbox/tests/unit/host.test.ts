@@ -1,7 +1,8 @@
 import type { ChildProcess } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { detectHost, hostFor, posixPaths, UnsupportedWindowsShellError, win32Paths } from "../../src/host";
 
 describe("path semantics", () => {
@@ -137,5 +138,30 @@ describe("temp", () => {
 		expect(hostFor("win32").tempBaseDir()).toBe(join(tmpdir(), "pi-sandbox"));
 		const user = process.getuid?.() ?? "user";
 		expect(hostFor("linux").tempBaseDir()).toBe(join(tmpdir(), `pi-sandbox-${user}`));
+	});
+});
+
+describe("executability", () => {
+	let dir: string;
+	let plain: string;
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "pi-sandbox-host-exec-"));
+		plain = join(dir, "tool");
+		writeFileSync(plain, "");
+	});
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("win32: a regular file is executable (the extension decides)", () => {
+		expect(hostFor("win32").isExecutable(plain)).toBe(true);
+		expect(hostFor("win32").isExecutable(join(dir, "missing"))).toBe(false);
+	});
+
+	it("posix: the execute bit decides", () => {
+		const linux = hostFor("linux");
+		expect(linux.isExecutable(plain)).toBe(false);
+		chmodSync(plain, 0o755);
+		expect(linux.isExecutable(plain)).toBe(true);
 	});
 });

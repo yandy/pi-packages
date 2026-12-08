@@ -1,7 +1,8 @@
-import { accessSync, constants, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { hostFor } from "../host";
 import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
 import { canonicalPath } from "../policy";
 import {
@@ -11,7 +12,7 @@ import {
 	type ToolStorageProfileId,
 	type ToolStorageRoot,
 } from "./catalog";
-import { absoluteEnvRoot, dedupePaths, envValue, pathApi } from "./paths";
+import { absoluteEnvRoot, comparablePath, dedupePaths, envValue, pathApi } from "./paths";
 
 export interface ToolStoragePlan {
 	platform: ToolStoragePlatform;
@@ -37,16 +38,6 @@ export interface ToolStorageDetectDeps {
 function isFile(path: string): boolean {
 	try {
 		return statSync(path).isFile();
-	} catch {
-		return false;
-	}
-}
-
-function isExecutableFile(path: string): boolean {
-	try {
-		if (!statSync(path).isFile()) return false;
-		accessSync(path, constants.X_OK);
-		return true;
 	} catch {
 		return false;
 	}
@@ -95,7 +86,7 @@ export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetect
 	const agentDir = deps.agentDir ?? getAgentDir();
 	const canonicalWorkspace = canonicalPath(workspaceRoot);
 	const uid = Object.hasOwn(deps, "uid") ? (deps.uid ?? null) : (process.getuid?.() ?? null);
-	const executable = deps.isExecutable ?? (platform === "win32" ? isFile : isExecutableFile);
+	const executable = deps.isExecutable ?? hostFor(platform).isExecutable;
 	const file = deps.isFile ?? isFile;
 	const selected = TOOL_STORAGE_PROFILES.filter(
 		(profile) =>
@@ -116,7 +107,7 @@ export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetect
 	const roots = selected.flatMap((profile) => profile.roots(context));
 	const seenRoots = new Set<string>();
 	const uniqueRoots = roots.filter((root) => {
-		const key = platform === "win32" ? root.path.toLowerCase() : root.path;
+		const key = comparablePath(root.path, platform);
 		if (seenRoots.has(key)) return false;
 		seenRoots.add(key);
 		return true;

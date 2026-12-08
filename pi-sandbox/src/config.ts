@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve as resolvePath, sep } from "node:path";
+import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { fenceBackendFor } from "./backends";
 import { detectHost } from "./host";
@@ -109,13 +109,6 @@ function expandHome(entry: string): string {
 	return entry;
 }
 
-/** 路径前缀判定（分隔符边界）：child 与 root 相同，或位于 root 之下。 */
-function isSameOrUnder(child: string, root: string): boolean {
-	if (child === root) return true;
-	const boundary = root.endsWith(sep) ? root : `${root}${sep}`;
-	return child.startsWith(boundary);
-}
-
 /** agent 目录的 canonical 形态；目录尚不存在时退回 resolvePath 的绝对形态。 */
 function canonicalAgentDir(): string {
 	const agentDir = resolvePath(getAgentDir());
@@ -131,6 +124,7 @@ export function resolveExtraWritableDirs(entries: readonly string[], source: str
 	const resolved: string[] = [];
 	const seen = new Set<string>();
 	const agentDir = canonicalAgentDir();
+	const paths = detectHost().paths; // 宿主的路径语义：Windows 上盘符与目录名拼写不敏感
 	for (const raw of entries) {
 		const expanded = expandHome(raw);
 		if (!isAbsolute(expanded)) {
@@ -152,7 +146,7 @@ export function resolveExtraWritableDirs(entries: readonly string[], source: str
 		// 保护 pi 自己的 agent 目录：条目等于/包含/被包含于它时，受限模型可能改写
 		// sandbox.json（下次启动即 danger-full-access）、AGENTS.md 或扩展。按仓库的
 		// warn-don't-guess 风格只告警、保留该条目，绝不擅自丢弃。
-		if (isSameOrUnder(canonical, agentDir) || isSameOrUnder(agentDir, canonical)) {
+		if (paths.isSameOrUnder(canonical, agentDir) || paths.isSameOrUnder(agentDir, canonical)) {
 			reportConfigWarning(
 				`sandbox: extraWritableDirs entry ${canonical} covers pi's agent dir (${agentDir}); a confined model could rewrite the sandbox config with it`,
 			);

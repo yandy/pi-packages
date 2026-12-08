@@ -19,7 +19,7 @@ import { NON_TUI_APPROVAL_DEADLINE_MS } from "../../src/approval-dialog";
 import { getDenialLedger, resetDenialLedgerForTests } from "../../src/denial-ledger";
 import { getProactiveEscalationLimiter, resetProactiveEscalationLimiterForTests } from "../../src/proactive-escalation-limiter";
 import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
-import { hostFor } from "../../src/host";
+import { detectHost, hostFor } from "../../src/host";
 
 // T14 修订（Fix 2）：把受限 pwsh ops 工厂替换成一个可识别的哨兵，使“builder 收到的 operations 是否
 // 来自沙箱工厂”成为可断言的身份问题。若实现误接了宿主的本地（未受限）ops 或任何别的对象，断言必红。
@@ -1066,7 +1066,7 @@ describe("双轨准入（denial 快速通道 + 主动提权令牌桶）", () => 
 		// 携带全部判定输入（canonical 目标、生效 roots、tmpdir、平台），把放行归因钉死到一层。
 		const canonical = canonicalizeTarget(outside);
 		const roots = writableRoots("workspace-write", deps.cwd, join(fakeTmpDir, TEST_SESSION));
-		const verdict = isWithinRoots(canonical, roots, process.platform !== "win32");
+		const verdict = isWithinRoots(canonical, roots, detectHost().paths);
 		// 失败时的身份证据：roots 与 target 祖先链的 dev:ino —— 若出现相同身份即身份回退命中，
 		// 若身份各异则判定来自词法分支。工具调用前先暴露，避免事后无法重现。
 		const statId = (p: string): string => {

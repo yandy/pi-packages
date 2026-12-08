@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 
@@ -89,6 +90,8 @@ export interface Host {
 	killTree(child: ChildProcess, signal: NodeJS.Signals): void;
 	/** 会话 temp 根的基目录。 */
 	tempBaseDir(): string;
+	/** 路径是否是一个可执行文件：POSIX 看执行位，Windows 只看是否为普通文件（由扩展名决定）。 */
+	isExecutable(path: string): boolean;
 }
 
 const POSIX_CONFINABLE_SHELLS: readonly Shell[] = ["bash", "powershell"];
@@ -102,6 +105,24 @@ function killProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
 		} catch {}
 	}
 	child.kill(signal);
+}
+
+function posixIsExecutable(path: string): boolean {
+	try {
+		if (!statSync(path).isFile()) return false;
+		accessSync(path, constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function isRegularFile(path: string): boolean {
+	try {
+		return statSync(path).isFile();
+	} catch {
+		return false;
+	}
 }
 
 function posixTempBaseDir(): string {
@@ -126,6 +147,7 @@ function createPosixHost(platform: NodeJS.Platform): Host {
 		spawnDetached: true,
 		killTree: killProcessGroup,
 		tempBaseDir: posixTempBaseDir,
+		isExecutable: posixIsExecutable,
 	};
 }
 
@@ -152,6 +174,7 @@ function createWindowsHost(): Host {
 		},
 		// %TEMP% 已是每用户目录，不再按 uid 区分。
 		tempBaseDir: () => join(tmpdir(), "pi-sandbox"),
+		isExecutable: isRegularFile,
 	};
 }
 
