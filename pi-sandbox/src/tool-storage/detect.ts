@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { posix, win32 } from "node:path";
+import { posix } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { hostFor } from "../host";
 import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
@@ -12,7 +12,7 @@ import {
 	type ToolStorageProfileId,
 	type ToolStorageRoot,
 } from "./catalog";
-import { absoluteEnvRoot, comparablePath, dedupePaths, envValue, pathApi } from "./paths";
+import { absoluteEnvRoot, comparablePath, dedupePaths, pathApi } from "./paths";
 
 export interface ToolStoragePlan {
 	platform: ToolStoragePlatform;
@@ -66,9 +66,8 @@ export function usablePnpmRuntimeRoot(
 	platform: ToolStoragePlatform,
 	uid: number | null,
 ): string | null {
-	if (platform === "win32" || uid === null) return null;
-	const value = envValue(env, platform, "XDG_RUNTIME_DIR");
-	if (value === undefined || !posix.isAbsolute(value)) return null;
+	const value = hostFor(platform).dirs.runtimeRoot(env);
+	if (value === undefined || uid === null || !posix.isAbsolute(value)) return null;
 	try {
 		const stat = statSync(value);
 		return stat.isDirectory() && stat.uid === uid && (stat.mode & 0o300) === 0o300 && (stat.mode & 0o022) === 0
@@ -112,18 +111,17 @@ export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetect
 		seenRoots.add(key);
 		return true;
 	});
+	// 共享基目录（不得整体成为可写根）：用户目录、各 XDG 位置，以及 Windows 的两个 AppData 目录。
+	const dirs = hostFor(platform).dirs;
+	const dirContext = { env, home };
 	const sharedRoots = [
 		home,
 		...["XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"]
 			.map((name) => absoluteEnvRoot(env, platform, name))
 			.filter((path): path is string => path !== undefined),
-		...(platform === "win32"
-			? [
-					absoluteEnvRoot(env, platform, "LOCALAPPDATA") ?? win32.join(home, "AppData", "Local"),
-					absoluteEnvRoot(env, platform, "APPDATA") ?? win32.join(home, "AppData", "Roaming"),
-				]
-			: []),
-	];
+		dirs.localAppData(dirContext),
+		dirs.roamingAppData(dirContext),
+	].filter((path): path is string => path !== undefined);
 	return {
 		platform,
 		home,

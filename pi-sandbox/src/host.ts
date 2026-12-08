@@ -46,6 +46,106 @@ function createPaths(impl: typeof posix, caseSensitive: boolean, trailingSeparat
 export const posixPaths: PathSemantics = createPaths(posix, true, /\/+$/u);
 export const win32Paths: PathSemantics = createPaths(win32, false, /[\\/]+$/u);
 
+/** 目录约定解析所需的上下文：环境变量与用户主目录。 */
+export interface DirContext {
+	env: NodeJS.ProcessEnv;
+	home: string;
+}
+
+/**
+ * 缓存、数据与用户目录的平台约定。位置类环境变量（XDG_*、LOCALAPPDATA、APPDATA）只接受绝对路径：
+ * 空串、缺失与相对取值都按未设置处理。只在某一个平台家族存在的约定在另一侧返回 undefined，
+ * 调用方用 `??` 接上另一侧的位置。
+ */
+export interface DirConventions {
+	/** XDG_CACHE_HOME 优先；未设置时 darwin 为 ~/Library/Caches，其余 POSIX 为 ~/.cache。win32 无此约定。 */
+	libraryCache(context: DirContext, ...tail: string[]): string | undefined;
+	/** 系统缓存目录，darwin 上不读 XDG：darwin 恒为 ~/Library/Caches，其余 POSIX 为 XDG_CACHE_HOME 或 ~/.cache。win32 无此约定。 */
+	systemCache(context: DirContext, ...tail: string[]): string | undefined;
+	/** XDG_CACHE_HOME；未设置时恒为 ~/.cache。win32 无此约定。 */
+	dotCache(context: DirContext, ...tail: string[]): string | undefined;
+	/** XDG_DATA_HOME；未设置时为用户数据目录。win32 无此约定。 */
+	data(context: DirContext, ...tail: string[]): string | undefined;
+	/** XDG_STATE_HOME；未设置时为 ~/.local/state。win32 无此约定。 */
+	state(context: DirContext, ...tail: string[]): string | undefined;
+	/** 用户数据目录，不读 XDG：darwin 为 ~/Library，linux 为 ~/.local/share，win32 为 LOCALAPPDATA。 */
+	userLibrary(context: DirContext, ...tail: string[]): string;
+	/** LOCALAPPDATA；未设置时为 ~/AppData/Local。POSIX 无此约定。 */
+	localAppData(context: DirContext, ...tail: string[]): string | undefined;
+	/** APPDATA；未设置时为 ~/AppData/Roaming。POSIX 无此约定。 */
+	roamingAppData(context: DirContext, ...tail: string[]): string | undefined;
+	/** PATH、GOPATH 一类列表的分隔符。 */
+	readonly listDelimiter: string;
+	/** XDG_RUNTIME_DIR 的取值（准入检查由调用方负责）；win32 无此约定。 */
+	runtimeRoot(env: NodeJS.ProcessEnv): string | undefined;
+}
+
+type EnvLookup = (env: NodeJS.ProcessEnv, name: string) => string | undefined;
+
+const none = (): undefined => undefined;
+
+/** 读一个「必须是绝对路径」的位置变量；空串、缺失与相对路径都按未设置处理。 */
+function absoluteEnv(lookup: EnvLookup, env: NodeJS.ProcessEnv, name: string, impl: typeof posix): string | undefined {
+	const value = lookup(env, name);
+	return value !== undefined && value.length > 0 && impl.isAbsolute(value) ? impl.normalize(value) : undefined;
+}
+
+function createPosixDirs(platform: NodeJS.Platform, lookup: EnvLookup): DirConventions {
+	const xdg = (env: NodeJS.ProcessEnv, name: string): string | undefined => absoluteEnv(lookup, env, name, posix);
+	// macOS 的系统缓存目录是 ~/Library/Caches；linux 与其余 POSIX 沿用 ~/.cache。
+	const systemCache =
+		platform === "darwin"
+			? (home: string) => posix.join(home, "Library", "Caches")
+			: (home: string) => posix.join(home, ".cache");
+	const library =
+		platform === "darwin"
+			? (home: string) => posix.join(home, "Library")
+			: (home: string) => posix.join(home, ".local", "share");
+	return {
+		libraryCache: (context, ...tail) =>
+			posix.join(xdg(context.env, "XDG_CACHE_HOME") ?? systemCache(context.home), ...tail),
+		systemCache:
+			platform === "darwin"
+				? (context, ...tail) => posix.join(systemCache(context.home), ...tail)
+				: (context, ...tail) =>
+						posix.join(xdg(context.env, "XDG_CACHE_HOME") ?? posix.join(context.home, ".cache"), ...tail),
+		dotCache: (context, ...tail) =>
+			posix.join(xdg(context.env, "XDG_CACHE_HOME") ?? posix.join(context.home, ".cache"), ...tail),
+		data: (context, ...tail) =>
+			posix.join(xdg(context.env, "XDG_DATA_HOME") ?? posix.join(context.home, ".local", "share"), ...tail),
+		state: (context, ...tail) =>
+			posix.join(xdg(context.env, "XDG_STATE_HOME") ?? posix.join(context.home, ".local", "state"), ...tail),
+		userLibrary: (context, ...tail) => posix.join(library(context.home), ...tail),
+		localAppData: none,
+		roamingAppData: none,
+		listDelimiter: ":",
+		runtimeRoot: (env) => {
+			const value = lookup(env, "XDG_RUNTIME_DIR");
+			return value === undefined || value.length === 0 ? undefined : value;
+		},
+	};
+}
+
+function createWindowsDirs(lookup: EnvLookup): DirConventions {
+	const override = (context: DirContext, name: string): string | undefined =>
+		absoluteEnv(lookup, context.env, name, win32);
+	const localAppData = (context: DirContext, ...tail: string[]): string =>
+		win32.join(override(context, "LOCALAPPDATA") ?? win32.join(context.home, "AppData", "Local"), ...tail);
+	return {
+		libraryCache: none,
+		systemCache: none,
+		dotCache: none,
+		data: none,
+		state: none,
+		userLibrary: localAppData,
+		localAppData,
+		roamingAppData: (context, ...tail) =>
+			win32.join(override(context, "APPDATA") ?? win32.join(context.home, "AppData", "Roaming"), ...tail),
+		listDelimiter: ";",
+		runtimeRoot: none,
+	};
+}
+
 /** 受限 shell 之外的工具在受限模式下被拒绝（POSIX 宿主不会产生本错误）。 */
 export class UnsupportedShellError extends Error {
 	constructor(shell: string, confinable: readonly Shell[]) {
@@ -92,6 +192,10 @@ export interface Host {
 	tempBaseDir(): string;
 	/** 路径是否是一个可执行文件：POSIX 看执行位，Windows 只看是否为普通文件（由扩展名决定）。 */
 	isExecutable(path: string): boolean;
+	/** 缓存、数据与用户目录的平台约定。 */
+	readonly dirs: DirConventions;
+	/** 进程的用户 id；Windows 没有多用户 uid 语义，恒为 null。 */
+	readonly uid: number | null;
 }
 
 const POSIX_CONFINABLE_SHELLS: readonly Shell[] = ["bash", "powershell"];
@@ -140,6 +244,8 @@ function createPosixHost(platform: NodeJS.Platform): Host {
 		platform,
 		paths: posixPaths,
 		envValue: (env, name) => env[name],
+		dirs: createPosixDirs(platform, (env, name) => env[name]),
+		uid: process.getuid?.() ?? null,
 		confinableShells: POSIX_CONFINABLE_SHELLS,
 		refusedShells: [],
 		registerPowerShellTool: false,
@@ -163,6 +269,8 @@ function createWindowsHost(): Host {
 		platform: "win32",
 		paths: win32Paths,
 		envValue: windowsEnvValue,
+		dirs: createWindowsDirs(windowsEnvValue),
+		uid: null,
 		confinableShells: ["powershell"],
 		refusedShells: ["bash"],
 		registerPowerShellTool: true,
