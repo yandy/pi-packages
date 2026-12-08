@@ -36,7 +36,11 @@ function createPaths(impl: typeof posix, caseSensitive: boolean, trailingSeparat
 		const r = key(root);
 		const sep = impl.sep;
 		// 盘符相对路径（`C:work`）按 per-drive CWD 解析，结果随进程漂移，不算落在盘根之内。
-		if (!caseSensitive && BARE_DRIVE.test(r)) return c.startsWith(`${r}${sep}`);
+		// 盘符相对路径（`C:work`、裸盘符 `C:`）按 per-drive CWD 解析，结果随进程漂移，不算落在盘根之内；
+		// 带分隔符拼写的盘根（`C:\\`）与其自身相同。
+		if (!caseSensitive && BARE_DRIVE.test(r)) {
+			return c.startsWith(`${r}${sep}`) || (c === r && trailingSeparators.test(child));
+		}
 		if (c === r) return true;
 		return c.startsWith(r === "" ? sep : r.endsWith(sep) ? r : `${r}${sep}`);
 	};
@@ -200,6 +204,8 @@ export interface Host {
 	readonly dirs: DirConventions;
 	/** 进程的用户 id；Windows 没有多用户 uid 语义，恒为 null。 */
 	readonly uid: number | null;
+	/** 平台是否有 per-user 的 uid 命名空间（POSIX 有，Windows 没有）。 */
+	readonly hasUids: boolean;
 }
 
 const POSIX_CONFINABLE_SHELLS: readonly Shell[] = ["bash", "powershell"];
@@ -250,6 +256,7 @@ function createPosixHost(platform: NodeJS.Platform): Host {
 		envValue: (env, name) => env[name],
 		dirs: createPosixDirs(platform, (env, name) => env[name]),
 		uid: process.getuid?.() ?? null,
+		hasUids: true,
 		confinableShells: POSIX_CONFINABLE_SHELLS,
 		refusedShells: [],
 		registerPowerShellTool: false,
@@ -275,6 +282,7 @@ function createWindowsHost(): Host {
 		envValue: windowsEnvValue,
 		dirs: createWindowsDirs(windowsEnvValue),
 		uid: null,
+		hasUids: false,
 		confinableShells: ["powershell"],
 		refusedShells: ["bash"],
 		registerPowerShellTool: true,

@@ -19,6 +19,7 @@ import { NON_TUI_APPROVAL_DEADLINE_MS } from "../../src/approval-dialog";
 import { getDenialLedger, resetDenialLedgerForTests } from "../../src/denial-ledger";
 import { getProactiveEscalationLimiter, resetProactiveEscalationLimiterForTests } from "../../src/proactive-escalation-limiter";
 import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
+import { resetRunnerCache } from "../../src/backends";
 import { detectHost, hostFor } from "../../src/host";
 
 // T14 修订（Fix 2）：把受限 pwsh ops 工厂替换成一个可识别的哨兵，使“builder 收到的 operations 是否
@@ -1365,6 +1366,25 @@ describe("windows tool wiring", () => {
 		} finally {
 			rmSync(manual, { recursive: true, force: true });
 		}
+	});
+
+	it("write/edit never select a runner: the fence side reads the platform chain without probing", async () => {
+		resetRunnerCache();
+		const probeBwrap = vi.fn(() => true);
+		const probeLandlock = vi.fn(() => "full" as const);
+		const { deps } = makeDeps({
+			_extraRoots: [],
+			hooks: { platform: "linux", probeBwrap, probeLandlock, discoverGpuDevices: () => [] },
+		});
+		delete (deps as { selected?: unknown }).selected; // 没有预解析的 runner：只有真的选型才会触发探测
+		const { write, edit } = createSandboxTools(deps);
+		const file = join(ws, "no-probe.txt");
+		await write.execute("w-noprobe", { path: file, content: "x" }, undefined, undefined, toolCtx() as never);
+		await edit.execute("e-noprobe", { path: file, edits: [{ oldText: "x", newText: "y" }] }, undefined, undefined, toolCtx() as never);
+		expect(readFileSync(file, "utf8")).toBe("y");
+		// 围栏侧只看平台链首位：首次 write/edit 不得 spawn 探测、也不得写入 runner 缓存。
+		expect(probeBwrap).not.toHaveBeenCalled();
+		expect(probeLandlock).not.toHaveBeenCalled();
 	});
 
 	it("runner unavailable: the process side resolves no extra roots and never touches built-in storage", async () => {

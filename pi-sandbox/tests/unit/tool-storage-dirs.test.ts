@@ -94,9 +94,9 @@ describe("directory conventions", () => {
 		expect(hostFor("win32").dirs.runtimeRoot({ XDG_RUNTIME_DIR: "C:\\run" })).toBeUndefined();
 	});
 
-	it("uid exists only where the OS has uids", () => {
-		expect(hostFor("win32").uid).toBeNull();
-		expect(hostFor("linux").uid).toBe(process.getuid?.() ?? null);
+	it("uid namespaces exist only on POSIX platforms", () => {
+		expect(hostFor("win32").hasUids).toBe(false);
+		expect(hostFor("linux").hasUids).toBe(true);
 	});
 });
 

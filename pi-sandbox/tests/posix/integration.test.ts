@@ -12,6 +12,7 @@ import { createSandboxBashOps } from "../../src/bash-ops";
 import { resetRunnerCache, selectRunner } from "../../src/backends";
 import type { ConfinedSandboxMode } from "../../src/policy";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
+import { detectHost } from "../../src/host";
 import { createPermissionState } from "../../src/permission";
 import { createSandboxTools } from "../../src/tools";
 import { createSessionTemp, type SessionTemp } from "../../src/session-temp";
@@ -156,7 +157,7 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 		const tools = createSandboxTools({
 			cwd: workspace,
 			permission: createPermissionState(),
-			platform: process.platform,
+			host: detectHost(),
 			selected,
 			hooks,
 			sessionTemp: createSessionTemp({ _baseDir: join(root, "session-temp") }),

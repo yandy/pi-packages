@@ -84,6 +84,8 @@ export interface Host {
 	isExecutable(path: string): boolean;
 	/** 进程的用户 id；Windows 恒为 null */
 	readonly uid: number | null;
+	/** 平台是否有 per-user 的 uid 命名空间（POSIX 有，Windows 没有） */
+	readonly hasUids: boolean;
 }
 
 export type Shell = "bash" | "powershell";
@@ -181,7 +183,7 @@ export function resolveGovernance(
 
 - 配置了自定义 runner：两侧都按 bwrap 的能力行（自定义 runner 的能力与 bwrap 相同；它的 argv 由 `confine` 按配置构造）。
 - 其余：围栏侧为平台链首位，链为空时取 bwrap；进程侧为实际选中的后端，没有可用后端时取平台链首位。
-- `tools.ts` 的 `shellOptions` 与 `fencePolicyOf` 经由 `resolveGovernance`，`index.ts` 的 `/permission` 文案经由 `fenceBackendFor`，不再各自推导。`config.ts` 只用 `fenceBackendFor`：加载配置不探测 runner。原 `policy.ts` 的 `isWindowsAclPlatformChain` 删除。
+- `tools.ts` 的 `shellOptions` 经由 `resolveGovernance` 取进程侧能力行；`fencePolicyOf` 只调用 `fenceBackendFor`，不选型、不探测，首次 write/edit 不会触发 runner 探测。`index.ts` 的 `/permission` 文案同样经由 `fenceBackendFor`，不再各自推导。`config.ts` 只用 `fenceBackendFor`：加载配置不探测 runner。原 `policy.ts` 的 `isWindowsAclPlatformChain` 删除。
 - `/permission` 的 extra writable 后缀、tool storage 行、toolStorage 被忽略的告警，文案取自围栏侧后端的字段，逐字不变。
 
 ## 6. 模块布局
@@ -251,6 +253,7 @@ src/
 - `tests/unit/fence-win32-semantics.test.ts` 以 `win32Paths` 注入词法围栏，在任何宿主上都执行；依赖真实 NTFS 行为的用例留在 `tests/win32/`。
 - 用例归位：真实 bwrap / landlock 的集成用例在 `tests/posix/integration.test.ts`，不带用例级平台门控；绑定表的加载在 `tests/win32/ffi.test.ts`（成功）与 `tests/posix/ffi.test.ts`（拒绝）各有一条。
 - `tests/fixtures/links.ts` 提供 `symlinkOrJunction(target, link)`，夹具按宿主选择 junction 或 symlink。
+- 回归用例：首次 write/edit 不触发 runner 探测（`tests/unit/tools.test.ts`）；注入的宿主贯穿到工具装配（`tests/unit/index-smoke.test.ts` 经真实入口断言 bash 的 `exposure` 与 pwsh 是否注册）。
 - `tests/unit/architecture.test.ts` 守住第 9 节的边界。
 
 ## 12. 对既有文档的修订

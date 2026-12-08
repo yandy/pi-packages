@@ -130,6 +130,7 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 		onProactiveTokenConsumed: () => {
 			proactiveReminderPending = true;
 		},
+		host,
 	});
 	// 被宿主拒绝的 shell（Windows 上的 bash）是“注册但模型不可达”的覆盖（tools.ts 按宿主加 exposure: "hidden"）：既不进模型
 	// 工具列表、也不可被命名激活，又保证 bash 这个名字命中的是本包的拒绝壳，而不是 pi 内置的未受限 bash。

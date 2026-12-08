@@ -13,6 +13,12 @@ describe("path semantics", () => {
 		expect(win32Paths.key("C:\\")).toBe("c:");
 	});
 
+	it("win32: the drive root is inside itself, a bare drive letter is not", () => {
+		expect(win32Paths.isSameOrUnder("C:\\", "C:\\")).toBe(true);
+		expect(win32Paths.isSameOrUnder("C:/", "C:\\")).toBe(true);
+		expect(win32Paths.isSameOrUnder("C:", "C:\\")).toBe(false);
+	});
+
 	it("posix: normalizes and strips trailing separators, keeps case", () => {
 		expect(posixPaths.caseSensitive).toBe(true);
 		expect(posixPaths.key("/a//b/")).toBe("/a/b");
@@ -130,6 +136,14 @@ describe("process control", () => {
 		const groupless = fakeChild(undefined);
 		linux.killTree(groupless, "SIGTERM");
 		expect(groupless.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+	});
+});
+
+describe("uid namespaces", () => {
+	it("exist only on POSIX platforms, whatever the host process can do", () => {
+		expect(hostFor("linux").hasUids).toBe(true);
+		expect(hostFor("darwin").hasUids).toBe(true);
+		expect(hostFor("win32").hasUids).toBe(false);
 	});
 });
 

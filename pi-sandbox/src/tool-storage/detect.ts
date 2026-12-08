@@ -83,7 +83,7 @@ export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetect
 	const home = deps.home ?? homedir();
 	const agentDir = deps.agentDir ?? getAgentDir();
 	const canonicalWorkspace = canonicalPath(workspaceRoot);
-	const uid = Object.hasOwn(deps, "uid") ? (deps.uid ?? null) : (process.getuid?.() ?? null);
+	const uid = Object.hasOwn(deps, "uid") ? (deps.uid ?? null) : detectHost().uid;
 	const executable = deps.isExecutable ?? hostFor(platform).isExecutable;
 	const file = deps.isFile ?? isFile;
 	const selected = TOOL_STORAGE_PROFILES.filter(

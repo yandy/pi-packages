@@ -511,6 +511,18 @@ describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
 		await expect(Promise.resolve(linuxDiscovery?.({ type: "resources_discover", cwd: process.cwd(), reason: "reload" }, {}))).resolves.toEqual({ skillPaths: [] });
 	});
 
+	it("an injected host reaches the tool wiring: win32 hides bash and registers powershell, linux does neither", async () => {
+		// 注入的宿主必须贯穿到 createSandboxTools，否则 /permission 报告的平台与实际装配的工具面不一致。
+		const windows = makeFakePi();
+		(await import("../../index")).createSandboxExtension(windows.fakePi as never, { host: hostFor("win32") });
+		expect((windows.definitions.bash as { exposure?: string }).exposure).toBe("hidden");
+		expect(windows.tools).toContain("powershell");
+		const linux = makeFakePi();
+		(await import("../../index")).createSandboxExtension(linux.fakePi as never, { host: hostFor("linux") });
+		expect(Object.prototype.hasOwnProperty.call(linux.definitions.bash, "exposure")).toBe(false);
+		expect(linux.tools).not.toContain("powershell");
+	});
+
 	it("registers the powershell tool only when createSandboxTools provides one", async () => {
 		// 这里 mock 掉 ../src/tools 的返回值，只钉 index.ts 的 `!== undefined` 门控本身，
 		// 不把 win32 builder 与平台装配耦合进这个注册门控用例。

@@ -253,8 +253,8 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 	/** 已存在目录的校验：目录、非 symlink、属主为当前用户；权限被放宽则收回 0700。 */
 	function validateDir(path: string, info: Stats): void {
 		if (info.isSymbolicLink() || !info.isDirectory()) throw new SessionTempError(path, "exists but is not a directory");
-		const uid = process.getuid?.();
-		if (uid === undefined) return;
+		const uid = detectHost().uid;
+		if (uid === null) return;
 		if (info.uid !== uid) throw new SessionTempError(path, `owned by uid ${info.uid}, expected ${uid}`);
 		if ((info.mode & 0o777) !== 0o700) {
 			try {

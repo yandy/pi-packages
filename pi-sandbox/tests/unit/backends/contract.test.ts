@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { BACKENDS, backendFor, customRunnerBackend, type SandboxBackend } from "../../../src/backends";
+import {
+	BACKENDS,
+	backendFor,
+	customRunnerBackend,
+	type BackendHooks,
+	type PlatformBackend,
+	type SandboxBackend,
+} from "../../../src/backends";
+import { confine } from "../../../src/confine";
 import { writableRoots } from "../../../src/policy";
 import { prefixOf, TEMP, WS } from "./helpers";
 
@@ -21,12 +29,21 @@ const BACKEND_CASES: readonly (readonly [string, SandboxBackend])[] = [
 const isSingleLine = (text: string) => text.length > 0 && !/[\r\n]/u.test(text);
 
 describe.each(BACKEND_CASES)("backend contract: %s", (_name, backend) => {
-	it("the prefix precedes '--' and the command, and is identical for the same policy twice", () => {
-		const first = prefixOf(backend, POLICIES["workspace-write"]);
-		const second = prefixOf(backend, POLICIES["workspace-write"]);
-		expect(first).toEqual(second);
-		const argv = [...first, "--", "prog", "--flag"];
-		expect(argv.slice(-3)).toEqual(["--", "prog", "--flag"]);
+	it("confine composes the backend prefix, '--' and the command, and carries its dialect and failure rules", () => {
+		// 经真实的 confine 编排断言，而不是自己拼接 '--'：编排回归（漏拼、错序、读错字段）必须在这里变红。
+		const hooks: BackendHooks = { discoverGpuDevices: () => [], windowsAclRung: () => ({ node: "node", runner: "runner.js" }) };
+		const opts =
+			backend === CUSTOM
+				? { tempRoot: TEMP, runnerCommand: ["myrunner"], runnerFailureSignatures: ["myrunner: "], hooks }
+				: { tempRoot: TEMP, selected: { runner: (backend as PlatformBackend).kind, enforcement: backend.enforcement }, hooks };
+		const confined = confine(["prog", "--flag"], "read-only", "/ws", opts);
+		expect(confined.argv.slice(-3)).toEqual(["--", "prog", "--flag"]);
+		expect(confined.argv.slice(0, -3)).toEqual(prefixOf(backend, POLICIES["read-only"], hooks));
+		expect(confined.enforcement).toBe(backend.enforcement);
+		expect(confined.denialSignatures).toBe(backend.denialSignatures);
+		expect(confined.runnerFailureRules).toBe(backend.failureRules);
+		// 同一策略两次构造的前缀相同。
+		expect(prefixOf(backend, POLICIES["workspace-write"], hooks)).toEqual(prefixOf(backend, POLICIES["workspace-write"], hooks));
 	});
 
 	it("workspace-write: every root the process-side capability allows appears in the prefix", () => {

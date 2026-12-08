@@ -138,7 +138,7 @@ function pnpmRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	const lockRoot =
 		dirs.localAppData(context) ??
 		(context.pnpmRuntimeRoot !== null && context.uid !== null ? context.pnpmRuntimeRoot : null);
-	const scoped = hostFor(context.platform).uid !== null;
+	const scoped = hostFor(context.platform).hasUids;
 	const locks =
 		lockRoot === null ? [] : PNPM_LOCK_NAMES.map((name) => path.join(lockRoot, scoped ? `${name}-${context.uid}` : name));
 	return roots("pnpm", [store, cache, state, ...locks]);

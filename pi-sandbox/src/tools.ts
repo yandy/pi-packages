@@ -41,9 +41,9 @@ import { type Host, detectHost } from "./host";
 import { createSandboxPowerShellOps } from "./powershell-ops";
 import { getProactiveEscalationLimiter } from "./proactive-escalation-limiter";
 import {
-	type BackendGovernance,
 	type BackendHooks,
 	type ExtraRootCapability,
+	fenceBackendFor,
 	resolveGovernance,
 	type SelectedRunner,
 	selectRunner,
@@ -510,9 +510,8 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	};
 
 	/**
-	 * 一次调用的后端归属（spec 2026-12-08 §5）：进程侧是实际选中的后端，围栏侧是平台链首位；
-	 * 配置了自定义 runner 时两侧都按 bwrap 行。配置了自定义 runnerCommand 时跳过链探测（自定义 runner
-	 * 自担其责），danger-full-access 也不选 runner——这两种调用的能力行都不会被读取。
+	 * 受限命令的 runner 选型。配置了自定义 runnerCommand 时跳过链探测（自定义 runner 自担其责），
+	 * danger-full-access 也不选 runner。只有命令类工具调用它：围栏侧不选型、不探测。
 	 */
 	function runnerSelection(prepared: PreparedCall): SelectedRunner | undefined {
 		return prepared.mode === "danger-full-access" || (prepared.config.runnerCommand?.length ?? 0) > 0
@@ -521,14 +520,16 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 					selectRunner(prepared.config.probeTimeoutMs, { ...deps.hooks, platform: deps.hooks?.platform ?? host.platform }));
 	}
 
-	function governanceOf(prepared: PreparedCall, selected: SelectedRunner | undefined): BackendGovernance {
-		return resolveGovernance(host.platform, prepared.config.runnerCommand, selected ?? { runner: "unavailable" });
-	}
-
 	/** 命令类工具的可写根与 runner 选择；进程侧能力行按本次调用的进程侧后端读取。 */
 	function shellOptions(prepared: PreparedCall, subject: "command" | "operation") {
 		const selected = runnerSelection(prepared);
-		const capability = governanceOf(prepared, selected).process.processExtraRoots;
+		const capability = resolveGovernance(
+			host.platform,
+			prepared.config.runnerCommand,
+			selected ?? {
+				runner: "unavailable",
+			},
+		).process.processExtraRoots;
 		return {
 			mode: prepared.mode,
 			workspaceRoot: prepared.workspaceRoot,
@@ -557,7 +558,8 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			prepared.workspaceRoot,
 			prepared.config,
 			prepared.mode,
-			governanceOf(prepared, runnerSelection(prepared)).fence.fenceExtraRoots,
+			// 围栏侧只读平台链首位，不选型、不探测：首次 write/edit 不得触发 runner 探测。
+			fenceBackendFor(host.platform, prepared.config.runnerCommand).fenceExtraRoots,
 		),
 	});
 
