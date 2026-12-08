@@ -2,11 +2,10 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-const itOnWindows = process.platform === "win32" ? it : it.skip;
 // PowerShell cold start on a Windows runner regularly needs more than the vitest
 // default of 5s, so the outer limit stays well above the spawn timeout.
 const WINDOWS_TIMEOUT = 60_000;
-const scriptPath = fileURLToPath(new URL("../src/windows-toast.ps1", import.meta.url));
+const scriptPath = fileURLToPath(new URL("../../src/windows-toast.ps1", import.meta.url));
 
 function runScript(args: string[]) {
 	return spawnSync(
@@ -29,7 +28,7 @@ function runScript(args: string[]) {
 	);
 }
 
-itOnWindows(
+it(
 	"windows-toast.ps1 has valid PowerShell syntax",
 	() => {
 		const result = spawnSync(
@@ -57,7 +56,7 @@ itOnWindows(
 // A syntax check cannot catch the class of bug this covers: the script used to
 // enumerate a live WinRT node list after mutating it and threw at runtime, while
 // passing every parse-only assertion.
-itOnWindows(
+it(
 	"windows-toast.ps1 -DryRun builds escaped toast XML instead of showing it",
 	() => {
 		const result = runScript([
@@ -83,7 +82,7 @@ itOnWindows(
 	WINDOWS_TIMEOUT,
 );
 
-itOnWindows(
+it(
 	"windows-toast.ps1 -DryRun uses the short duration for non-critical urgency",
 	() => {
 		const result = runScript(["-Title", "T", "-Body", "B", "-Urgency", "normal", "-DryRun"]);

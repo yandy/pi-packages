@@ -92,6 +92,13 @@ describe("createNotifier", () => {
 		},
 	);
 
+	it("an unknown backend name uses the custom protocol", () => {
+		const { spawnFn } = fakeSpawn();
+		const notifier = createNotifier({ command: "x", backend: "legacy" as never, spawnFn: spawnFn as any });
+		notifier.notify(req);
+		expect(spawnFn).toHaveBeenCalledWith("x", ["T", "B"], SPAWN_OPTS);
+	});
+
 	it("spawns once per notify while healthy", () => {
 		const { spawnFn } = fakeSpawn();
 		const notifier = createNotifier({

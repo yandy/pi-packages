@@ -1,10 +1,18 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { detectHost } from "@yandy0725/pi-shared/host";
 import { NOTIFY_REQUEST, type NotifyRequest, parseNotifyRequest } from "@yandy0725/pi-shared/notify-contract";
 import { loadConfig, type NotifyConfig } from "./config.js";
 import { createNotifier, type Notifier } from "./notifier.js";
 import { extractSummary, formatDuration, instanceContext, instanceName, withContext } from "./summary.js";
 
 const ACTIVE_AGENT_RE = /<active_agent\s+name="[^"]+"\s*\/>/;
+
+/**
+ * Message type pi reports for a turn started by an extension event rather than by the user. Kept as
+ * a named constant because the generic layer must not compare against the value spelled out:
+ * "custom" is also a notification backend kind.
+ */
+const AUTOMATIC_TURN = "custom";
 
 type DeliveryRequest = Omit<NotifyRequest, "urgency"> & { urgency?: string };
 
@@ -20,7 +28,7 @@ export default function (
 ): void {
 	const now = deps?.now ?? Date.now;
 	const pid = deps?.pid ?? process.pid;
-	const platform = deps?.platform ?? process.platform;
+	const platform = deps?.platform ?? detectHost().platform;
 	const makeNotifier = deps?.createNotifier ?? createNotifier;
 	let config: NotifyConfig = loadConfig(deps?.env, platform);
 	let notifier: Notifier | undefined;
@@ -89,7 +97,7 @@ export default function (
 
 	pi.on("agent_settled", async (event, ctx) => {
 		const duration = runStartedAt === undefined ? 0 : now() - runStartedAt;
-		const automaticRun = runOrigin === "custom";
+		const automaticRun = runOrigin === AUTOMATIC_TURN;
 		runStartedAt = undefined;
 		runOrigin = undefined;
 		if (automaticRun || isActiveAgentSession(ctx)) return;

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { customNotifyBackend, NOTIFY_BACKENDS, type NotifyBackendDef } from "./backends.js";
 import type { NotifyBackend } from "./config.js";
 
 export interface DesktopNotification {
@@ -20,6 +21,11 @@ const MAX_REPORTED_CHARS = 300;
 
 type UnreffableStream = { unref?: () => void };
 
+/** The definition behind `kind`: a built-in when one matches, otherwise the custom protocol for `command`. */
+function backendFor(kind: NotifyBackend, command: string): NotifyBackendDef {
+	return NOTIFY_BACKENDS.find((candidate) => candidate.kind === kind) ?? customNotifyBackend(command);
+}
+
 export function createNotifier(opts: {
 	command: string;
 	backend: NotifyBackend;
@@ -28,7 +34,7 @@ export function createNotifier(opts: {
 	onError?: (message: string) => void;
 }): Notifier {
 	const spawnFn = opts.spawnFn ?? spawn;
-	const backend = opts.backend;
+	const backend = backendFor(opts.backend, opts.command);
 	const windowsScriptPath = opts.windowsScriptPath ?? fileURLToPath(new URL("./windows-toast.ps1", import.meta.url));
 	// `degraded` means the helper cannot be started at all (e.g. ENOENT), which is
 	// permanent for this session. A helper that starts and then fails is reported
@@ -57,26 +63,7 @@ export function createNotifier(opts: {
 		},
 		notify(req: DesktopNotification): void {
 			if (degraded) return;
-			const args =
-				backend === "notify-send"
-					? ["-a", "pi", "-u", req.urgency, req.title, req.body]
-					: backend === "windows-toast"
-						? [
-								"-NoLogo",
-								"-NoProfile",
-								"-NonInteractive",
-								"-ExecutionPolicy",
-								"Bypass",
-								"-File",
-								windowsScriptPath,
-								"-Title",
-								req.title,
-								"-Body",
-								req.body,
-								"-Urgency",
-								req.urgency,
-							]
-						: [req.title, req.body];
+			const args = backend.argv(req, { windowsScriptPath });
 			try {
 				const child = spawnFn(opts.command, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
 				const stderr = child.stderr as unknown as UnreffableStream | null;
