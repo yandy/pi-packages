@@ -83,8 +83,9 @@ describe("command resolution on a real filesystem", () => {
 		const resolved = hostFor("win32").resolveCommand("srv", { env: { PATH: bin }, cwd: root });
 
 		expect(resolved).toBeDefined();
-		// 文件系统不区分大小写，探测顺序里靠前的 `srv.COM` 也会命中 `srv.cmd` 这个文件，适配器返回
-		// 命中的那个拼写；比较按平台的大小写规则折叠，但仍区分裸名与带扩展名的文件。
+		// 适配器优先探测带扩展名的候选，压过同目录的裸名文件；返回的是它探测到的拼写。带扩展名的候选按 PATHEXT
+		// 的顺序生成（.COM、.EXE、.BAT、.CMD），所以命中的是 `srv.CMD`，与磁盘上的 `srv.cmd` 只有大小写不同。
+		// 按平台的大小写规则折叠后比较，仍然区分裸名文件与带扩展名的文件。
 		expect(win32Paths.key(String(resolved))).toBe(win32Paths.key(win32.join(bin, "srv.cmd")));
 	});
 

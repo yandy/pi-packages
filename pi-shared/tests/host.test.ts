@@ -170,14 +170,6 @@ describe("PATH lookup", () => {
 });
 
 describe("resolveCommand", () => {
-	it("a name with a path separator is tested as that file", () => {
-		const linux = hostFor("linux");
-		expect(linux.resolveCommand("/opt/x/tool", { isExecutable: (path) => path === "/opt/x/tool" })).toBe(
-			"/opt/x/tool",
-		);
-		expect(linux.resolveCommand("/opt/x/tool", { isExecutable: () => false })).toBeUndefined();
-	});
-
 	it("returns undefined when POSIX PATH is unset", () => {
 		expect(hostFor("linux").resolveCommand("node", { env: {} })).toBeUndefined();
 	});

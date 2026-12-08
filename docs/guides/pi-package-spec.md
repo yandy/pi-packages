@@ -511,7 +511,7 @@ pi-<name>/
 - 保留 TS 源码发布形态：导出目标就是 `.ts` 源码，由宿主 jiti 加载；不引入 build / bundler / `dist` 入口；
 - `exports` 只用非根、`./` 前缀的显式子路径（如 `./model`），避免根入口把以后所有模块一起 eager import；key 与 target 均不得含 `*`、反斜杠或空/`.`/`..` 段；
 - 四个标准 scripts、`tsconfig.json`（继承 `../tsconfig.base.json`）与 `vitest.config.ts` 均与 Extension 相同；
-- 源码只放纯逻辑：不得 import 宿主提供包（见 [宿主提供包](#宿主提供包host-provided-packages)），不得保存跨调用 / 跨包状态（消费方安装后各有自己的模块根）；
+- 源码只放纯逻辑：不得 import 宿主提供包（见 [宿主提供包](#宿主提供包host-provided-packages)），不得保存可变的跨调用 / 跨包状态（消费方安装后各有自己的模块根）；宿主适配器按平台记忆化不可变的适配器对象，不在此列；
 - README 必须写明「private、仅供本 monorepo 内部、不能单独安装」。
 
 ### 消费方声明
@@ -753,7 +753,7 @@ Pure Skills 无需 devDependencies。
 - [ ] `package.json` 字段完整（name、固定 `version: "0.0.0"`、`private: true`、description、license、repository、type、files、exports、scripts、devDependencies）
 - [ ] 无 `publishConfig` / `keywords` / `pi` 字段，不加入 `publish.yml` case，不单独发版
 - [ ] `exports` 只用显式子路径，指向 `.ts` 源码（无 build / `dist`）
-- [ ] 源码不 import 宿主提供包，不保存跨调用 / 跨包状态
+- [ ] 源码不 import 宿主提供包，不保存可变的跨调用 / 跨包状态（宿主适配器按平台记忆化适配器对象除外）
 - [ ] README 已写明「private、仅 monorepo 内部、不能单独安装」
 - [ ] `tsconfig.json` 继承 `../tsconfig.base.json`，`vitest.config.ts` 已创建，根 `vitest.config.ts` `projects` 与 `test.yml` `paths-filter`（含 `root` 过滤器）已添加
 - [ ] `pnpm run check:dev-deps` 输出将其计为 Internal Library（非 unclassified）
