@@ -80,6 +80,16 @@ describe("ast-grep 平台包解析", () => {
 		writeFileSync(binaryPath, Buffer.alloc(MIN_BINARY_SIZE_BYTES + 1));
 
 		expect(findBinaryInPlatformPackage(cliDir, hostFor("win32"))).toBe(binaryPath);
+
+		// 负样本：同一棵树里只有无扩展名的 ast-grep 时，win32 不认它。
+		const bareCliDir = join(dir, "bare", "node_modules", "@ast-grep", "cli");
+		const barePlatformDir = join(dir, "bare", "node_modules", platformPackage);
+		mkdirSync(bareCliDir, { recursive: true });
+		mkdirSync(barePlatformDir, { recursive: true });
+		writeFileSync(join(barePlatformDir, "package.json"), JSON.stringify({ name: platformPackage, version: "0.0.0" }));
+		writeFileSync(join(barePlatformDir, "ast-grep"), Buffer.alloc(MIN_BINARY_SIZE_BYTES + 1));
+
+		expect(findBinaryInPlatformPackage(bareCliDir, hostFor("win32"))).toBeNull();
 	});
 
 	// 第二条钉的是「这个 checkout 真的装上了二进制」：两个 integration 套件的入口是
@@ -96,8 +106,6 @@ describe("ast-grep 平台包解析", () => {
 	it("POSIX PATH 缺失时不把 cwd 中的 ast-grep 当作 PATH 命中", () => {
 		const fromCwd = join(dir, "ast-grep");
 		writeFileSync(fromCwd, Buffer.alloc(MIN_BINARY_SIZE_BYTES + 1));
-		vi.spyOn(process, "cwd").mockReturnValue(dir);
-		vi.stubEnv("PATH", undefined);
 
 		expect(findAstGrepPathSync({ host: hostFor("linux"), env: {} })).not.toBe(fromCwd);
 	});

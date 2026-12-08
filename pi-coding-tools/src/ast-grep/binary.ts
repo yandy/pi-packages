@@ -42,7 +42,7 @@ export function getPlatformPackageName(host: Host = detectHost()): string | null
 	return platformPackageFor(host.platform, host.arch);
 }
 
-/** 查表用的可注入依赖：目标平台与 PATH 环境，缺省时读当前进程。 */
+/** 解析 ast-grep 路径的可注入依赖：目标平台与 PATH 环境，缺省时读当前进程。 */
 export interface AstGrepLookupDeps {
 	host?: Host;
 	env?: NodeJS.ProcessEnv;
@@ -97,7 +97,8 @@ export function findBinaryInPlatformPackage(cliDirectory?: string, host: Host = 
 export function findAstGrepPathSync(deps: AstGrepLookupDeps = {}): string | null {
 	const host = deps.host ?? detectHost();
 	// 1. PATH: only ast-grep (sg collides with Unix switch-group command)
-	const onPath = findOnPath(host.executableName("ast-grep"), deps);
+	// 不预先拼扩展名：平台相关的 PATHEXT 展开在 enumeratePathCandidates 里做。
+	const onPath = findOnPath("ast-grep", deps);
 	if (onPath) return onPath;
 	// 2. @ast-grep/cli 包内 sg shim
 	const inCli = findBinaryInCliPackage(host);
