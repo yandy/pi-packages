@@ -2,76 +2,21 @@ import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hostFor as sharedHostFor } from "@yandy0725/pi-shared/host";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { detectHost, hostFor, posixPaths, UnsupportedWindowsShellError, win32Paths } from "../../src/host";
+import { hostFor, UnsupportedWindowsShellError } from "../../src/host";
 
-describe("path semantics", () => {
-	it("win32: normalizes separators and dot segments, strips trailing separators, folds case", () => {
-		expect(win32Paths.caseSensitive).toBe(false);
-		expect(win32Paths.key("C:\\A\\\\b\\")).toBe("c:\\a\\b");
-		expect(win32Paths.key("C:\\work\\..\\x")).toBe("c:\\x");
-		expect(win32Paths.key("C:\\")).toBe("c:");
-	});
-
-	it("win32: the drive root is inside itself, a bare drive letter is not", () => {
-		expect(win32Paths.isSameOrUnder("C:\\", "C:\\")).toBe(true);
-		expect(win32Paths.isSameOrUnder("C:/", "C:\\")).toBe(true);
-		expect(win32Paths.isSameOrUnder("C:", "C:\\")).toBe(false);
-	});
-
-	it("posix: normalizes and strips trailing separators, keeps case", () => {
-		expect(posixPaths.caseSensitive).toBe(true);
-		expect(posixPaths.key("/a//b/")).toBe("/a/b");
-		expect(posixPaths.key("/")).toBe("");
-		expect(posixPaths.key("/A/")).toBe("/A");
-	});
-
-	it.each([
-		["C:/work/demo/a", "C:\\Work\\Demo\\", true],
-		["C:\\work\\demo2", "C:\\work\\demo", false],
-		["C:\\work\\demo", "C:\\work\\demo", true],
-		["C:\\work", "C:\\", true],
-		["C:work", "C:\\", false],
-		["C:", "C:\\", false],
-		["\\\\srv\\share\\d\\x", "\\\\srv\\share", true],
-		["\\\\srv\\share2\\x", "\\\\srv\\share", false],
-	])("win32: isSameOrUnder(%j, %j) is %j", (child, root, expected) => {
-		expect(win32Paths.isSameOrUnder(child, root)).toBe(expected);
-	});
-
-	it.each([
-		["/a/b", "/a", true],
-		["/a/b", "/a/b", true],
-		["/a", "/", true],
-		["/ab", "/a", false],
-		["/A", "/a", false],
-	])("posix: isSameOrUnder(%j, %j) is %j", (child, root, expected) => {
-		expect(posixPaths.isSameOrUnder(child, root)).toBe(expected);
-	});
-});
-
-describe("hostFor", () => {
-	it("returns one object per platform and detectHost resolves the running platform", () => {
-		expect(hostFor("win32")).toBe(hostFor("win32"));
-		expect(hostFor("linux")).toBe(hostFor("linux"));
-		expect(hostFor("linux")).not.toBe(hostFor("darwin"));
-		expect(detectHost()).toBe(hostFor(process.platform));
-		expect(detectHost().paths).toBe(hostFor(process.platform).paths);
-	});
-});
-
-describe("environment", () => {
-	it("win32: falls back to a case-insensitive name, exact match first", () => {
-		const windows = hostFor("win32");
-		expect(windows.envValue({ Path: "x" }, "PATH")).toBe("x");
-		expect(windows.envValue({ PATH: "exact", Path: "folded" }, "PATH")).toBe("exact");
-		expect(windows.envValue({ OTHER: "y" }, "PATH")).toBeUndefined();
-	});
-
-	it("posix: only the exact name", () => {
-		expect(hostFor("linux").envValue({ Path: "x" }, "PATH")).toBeUndefined();
-		expect(hostFor("linux").envValue({ PATH: "x" }, "PATH")).toBe("x");
-	});
+describe("shared adapter", () => {
+	it.each(["win32", "linux"] as const)(
+		"builds on the shared adapter instead of a second implementation: %s",
+		(platform) => {
+			const host = hostFor(platform);
+			const shared = sharedHostFor(platform);
+			expect(host.paths).toBe(shared.paths);
+			expect(host.dirs).toBe(shared.dirs);
+			expect(host.envValue).toBe(shared.envValue);
+		},
+	);
 });
 
 describe("shells", () => {
@@ -136,14 +81,6 @@ describe("process control", () => {
 		const groupless = fakeChild(undefined);
 		linux.killTree(groupless, "SIGTERM");
 		expect(groupless.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
-	});
-});
-
-describe("uid namespaces", () => {
-	it("exist only on POSIX platforms, whatever the host process can do", () => {
-		expect(hostFor("linux").hasUids).toBe(true);
-		expect(hostFor("darwin").hasUids).toBe(true);
-		expect(hostFor("win32").hasUids).toBe(false);
 	});
 });
 
