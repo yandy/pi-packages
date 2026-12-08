@@ -1,4 +1,3 @@
-import { posix } from "node:path";
 import { hostFor } from "../host";
 import { envValue, pathApi, type ToolStoragePlatform } from "./paths";
 
@@ -102,7 +101,7 @@ function corepackRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	return roots("corepack", [
 		overrideEnv(context, "COREPACK_HOME") ??
 			hostFor(context.platform).dirs.localAppData(context, "node", "corepack") ??
-			posix.join(context.home, ".cache", "node", "corepack"),
+			hostFor(context.platform).dirs.homeDotCache(context, "node", "corepack"),
 	]);
 }
 

@@ -50,7 +50,7 @@ export interface BackendHooks {
 	/** Test-only device discovery override; production reads the host /dev. */
 	discoverGpuDevices?: () => readonly string[];
 	/** 后端链所在的平台；缺省取宿主平台。 */
-	platform?: string;
+	platform?: NodeJS.Platform;
 	probeBwrap?: (timeoutMs: number) => boolean;
 	probeLandlock?: (launcher: string, timeoutMs: number) => SandboxEnforcement | "unusable";
 	launcherPath?: () => string;

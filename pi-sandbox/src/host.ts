@@ -62,7 +62,9 @@ export interface DirConventions {
 	libraryCache(context: DirContext, ...tail: string[]): string | undefined;
 	/** 系统缓存目录，darwin 上不读 XDG：darwin 恒为 ~/Library/Caches，其余 POSIX 为 XDG_CACHE_HOME 或 ~/.cache。win32 无此约定。 */
 	systemCache(context: DirContext, ...tail: string[]): string | undefined;
-	/** XDG_CACHE_HOME；未设置时恒为 ~/.cache。win32 无此约定。 */
+	/** XDG_CACHE_HOME；未设置时为 ~/.cache。win32 无此约定。 */
+	/** 恒为 ~/.cache，不读 XDG。win32 无此约定。 */
+	homeDotCache(context: DirContext, ...tail: string[]): string | undefined;
 	dotCache(context: DirContext, ...tail: string[]): string | undefined;
 	/** XDG_DATA_HOME；未设置时为用户数据目录。win32 无此约定。 */
 	data(context: DirContext, ...tail: string[]): string | undefined;
@@ -109,6 +111,7 @@ function createPosixDirs(platform: NodeJS.Platform, lookup: EnvLookup): DirConve
 				? (context, ...tail) => posix.join(systemCache(context.home), ...tail)
 				: (context, ...tail) =>
 						posix.join(xdg(context.env, "XDG_CACHE_HOME") ?? posix.join(context.home, ".cache"), ...tail),
+		homeDotCache: (context, ...tail) => posix.join(context.home, ".cache", ...tail),
 		dotCache: (context, ...tail) =>
 			posix.join(xdg(context.env, "XDG_CACHE_HOME") ?? posix.join(context.home, ".cache"), ...tail),
 		data: (context, ...tail) =>
@@ -134,6 +137,7 @@ function createWindowsDirs(lookup: EnvLookup): DirConventions {
 	return {
 		libraryCache: none,
 		systemCache: none,
+		homeDotCache: none,
 		dotCache: none,
 		data: none,
 		state: none,

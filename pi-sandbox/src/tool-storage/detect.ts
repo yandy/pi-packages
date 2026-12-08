@@ -1,8 +1,7 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { posix } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { hostFor } from "../host";
+import { detectHost, hostFor } from "../host";
 import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
 import { canonicalPath } from "../policy";
 import {
@@ -67,11 +66,11 @@ export function usablePnpmRuntimeRoot(
 	uid: number | null,
 ): string | null {
 	const value = hostFor(platform).dirs.runtimeRoot(env);
-	if (value === undefined || uid === null || !posix.isAbsolute(value)) return null;
+	if (value === undefined || uid === null || !pathApi(platform).isAbsolute(value)) return null;
 	try {
 		const stat = statSync(value);
 		return stat.isDirectory() && stat.uid === uid && (stat.mode & 0o300) === 0o300 && (stat.mode & 0o022) === 0
-			? posix.normalize(value)
+			? pathApi(platform).normalize(value)
 			: null;
 	} catch {
 		return null;
@@ -79,7 +78,7 @@ export function usablePnpmRuntimeRoot(
 }
 
 export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetectDeps = {}): ToolStoragePlan {
-	const platform = (deps.platform ?? process.platform) as ToolStoragePlatform;
+	const platform = (deps.platform ?? detectHost().platform) as ToolStoragePlatform;
 	const env = deps.env ?? process.env;
 	const home = deps.home ?? homedir();
 	const agentDir = deps.agentDir ?? getAgentDir();

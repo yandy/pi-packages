@@ -34,7 +34,7 @@ export function resetRunnerCache(): void {
  * 全不可用或链为空 → unavailable（调用方必须抛错，绝不裸跑）。
  */
 export function selectRunner(probeTimeoutMs: number, hooks: BackendHooks = {}): SelectedRunner {
-	const platform = (hooks.platform ?? detectHost().platform) as NodeJS.Platform;
+	const platform = hooks.platform ?? detectHost().platform;
 	let verdict = cache.get(platform);
 	if (verdict === undefined) {
 		verdict = chainVerdict(platform, probeTimeoutMs, hooks);

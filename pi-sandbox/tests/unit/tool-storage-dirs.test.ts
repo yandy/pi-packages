@@ -13,6 +13,8 @@ describe("directory conventions", () => {
 		const dirs = hostFor("linux").dirs;
 		expect(dirs.libraryCache(context("linux"), "pip")).toBe("/home/u/.cache/pip");
 		expect(dirs.dotCache(context("linux"), "uv")).toBe("/home/u/.cache/uv");
+		expect(dirs.homeDotCache(context("linux"), "node", "corepack")).toBe("/home/u/.cache/node/corepack");
+		expect(dirs.homeDotCache(context("linux", { XDG_CACHE_HOME: "/xdg" }), "node")).toBe("/home/u/.cache/node");
 		expect(dirs.data(context("linux"), "uv", "python")).toBe("/home/u/.local/share/uv/python");
 		expect(dirs.state(context("linux"), "pnpm")).toBe("/home/u/.local/state/pnpm");
 		expect(dirs.userLibrary(context("linux"), "pnpm", "store")).toBe("/home/u/.local/share/pnpm/store");
@@ -55,6 +57,7 @@ describe("directory conventions", () => {
 		const ctx = context("win32");
 		expect(dirs.libraryCache(ctx, "pip")).toBeUndefined();
 		expect(dirs.systemCache(ctx, "ms-playwright")).toBeUndefined();
+		expect(dirs.homeDotCache(ctx, "node")).toBeUndefined();
 		expect(dirs.dotCache(ctx, "uv")).toBeUndefined();
 		expect(dirs.data(ctx, "pip")).toBeUndefined();
 		expect(dirs.state(ctx, "pnpm")).toBeUndefined();
