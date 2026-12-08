@@ -207,7 +207,16 @@ pnpm run typecheck
 ./tests/e2e.sh
 ```
 
-`src/win32/*.js` 是纯 JavaScript：它有 lint（`biome lint` 已覆盖 `**/*.js`），但**没有类型检查**——`tsconfig.json` 只 include `src/**/*.ts`，且没有任何 TypeScript 模块导入它们（runner 是以 `node src/win32/runner.js` 独立进程启动的）。不要以为 `pnpm run typecheck` 覆盖了这些文件：它们的验证手段是 `pnpm test` 加上 Windows CI 套件。
+`src/win32/*.js` 是纯 JavaScript——runner 与释放入口以独立 `node` 进程从 `node_modules` 启动，而 Node 不对 `node_modules` 里的文件做类型剥离。它们既有 lint 也有类型检查：`tsconfig.json` 开启了 `checkJs`，Win32 绑定表由 `ffi.js` 里的一个 typedef 描述，各模块的 `api` 参数都引用它。
+
+### 宿主适配器与后端定义
+
+平台知识只落在两处：
+
+- `src/host.ts`——操作系统事实：路径语义（分隔符、大小写折叠、盘根规则）、环境变量读取、目录约定（XDG、`~/Library`、AppData）、哪些 shell 可以受限、进程控制（进程组与 Job Object）、会话 temp 目录布局。`detectHost()` 是全包唯一读取 `process.platform` 的位置。
+- `src/backends/`——每种沙箱机制一个定义（`bwrap`、`landlock`、`seatbelt`、`windows-acl`，以及自定义 runner）：argv 前缀、可用性与探测、拒绝方言、失败规则、额外根能力，以及该后端贡献的平台专属命令与技能。
+
+其余代码只读取这些对象，不比较平台名或后端名；`tests/unit/architecture.test.ts` 守住这条边界。新增后端就在 `BACKENDS` 里加一个定义；支持新的操作系统就扩展 `host.ts`。测试通过注入 `hostFor(platform)` 覆盖另一平台的分支与词法路径语义——依赖真实系统行为（ACL、大小写不敏感的文件系统、junction、权限位）的用例留在 `tests/win32/` 与 `tests/posix/`。
 
 ### 用本地构建验证提权转发
 

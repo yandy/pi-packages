@@ -207,7 +207,16 @@ pnpm run typecheck
 ./tests/e2e.sh
 ```
 
-`src/win32/*.js` is plain JavaScript: it is linted (`biome lint`, which also covers `**/*.js`) but **not type-checked** — `tsconfig.json` includes only `src/**/*.ts` and nothing imports those modules from TypeScript (the runner is spawned as a standalone `node src/win32/runner.js`). Do not assume `pnpm run typecheck` covers them: their verification is `pnpm test` plus the Windows CI suite.
+`src/win32/*.js` is plain JavaScript — the runner and the release entry start as standalone `node` processes from `node_modules`, where Node does not strip TypeScript. It is linted and type-checked: `tsconfig.json` enables `checkJs`, and the Win32 binding table is described by one typedef in `ffi.js` that every module's `api` parameter refers to.
+
+### Host adapters and backend definitions
+
+Platform knowledge lives in exactly two places:
+
+- `src/host.ts` — operating-system facts: path semantics (separators, case folding, drive roots), environment lookup, directory conventions (XDG, `~/Library`, AppData), which shells can be confined, process control (process groups vs. Job objects), and the session temp layout. `detectHost()` is the only place that reads `process.platform`.
+- `src/backends/` — one definition per sandbox mechanism (`bwrap`, `landlock`, `seatbelt`, `windows-acl`, plus the custom runner): argv prefix, availability and probe, denial dialect, failure rules, extra-root capabilities, and the platform-specific commands and skills a backend contributes.
+
+Everything else reads those objects and never compares platform or backend names; `tests/unit/architecture.test.ts` enforces the boundary. To add a backend, add a definition to `BACKENDS`; to support another OS, extend `host.ts`. Tests inject `hostFor(platform)` to cover another platform's branches and lexical path semantics — behaviour that depends on the real OS (ACLs, case-insensitive file systems, junctions, permission bits) stays in `tests/win32/` and `tests/posix/`.
 
 ### Verifying escalation forwarding with a local build
 

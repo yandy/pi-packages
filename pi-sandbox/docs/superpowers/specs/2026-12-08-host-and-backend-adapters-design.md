@@ -35,18 +35,36 @@
 export interface PathSemantics {
 	readonly impl: typeof posix | typeof win32;
 	readonly caseSensitive: boolean;
-	/** 比较键：规范化、去尾部分隔符（盘根与 UNC 共享根保留一个字符的语义）、大小写不敏感的平台转小写 */
+	/** 比较键：规范化、去尾部分隔符，大小写不敏感的平台转小写 */
 	key(path: string): string;
 	/** child 与 root 相同，或位于 root 之下（分隔符边界） */
 	isSameOrUnder(child: string, root: string): boolean;
 }
 
+export interface DirContext {
+	env: NodeJS.ProcessEnv;
+	home: string;
+}
+
+export interface DirConventions {
+	libraryCache(context: DirContext, ...tail: string[]): string | undefined;
+	systemCache(context: DirContext, ...tail: string[]): string | undefined;
+	dotCache(context: DirContext, ...tail: string[]): string | undefined;
+	homeDotCache(context: DirContext, ...tail: string[]): string | undefined;
+	data(context: DirContext, ...tail: string[]): string | undefined;
+	state(context: DirContext, ...tail: string[]): string | undefined;
+	userLibrary(context: DirContext, ...tail: string[]): string;
+	localAppData(context: DirContext, ...tail: string[]): string | undefined;
+	roamingAppData(context: DirContext, ...tail: string[]): string | undefined;
+	readonly listDelimiter: string;
+	runtimeRoot(env: NodeJS.ProcessEnv): string | undefined;
+}
+
 export interface Host {
 	readonly platform: NodeJS.Platform;
 	readonly paths: PathSemantics;
-	/** 缓存、数据与用户目录的平台约定（第 8 节） */
 	readonly dirs: DirConventions;
-	/** 读一个环境变量；变量名大小写不敏感的平台先精确匹配再按小写回退 */
+	/** 读一个环境变量；变量名大小写不敏感的平台先精确匹配，再按小写回退 */
 	readonly envValue: (env: NodeJS.ProcessEnv, name: string) => string | undefined;
 	/** 受限模式下可以执行的 shell 工具名 */
 	readonly confinableShells: readonly Shell[];
@@ -62,6 +80,10 @@ export interface Host {
 	killTree(child: ChildProcess, signal: NodeJS.Signals): void;
 	/** 会话 temp 根的基目录 */
 	tempBaseDir(): string;
+	/** 路径是否是一个可执行文件：POSIX 看执行位，Windows 只看是否为普通文件 */
+	isExecutable(path: string): boolean;
+	/** 进程的用户 id；Windows 恒为 null */
+	readonly uid: number | null;
 }
 
 export type Shell = "bash" | "powershell";
@@ -73,9 +95,9 @@ export function detectHost(): Host;
 
 - 实现有两个：POSIX 与 Windows。linux、darwin 及其余非 win32 平台共用 POSIX 实现，与现状一致；未知平台由后端链为空兜底为 unavailable。
 - `hostFor` 对同一平台返回同一对象。`detectHost()` 是全包唯一无条件读取 `process.platform` 的位置，结果缓存在模块级：同一模块实例内共享，`/reload` 重新 import 后重新求值。
-- 各字段的来源：`killTree` 与 `spawnDetached` 来自 `shell-ops.ts`；`tempBaseDir` 来自 `session-temp.ts` 的 `sessionTempBaseDir`；`confinableShells` 与 `unsupportedShellError` 来自 `confine.ts` 的 `assertShellAllowed`、`tools.ts` 的 pwsh 装配与 bash 隐藏、`index.ts` 的 shell 状态行；`paths` 见第 7 节。
 - 通用层只读取 `Host` 的字段，不比较 `host.platform`。bash 注册为 `exposure: "hidden"`、受限模式下拒绝 bash、`/permission` 输出 shell 行（列出 `confinableShells`），判据都是 `refusedShells` 是否包含 bash；是否装配 pwsh 覆盖的判据是 `registerPowerShellTool`。Windows 的三个取值分别为 `["powershell"]`、`["bash"]`、true，POSIX 为 `["bash", "powershell"]`、`[]`、false。
 - `Host` 是平台事实的唯一来源。`BackendHooks.platform` 只是后端链的测试覆盖：缺省取宿主的平台，测试显式传入时只影响平台链。
+- `session-temp.ts` 会被 `node:worker_threads` 以 Node 原生类型剥离直接加载，纯 Node 的 ESM 解析不做扩展名推断，所以它对 `host` 的相对导入带 `.ts` 扩展名（`tsconfig.json` 为此开启 `allowImportingTsExtensions`），与 `src/win32/*.js` 必须带 `.js` 扩展名是同一条约束。
 
 ## 4. 后端定义
 
@@ -101,8 +123,8 @@ export type BackendPreparation =
 export interface PlatformBackend extends SandboxBackend {
 	readonly kind: RunnerKind;
 	readonly platforms: readonly NodeJS.Platform[];
-	/** 功能探测；缺省视为可用 */
-	probe?(hooks: BackendHooks, timeoutMs: number): "usable" | "unusable";
+	/** 功能探测的结论即该后端在本机的 enforcement；没有探测的后端在执行期拒绝即 fail-closed */
+	probe?(hooks: BackendHooks, timeoutMs: number): SandboxEnforcement | "unusable";
 	/** 交给 pi 的技能目录 */
 	readonly skillPaths?: readonly string[];
 	/** 向宿主注册的平台专属命令 */
@@ -118,24 +140,26 @@ export interface PlatformBackend extends SandboxBackend {
 export const BACKENDS: readonly PlatformBackend[];
 export function chainFor(platform: NodeJS.Platform): readonly PlatformBackend[];
 export function selectRunner(probeTimeoutMs: number, hooks?: BackendHooks): SelectedRunner;
+export function resetRunnerCache(): void;
 export function backendFor(kind: RunnerKind): PlatformBackend;
 export function customRunnerBackend(config: {
 	runnerCommand: readonly string[];
 	runnerFailureSignatures: readonly string[];
 }): SandboxBackend;
+export function skillPathsFor(platform: NodeJS.Platform): readonly string[];
 ```
 
 规则：
 
 - `BACKENDS` 固定顺序为 bwrap、landlock、seatbelt、windows-acl，`chainFor` 按 `platforms` 过滤并保持该顺序。文件按后端拆分：`types.ts`、`bwrap.ts`、`landlock.ts`、`seatbelt.ts`、`windows-acl.ts`、`custom.ts`、`index.ts`。
-- 六张表的每一行迁入对应后端的字段，取值不变。各后端的 profile 构造函数（`bwrapProfileArgs` 等）随文件迁移并继续导出，测试继续对 argv 做字面量断言。
+- 拒绝方言、失败规则、额外根能力、enforcement 都是后端定义的字段，取值不变。各后端的 profile 构造函数（`bwrapProfileArgs` 等）随文件迁移并继续导出，测试对 argv 做字面量断言。
 - `prepare` 只有 windows-acl 可能失败（node、`runner.js`、koffi 任一缺失），`detail` 原样进入 `SandboxUnavailableError`；其余后端恒成功。注入即权威的语义不变：`windowsAclRung` 钩子存在时其返回值就是结论，`confine` 每次调用只解析一次。
-- `probe` 由需要功能探测的 bwrap 与 landlock 实现。选型规则：沿平台链取首个 `prepare` 成功且 `probe` 通过（或没有 `probe`）的后端；全部不通过或链为空即 unavailable。
+- `probe` 由需要功能探测的 bwrap 与 landlock 实现，landlock 的探测结论携带本机的 enforcement（较旧的 ABI 为 partial）。选型规则：沿平台链取首个 `prepare` 成功且 `probe` 通过（或没有 `probe`）的后端；全部不通过或链为空即 unavailable。
 - `selectRunner` 的名称与签名不变。探测结果按平台缓存：同一平台在同一模块实例内只探测一次，`/reload` 后重新探测。
 - `confine()` 只做编排：选型、`prepare`、按 `discoversGpuDevices` 发现 GPU、拼接 `[...argvPrefix(policy), "--", ...argv]`，并读取 `enforcement`、`denialSignatures`、`failureRules`。
 - 自定义 runner（配置了 `runnerCommand`）是一个由配置构造的 `SandboxBackend`：argv 为 `[...runnerCommand, ...bwrapProfileArgs(policy)]`，拒绝方言为 bwrap 与 landlock 两种，失败签名为配置值，两侧额外根能力同 bwrap。
-- `BackendHooks` 沿用 `RunnerHooks` 的字段。它是测试缝，不表达平台分支。
-- `windows-acl.ts` 同时承载 `/sandbox-release` 命令（现 `sandbox-release.ts`）与诊断技能路径（现 `win32/skill-paths.ts`），经 `contribute` 与 `skillPaths` 交给 `index.ts` 注册。`sandbox-release.ts` 不 import JS 入口、与 `release.js` 逐字一致的两条拒绝文案各保留一份的约束不变。
+- `BackendHooks` 沿用原 `RunnerHooks` 的字段，`platform` 的类型是 `NodeJS.Platform`。它是测试缝，不表达平台分支。
+- `windows-acl.ts` 同时承载 `/sandbox-release` 命令（`backends/windows-acl/release-command.ts`）与诊断技能路径，经 `contribute` 与 `skillPaths` 交给 `index.ts` 注册。`release-command.ts` 不 import JS 入口、与 `release.js` 逐字一致的两条拒绝文案各保留一份的约束不变。
 
 ## 5. 一次调用的后端归属
 
@@ -143,87 +167,70 @@ export function customRunnerBackend(config: {
 /** 围栏侧后端；不探测 runner，配置加载也可调用 */
 export function fenceBackendFor(
 	platform: NodeJS.Platform,
-	runnerCommand: readonly string[] | null,
-): SandboxBackend;
+	runnerCommand: readonly string[] | null | undefined,
+): PlatformBackend;
 /** 进程侧后端；selected 为 unavailable 时取平台链首位 */
-export function processBackendFor(
-	platform: NodeJS.Platform,
-	selected: SelectedRunner,
-): SandboxBackend;
+export function processBackendFor(platform: NodeJS.Platform, selected: SelectedRunner): SandboxBackend;
 /** 一次调用的两侧后端 */
 export function resolveGovernance(
 	platform: NodeJS.Platform,
-	runnerCommand: readonly string[] | null,
+	runnerCommand: readonly string[] | null | undefined,
 	selected: SelectedRunner,
 ): BackendGovernance;
 ```
 
-- 配置了自定义 runner：进程侧为 `customRunnerBackend(config)`，围栏侧为 bwrap。
+- 配置了自定义 runner：两侧都按 bwrap 的能力行（自定义 runner 的能力与 bwrap 相同；它的 argv 由 `confine` 按配置构造）。
 - 其余：围栏侧为平台链首位，链为空时取 bwrap；进程侧为实际选中的后端，没有可用后端时取平台链首位。
-- `tools.ts` 的 `shellOptions` 与 `fencePolicyOf` 经由 `resolveGovernance`，`index.ts` 的 `/permission` 文案经由 `fenceBackendFor`，不再各自推导。`config.ts` 只用 `fenceBackendFor`：加载配置不探测 runner，与现状一致。`policy.ts` 的 `isWindowsAclPlatformChain` 删除。
+- `tools.ts` 的 `shellOptions` 与 `fencePolicyOf` 经由 `resolveGovernance`，`index.ts` 的 `/permission` 文案经由 `fenceBackendFor`，不再各自推导。`config.ts` 只用 `fenceBackendFor`：加载配置不探测 runner。原 `policy.ts` 的 `isWindowsAclPlatformChain` 删除。
 - `/permission` 的 extra writable 后缀、tool storage 行、toolStorage 被忽略的告警，文案取自围栏侧后端的字段，逐字不变。
 
 ## 6. 模块布局
 
 ```
 src/
-  host.ts                  操作系统事实：路径语义、环境变量、shell 集合、进程控制、temp 约定
+  host.ts                  操作系统事实：路径语义、环境变量、目录约定、shell 集合、进程控制、temp 约定
   backends/
     types.ts               RunnerKind、SelectedRunner、RunnerPolicy、ExtraRootCapability、BackendHooks、两个后端接口
     bwrap.ts  landlock.ts  seatbelt.ts  windows-acl.ts  custom.ts
-    index.ts               BACKENDS、chainFor、selectRunner、backendFor、resolveGovernance
-  confine.ts               通用编排与失败/拒绝分类
-  runners.ts               删除
+    windows-acl/release-command.ts   /sandbox-release 命令
+    index.ts               BACKENDS、chainFor、selectRunner、backendFor、resolveGovernance、skillPathsFor
+  confine.ts               通用编排与失败 / 拒绝分类
   win32/                   Windows 后端的独立进程实现（JavaScript），不变
 ```
 
-`SandboxToolDeps`、`ShellOpsOptions` 的 `platform?: string` 换成 `host?: Host`。`index.ts` 导出具名的 `createSandboxExtension(pi, deps)`，`deps.host` 缺省为 `detectHost()`；默认导出以空依赖调用它。`loadSandboxConfig(deps)` 只接受 `platform`（它只需要平台链），缺省为 `detectHost().platform`。
+`SandboxToolDeps` 与 `ShellOpsOptions` 以 `host?: Host` 取代 `platform?: string`；`index.ts` 导出具名的 `createSandboxExtension(pi, deps)`，`deps.host` 缺省为 `detectHost()`，默认导出以空依赖调用它；`loadSandboxConfig(deps)` 只接受 `platform`，缺省为 `detectHost().platform`。
 
 ## 7. 路径语义的收敛
 
 - `PathSemantics` 的两个实例 `posixPaths`、`win32Paths` 是全包唯一的比较键与包含判定实现。`key` 为 `impl.normalize` 后去尾部分隔符，大小写不敏感的平台再转小写。
 - `fence.ts`：`isWithinRoots(target, roots, paths = detectHost().paths)` 的第三参由布尔值换成 `PathSemantics`，词法包含改用 `paths.isSameOrUnder`，盘符相对路径的拒绝改由 `paths.caseSensitive` 门控；文件系统身份回退不变。`FencePolicy.caseSensitive` 换成 `FencePolicy.paths`，`assertWriteAllowed` 缺省取宿主的语义。解析符号链接的 `canonicalizeTarget` 继续使用宿主的 `node:path`，因为它操作真实文件系统。
-- `tool-storage/paths.ts` 的 `pathApi`、`comparablePath`、`dedupePaths`、`envValue` 委托给 `hostFor(platform)`；`detect.ts` 与 `materialize.ts` 的内联比较键与私有包含判定删除。
-- `config.ts` 的 `isSameOrUnder`、`sandbox-release.ts` 的 `comparablePath` 删除，改用 `detectHost().paths` 与 `win32Paths`。
-- 包含判定对「裸盘符」与其盘根返回相同：围栏入口先拒绝盘符相对路径，该结果不可达。
+- 包含判定保留围栏原有的盘根规则：大小写不敏感的语义下，裸盘符根（`C:`）必须由分隔符继续才算包含，盘符相对路径（`C:work`）不在盘根之内。
+- `tool-storage/paths.ts` 的 `pathApi`、`comparablePath`、`isSameOrUnder`、`dedupePaths`、`envValue` 委托给 `hostFor(platform)`；`detect.ts` 与 `materialize.ts` 的内联比较键与私有包含判定删除。
+- `config.ts` 的 `isSameOrUnder`、`release-command.ts` 的 `comparablePath` 删除，改用 `detectHost().paths` 与 `win32Paths`。
 
 ## 8. 工具存储的目录约定
 
-缓存与用户目录的位置是操作系统约定，属于宿主适配器（`Host.dirs`）。XDG 覆盖与缺省目录的优先级只写一次：
+缓存与用户目录的位置是操作系统约定，属于宿主适配器（`Host.dirs`，接口见第 3 节）。各类缓存工具在 macOS 上的优先级并不一致，约定层把三种都表达出来，优先级只写一次：
 
-```ts
-export interface DirContext {
-	env: NodeJS.ProcessEnv;
-	home: string;
-}
+| 约定 | linux | darwin | win32 |
+|---|---|---|---|
+| `libraryCache` | `XDG_CACHE_HOME`，否则 `~/.cache` | `XDG_CACHE_HOME`，否则 `~/Library/Caches` | 无 |
+| `systemCache` | `XDG_CACHE_HOME`，否则 `~/.cache` | 恒为 `~/Library/Caches`，不读 XDG | 无 |
+| `dotCache` / `homeDotCache` | `XDG_CACHE_HOME` 或 `~/.cache` / 恒为 `~/.cache` | 同 linux | 无 |
+| `data` / `state` | `XDG_DATA_HOME` / `XDG_STATE_HOME`，否则 `~/.local/share` / `~/.local/state` | 同 linux | 无 |
+| `userLibrary` | `~/.local/share` | `~/Library` | `LOCALAPPDATA` |
+| `localAppData` / `roamingAppData` | 无 | 无 | `LOCALAPPDATA` / `APPDATA`，否则 `~/AppData/Local` / `~/AppData/Roaming` |
 
-export interface DirConventions {
-	/** XDG_CACHE_HOME；未设置时 darwin 为 ~/Library/Caches，其余 POSIX 为 ~/.cache。win32 恒用 LOCALAPPDATA */
-	libraryCache(context: DirContext, ...tail: string[]): string;
-	/** XDG_CACHE_HOME；未设置时恒为 ~/.cache */
-	dotCache(context: DirContext, ...tail: string[]): string;
-	/** XDG_DATA_HOME；未设置时为用户数据目录 */
-	data(context: DirContext, ...tail: string[]): string;
-	/** XDG_STATE_HOME；未设置时为 ~/.local/state */
-	state(context: DirContext, ...tail: string[]): string;
-	/** 用户数据目录：darwin 为 ~/Library，linux 为 ~/.local/share，win32 为 LOCALAPPDATA；忽略 XDG */
-	userLibrary(context: DirContext, ...tail: string[]): string;
-	/** LOCALAPPDATA；未设置时为 ~/AppData/Local */
-	localAppData(context: DirContext, ...tail: string[]): string;
-	/** APPDATA；未设置时为 ~/AppData/Roaming */
-	roamingAppData(context: DirContext, ...tail: string[]): string;
-	/** PATH、GOPATH 一类列表的分隔符 */
-	readonly listDelimiter: string;
-}
-```
-
-POSIX 实现里 `localAppData` 与 `roamingAppData` 不会被调用。各 profile 只保留工具自身的差异：环境变量覆盖，以及缓存落在哪一种约定目录下的哪一段。不读取 XDG 的工具（如 corepack）直接以 `home` 拼路径。`tests/unit/tool-storage-catalog.test.ts` 按三平台钉住的全部路径期望不变。
+- 位置类环境变量（`XDG_*`、`LOCALAPPDATA`、`APPDATA`）只接受绝对路径：空串、缺失与相对取值都按未设置处理。
+- 只在某一个平台家族存在的约定在另一侧返回 `undefined`，各 profile 用 `??` 接上另一侧的位置，profile 里不出现平台比较。工具自身的差异（环境变量覆盖、目录名的大小写与层级）留在 profile 的数据里。
+- `tests/unit/tool-storage-catalog.test.ts` 按三平台钉住的全部路径期望不变。
 
 ## 9. 类型与守卫
 
 - 平台名的类型由 `string` 改为 `NodeJS.Platform`。
-- `src/win32/*.js` 以 `// @ts-check` 与 JSDoc 纳入 `tsc --noEmit`（`allowJs`、`checkJs`、`types: ["node"]`），门槛是 strict 下零错误，不使用 `@ts-nocheck` 与 `@ts-ignore`。绑定表由 `ffi.js` 里的一个 typedef 描述，各模块的 `api` 参数引用它。类型标注只改注释，不改语句；类型检查暴露的真实缺陷单独修并带测试。
-- 新增架构守卫测试 `tests/unit/architecture.test.ts`：`src/` 下除 `host.ts`、`backends/`、`win32/` 外，不得出现 `"win32"`、`"linux"`、`"darwin"` 字面量与 `runner === "` 比较；`process.platform` 只允许出现在入口默认值处（`host.ts`、`backends/index.ts`、`tools.ts`、`fence.ts`、`session-temp.ts`、`config.ts`、`tool-storage/detect.ts`）。
+- `src/win32/*.js` 以 `// @ts-check` 与 JSDoc 纳入 `tsc --noEmit`（`allowJs`、`checkJs`、`types: ["node"]`），门槛是 strict 下零错误，不使用 `@ts-nocheck` 与 `@ts-ignore`。绑定表由 `ffi.js` 里的一个 typedef 描述，各模块的 `api` 参数引用它；守卫函数 `isNullPtr` 以类型谓词声明，使检查器能跟随既有的判空分支。
+- Windows 后端的类型标注只改注释。例外是 8 处 JSDoc 类型断言（`/** @type {…} */ (表达式)`）：既有的「先判空、再在回调里使用」写法无法被检查器跨越回调跟随，断言只给表达式加一层括号，不改变求值。
+- 架构守卫测试 `tests/unit/architecture.test.ts`：`src/` 与 `index.ts` 下除 `host.ts`、`backends/`、`win32/` 外，不得读取 `process.platform`，不得与平台名或后端名做 `===` / `!==` 比较，不得直接导入 `node:path` 的 `win32` / `posix` 实现。
 
 ## 10. 行为差异
 
@@ -231,24 +238,25 @@ POSIX 实现里 `localAppData` 与 `roamingAppData` 不会被调用。各 profil
 
 1. runner 不可用时，进程侧的额外根能力取平台链首位后端。win32 上原本取 bwrap 行，会为一条随后即被拒绝的命令物化内置工具存储目录；现在不再物化。命令不执行的结果不变。
 2. `extraWritableDirs` 条目与 pi agent 目录的重叠判定改用宿主的路径语义，在 Windows 上大小写不敏感。只影响是否告警，条目照旧保留。
-3. 包含判定对裸盘符与其盘根返回相同（第 7 节），围栏路径不可达。
-4. `selectRunner` 的探测缓存按平台隔离，同一进程内用不同平台注入的调用互不影响。生产环境只有一个平台，结果不变。
+3. `selectRunner` 的探测缓存按平台隔离，同一进程内用不同平台注入的调用互不影响。生产环境只有一个平台，结果不变。
+4. `LOCALAPPDATA` 与 `APPDATA` 为相对路径时按未设置处理。原先内置工具存储目录把它按工作区解析，而共享根判定按未设置处理，两处不一致；统一为后者。
 
 ## 11. 测试策略
 
-- `tests/unit/host.test.ts`：两个适配器的纯逻辑。路径语义用表驱动用例覆盖规范化、尾部分隔符、盘根、UNC、大小写；环境变量名的大小写；`killTree` 用假 `ChildProcess` 断言两种实现各走各的分支。
-- `tests/unit/backends/contract.test.ts`：对全部 `PlatformBackend` 与自定义后端跑同一组不变量：argv 以 `--` 加原命令结尾；workspace-write 的 profile 恰好授予 `writableRoots`，read-only 不授予任何根；拒绝方言非空且为小写单行；失败规则至少有一条签名；`prepare` 成功时 `argvPrefix` 对同一策略幂等。
-- `tests/unit/backends/` 下每个后端一个文件，承载现有 `runners.test.ts`、`bwrap-probe.test.ts`、`confine.test.ts` 里对应后端的 argv 字面量、探测与注入缝用例，期望值不变。`selection.test.ts` 覆盖链选择、按平台缓存与 unavailable。
-- 现有 `tests/unit/confine.test.ts` 保留分类函数与 `confine()` 编排的用例。
-- `index-smoke.test.ts` 改为向 `createSandboxExtension` 注入 `host`，`config.test.ts` 改为向 `loadSandboxConfig` 注入 `platform`，`withPlatform` 删除。
-- 用例归位：`tests/unit/integration.test.ts` 移到 `tests/posix/`，去掉用例级平台门控；`tests/unit/win32/ffi.test.ts` 的绑定表用例拆成 `tests/win32/ffi.test.ts` 的成功用例与 `tests/posix/ffi.test.ts` 的拒绝用例。
-- 共享夹具：`tests/fixtures/links.ts` 提供 `symlinkOrJunction(target, link)`；按平台派生 venv 布局的夹具收进同一处。
-- Windows 的词法围栏用例（`tests/win32/fence.test.ts`）改用 `win32Paths` 注入后移入 `tests/unit/`，在两个平台都执行。
+- `tests/unit/host.test.ts`：两个适配器的纯逻辑。路径语义用表驱动用例覆盖规范化、尾部分隔符、盘根、UNC、大小写；环境变量名的大小写；目录约定的缺省值与覆盖；`killTree` 用假 `ChildProcess` 断言两种实现各走各的分支；可执行性判定。
+- `tests/unit/backends/contract.test.ts`：对全部 `PlatformBackend` 与自定义后端跑同一组不变量：argv 以 `--` 加原命令结尾；workspace-write 下进程侧能力允许的每个可写根都出现在前缀里，read-only 下额外根不出现；拒绝方言非空且为小写单行；失败规则至少有一条签名；`prepare` 成功时同一策略两次 `argvPrefix` 结果相等。
+- `tests/unit/backends/` 下每个后端一个文件，承载 argv 字面量、探测与注入缝用例，期望值沿用既有用例；`selection.test.ts` 覆盖链选择、按平台缓存与 unavailable；`governance.test.ts` 覆盖一次调用的后端归属；`custom.test.ts` 覆盖自定义 runner。
+- `tests/unit/confine.test.ts` 保留分类函数与 `confine()` 编排的用例。
+- `tests/unit/index-smoke.test.ts` 向 `createSandboxExtension` 注入 `host`，`tests/unit/config.test.ts` 向 `loadSandboxConfig` 注入 `platform`；改写 `process.platform` 的做法删除。
+- `tests/unit/fence-win32-semantics.test.ts` 以 `win32Paths` 注入词法围栏，在任何宿主上都执行；依赖真实 NTFS 行为的用例留在 `tests/win32/`。
+- 用例归位：真实 bwrap / landlock 的集成用例在 `tests/posix/integration.test.ts`，不带用例级平台门控；绑定表的加载在 `tests/win32/ffi.test.ts`（成功）与 `tests/posix/ffi.test.ts`（拒绝）各有一条。
+- `tests/fixtures/links.ts` 提供 `symlinkOrJunction(target, link)`，夹具按宿主选择 junction 或 symlink。
+- `tests/unit/architecture.test.ts` 守住第 9 节的边界。
 
 ## 12. 对既有文档的修订
 
-- `docs/guides/testing.md`「平台门控」：注入适配器的规则取代「stub `process.platform` 只改变分支」的告警；目录表补充 `tests/unit/backends/`。
-- 本包 README 的开发说明补充「宿主适配器与后端定义」一段：新增平台或后端时改哪里。
+- `docs/guides/testing.md`「平台门控」：注入适配器的规则取代改写 `process.platform` 的做法；目录表补充 `tests/unit/backends/`。
+- 本包 README 的开发说明：Windows 后端已纳入类型检查；新增「宿主适配器与后端定义」一段，说明新增平台或后端时改哪里。
 
 ## 13. 备选与被否
 
