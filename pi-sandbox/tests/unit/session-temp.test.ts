@@ -71,9 +71,9 @@ describe("sessionTempKey", () => {
 
 describe("sessionTempBaseDir", () => {
 	it("is per-user on POSIX and unnamed on win32, both under os.tmpdir()", () => {
-		const user = process.getuid?.() ?? "user";
-		expect(sessionTempBaseDir("linux")).toBe(join(tmpdir(), `pi-sandbox-${user}`));
-		expect(sessionTempBaseDir("darwin")).toBe(join(tmpdir(), `pi-sandbox-${user}`));
+		const uid = process.getuid?.() ?? 0;
+		expect(sessionTempBaseDir("linux")).toBe(join(tmpdir(), `pi-sandbox-${uid}`));
+		expect(sessionTempBaseDir("darwin")).toBe(join(tmpdir(), `pi-sandbox-${uid}`));
 		expect(sessionTempBaseDir("win32")).toBe(join(tmpdir(), "pi-sandbox"));
 	});
 });

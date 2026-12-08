@@ -17,6 +17,11 @@ describe("shared adapter", () => {
 			expect(host.envValue).toBe(shared.envValue);
 		},
 	);
+
+	it("memoizes the composed adapter per platform", () => {
+		expect(hostFor("linux")).toBe(hostFor("linux"));
+		expect(hostFor("win32")).toBe(hostFor("win32"));
+	});
 });
 
 describe("shells", () => {
@@ -87,8 +92,8 @@ describe("process control", () => {
 describe("temp", () => {
 	it("derives the session temp base directory from the platform convention", () => {
 		expect(hostFor("win32").tempBaseDir()).toBe(join(tmpdir(), "pi-sandbox"));
-		const user = process.getuid?.() ?? "user";
-		expect(hostFor("linux").tempBaseDir()).toBe(join(tmpdir(), `pi-sandbox-${user}`));
+		const uid = process.getuid?.() ?? 0;
+		expect(hostFor("linux").tempBaseDir()).toBe(join(tmpdir(), `pi-sandbox-${uid}`));
 	});
 });
 

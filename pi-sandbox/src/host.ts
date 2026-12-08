@@ -63,6 +63,8 @@ export interface Host extends SharedHost {
 function createPosixHost(platform: NodeJS.Platform): Host {
 	const shared = sharedHostFor(platform);
 	return {
+		// killTree is inherited from the shared adapter: it reads `treeKill` through `this`, so it has
+		// to be called as a method of this host object and never destructured.
 		...shared,
 		confinableShells: POSIX_CONFINABLE_SHELLS,
 		refusedShells: [],
