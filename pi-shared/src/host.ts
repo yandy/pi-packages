@@ -1,9 +1,10 @@
 /**
- * 共享宿主适配器：操作系统事实的唯一来源。通用层只读取这里的字段，不比较平台名；
- * `process.platform` 与 `process.arch` 只在本文件读取。需要覆盖另一平台的测试注入 `hostFor(platform)`。
+ * Shared host adapter: the single source of operating-system facts. Generic code reads the fields
+ * here and never compares platform names; `process.platform` and `process.arch` are read only in this
+ * file. Tests that need another platform inject `hostFor(platform)`.
  *
- * 只使用可擦除的 TypeScript 语法（不用 `enum`、`namespace`、参数属性）：本文件既经 jiti 加载，
- * 也可能被 `node:worker_threads` 以 Node 原生方式加载。
+ * Erasable TypeScript syntax only (no `enum`, `namespace`, or parameter properties): this file is
+ * loaded through jiti and may also be loaded natively by `node:worker_threads`.
  */
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { spawnSync } from "node:child_process";
@@ -12,19 +13,19 @@ import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 
 /**
- * 路径语义：按目标平台选定的 `node:path` 实现与大小写规则。
- * 全包的「比较键」与「同根或在其下」判定只有这一处实现。
+ * Path semantics: the `node:path` implementation and case rule selected for the target platform.
+ * The package's comparison key and "same or under" test have their only implementation here.
  */
 export interface PathSemantics {
 	readonly impl: typeof posix;
 	readonly caseSensitive: boolean;
-	/** 比较键：规范化、去尾部分隔符，大小写不敏感的平台再转小写。 */
+	/** Comparison key: normalized, trailing separators stripped, lowercased on case-insensitive platforms. */
 	key(path: string): string;
-	/** child 与 root 相同，或位于 root 之下（分隔符边界）。 */
+	/** child is root itself or lies under root (on separator boundaries). */
 	isSameOrUnder(child: string, root: string): boolean;
 }
 
-/** 裸盘符（`c:`）：去尾后的盘根，或每驱动器当前目录；作为根时子路径必须由分隔符继续。 */
+/** Bare drive letter (`c:`): the drive root after trailing-separator stripping, or the per-drive current directory; as a root, a child path has to continue with a separator. */
 const BARE_DRIVE = /^[a-z]:$/u;
 
 function createPaths(impl: typeof posix, caseSensitive: boolean, trailingSeparators: RegExp): PathSemantics {
@@ -36,9 +37,9 @@ function createPaths(impl: typeof posix, caseSensitive: boolean, trailingSeparat
 		const c = key(child);
 		const r = key(root);
 		const sep = impl.sep;
-		// 盘符相对路径（`C:work`）按 per-drive CWD 解析，结果随进程漂移，不算落在盘根之内。
-		// 盘符相对路径（`C:work`、裸盘符 `C:`）按 per-drive CWD 解析，结果随进程漂移，不算落在盘根之内；
-		// 带分隔符拼写的盘根（`C:\\`）与其自身相同。
+		// A drive-relative path (`C:work`, bare `C:`) resolves through the per-drive CWD, so it moves
+		// with the process and is not inside the drive root; a drive root spelled with a separator
+		// (`C:\\`) is inside itself.
 		if (!caseSensitive && BARE_DRIVE.test(r)) {
 			return c.startsWith(`${r}${sep}`) || (c === r && trailingSeparators.test(child));
 		}
@@ -68,39 +69,40 @@ export interface ResolveCommandOptions {
 	isExecutable?: (path: string) => boolean;
 }
 
-/** 目录约定解析所需的上下文：环境变量与用户主目录。 */
+/** Context a directory convention resolves against: environment and user home. */
 export interface DirContext {
 	env: NodeJS.ProcessEnv;
 	home: string;
 }
 
 /**
- * 缓存、数据与用户目录的平台约定。位置类环境变量（XDG_*、LOCALAPPDATA、APPDATA）只接受绝对路径：
- * 空串、缺失与相对取值都按未设置处理。只在某一个平台家族存在的约定在另一侧返回 undefined，
- * 调用方用 `??` 接上另一侧的位置。
+ * Per-platform cache, data and user directory conventions. Location variables (XDG_*,
+ * LOCALAPPDATA, APPDATA) accept absolute paths only: empty, missing and relative values all count
+ * as unset. A convention that exists in one platform family only returns undefined on the other
+ * side, so callers chain the other side's location with `??`.
  */
 export interface DirConventions {
-	/** XDG_CACHE_HOME 优先；未设置时 darwin 为 ~/Library/Caches，其余 POSIX 为 ~/.cache。win32 无此约定。 */
+	/** XDG_CACHE_HOME first; when unset darwin uses ~/Library/Caches and the rest of POSIX ~/.cache. No such convention on win32. */
 	libraryCache(context: DirContext, ...tail: string[]): string | undefined;
-	/** 系统缓存目录，darwin 上不读 XDG：darwin 恒为 ~/Library/Caches，其余 POSIX 为 XDG_CACHE_HOME 或 ~/.cache。win32 无此约定。 */
+	/** System cache directory; darwin never reads XDG and is always ~/Library/Caches, the rest of POSIX uses XDG_CACHE_HOME or ~/.cache. No such convention on win32. */
 	systemCache(context: DirContext, ...tail: string[]): string | undefined;
-	/** XDG_CACHE_HOME；未设置时为 ~/.cache。win32 无此约定。 */
-	/** 恒为 ~/.cache，不读 XDG。win32 无此约定。 */
+	/** Always ~/.cache, XDG ignored. No such convention on win32. */
 	homeDotCache(context: DirContext, ...tail: string[]): string | undefined;
+	/** XDG_CACHE_HOME; when unset ~/.cache. No such convention on win32. */
 	dotCache(context: DirContext, ...tail: string[]): string | undefined;
-	/** XDG_DATA_HOME；未设置时为用户数据目录。win32 无此约定。 */
+	/** XDG_DATA_HOME; when unset the user data directory. No such convention on win32. */
 	data(context: DirContext, ...tail: string[]): string | undefined;
-	/** XDG_STATE_HOME；未设置时为 ~/.local/state。win32 无此约定。 */
+	/** XDG_STATE_HOME; when unset ~/.local/state. No such convention on win32. */
 	state(context: DirContext, ...tail: string[]): string | undefined;
-	/** 用户数据目录，不读 XDG：darwin 为 ~/Library，linux 为 ~/.local/share，win32 为 LOCALAPPDATA。 */
+	/** User data directory, XDG ignored: darwin ~/Library, linux ~/.local/share, win32 LOCALAPPDATA. */
 	userLibrary(context: DirContext, ...tail: string[]): string;
-	/** LOCALAPPDATA；未设置时为 ~/AppData/Local。POSIX 无此约定。 */
+	/** LOCALAPPDATA; when unset ~/AppData/Local. No such convention on POSIX. */
 	localAppData(context: DirContext, ...tail: string[]): string | undefined;
-	/** APPDATA；未设置时为 ~/AppData/Roaming。POSIX 无此约定。 */
+	/** APPDATA; when unset ~/AppData/Roaming. No such convention on POSIX. */
 	roamingAppData(context: DirContext, ...tail: string[]): string | undefined;
-	/** PATH、GOPATH 一类列表的分隔符。 */
+	/** Delimiter of list variables such as PATH and GOPATH. */
 	readonly listDelimiter: string;
-	/** XDG_RUNTIME_DIR 的取值（准入检查由调用方负责）；win32 无此约定。 */
+	/** XDG_RUNTIME_DIR value (admission checks are the caller's job); no such convention on win32. */
 	runtimeRoot(env: NodeJS.ProcessEnv): string | undefined;
 }
 
@@ -108,7 +110,7 @@ type EnvLookup = (env: NodeJS.ProcessEnv, name: string) => string | undefined;
 
 const none = (): undefined => undefined;
 
-/** 读一个「必须是绝对路径」的位置变量；空串、缺失与相对路径都按未设置处理。 */
+/** Read a location variable that has to be absolute; empty, missing and relative values count as unset. */
 function absoluteEnv(lookup: EnvLookup, env: NodeJS.ProcessEnv, name: string, impl: typeof posix): string | undefined {
 	const value = lookup(env, name);
 	return value !== undefined && value.length > 0 && impl.isAbsolute(value) ? impl.normalize(value) : undefined;
@@ -116,7 +118,7 @@ function absoluteEnv(lookup: EnvLookup, env: NodeJS.ProcessEnv, name: string, im
 
 function createPosixDirs(platform: NodeJS.Platform, lookup: EnvLookup): DirConventions {
 	const xdg = (env: NodeJS.ProcessEnv, name: string): string | undefined => absoluteEnv(lookup, env, name, posix);
-	// macOS 的系统缓存目录是 ~/Library/Caches；linux 与其余 POSIX 沿用 ~/.cache。
+	// macOS keeps its system cache in ~/Library/Caches; linux and the rest of POSIX use ~/.cache.
 	const systemCache =
 		platform === "darwin"
 			? (home: string) => posix.join(home, "Library", "Caches")
@@ -172,31 +174,31 @@ function createWindowsDirs(lookup: EnvLookup): DirConventions {
 	};
 }
 
-/** 宿主适配器：操作系统事实的唯一来源。 */
+/** Host adapter: the single source of operating-system facts. */
 export interface Host {
 	readonly platform: NodeJS.Platform;
-	/** 运行进程的架构；适配器按平台区分，不按架构区分。 */
+	/** Architecture of the running process; adapters are per platform, not per architecture. */
 	readonly arch: string;
 	readonly paths: PathSemantics;
-	/** 读一个环境变量；变量名大小写不敏感的平台先精确匹配，再按小写回退。 */
+	/** Read one environment variable; case-insensitive platforms match exactly first, then fold to lower case. */
 	readonly envValue: (env: NodeJS.ProcessEnv, name: string) => string | undefined;
-	/** 缓存、数据与用户目录的平台约定。 */
+	/** Per-platform cache, data and user directory conventions. */
 	readonly dirs: DirConventions;
-	/** 进程的用户 id；Windows 没有多用户 uid 语义，恒为 null。 */
+	/** User id of the process; Windows has no multi-user uid semantics and always reports null. */
 	readonly uid: number | null;
-	/** 平台是否有 per-user 的 uid 命名空间（POSIX 有，Windows 没有）。 */
+	/** Whether the platform has a per-user uid namespace (POSIX yes, Windows no). */
 	readonly hasUids: boolean;
-	/** 包级临时目录的根：POSIX 按 uid 区分，Windows 的 %TEMP% 已按用户隔离。 */
+	/** Root of a package's temp files: POSIX separates by uid, Windows %TEMP% is already per user. */
 	userTempDir(name: string): string;
-	/** 路径是否是一个可执行文件：POSIX 看执行位，Windows 只看是否为普通文件（由扩展名决定）。 */
+	/** Whether a path is an executable file: POSIX checks the execute bit, Windows only regular files (the extension decides). */
 	isExecutable(path: string): boolean;
-	/** spawn 是否建立独立进程组（killTree 才能连带孙进程一起杀）。 */
+	/** Whether spawn creates its own process group (killTree then reaches grandchildren too). */
 	readonly spawnDetached: boolean;
-	/** 对一棵进程树执行强杀，返回强杀命令是否成功；不回退 */
+	/** Force-kill a process tree and report whether the kill command succeeded; no fallback. */
 	readonly treeKill: (pid: number, signal: NodeJS.Signals) => boolean;
-	/** 杀掉子进程及其全部子孙；treeKill 失败或没有 pid 时回退 child.kill(signal)。必须经宿主对象调用：实现经 `this` 读取 treeKill。 */
+	/** Kill a child and every descendant; falls back to child.kill(signal) when treeKill fails or there is no pid. Must be called through the host object: the implementation reads treeKill through `this`. */
 	killTree(child: ChildProcess, signal: NodeJS.Signals): void;
-	/** 可执行文件名；调用方传不带扩展名的基本名。 */
+	/** Executable file name; callers pass the extension-less base name. */
 	executableName(name: string): string;
 	/** Spellings a command name may take inside one `PATH` directory, in probe order. */
 	commandSpellings(command: string, env: NodeJS.ProcessEnv): readonly string[];
@@ -235,7 +237,7 @@ function windowsEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefin
 	return key === undefined ? undefined : env[key];
 }
 
-/** POSIX：负 pid 杀整个进程组（detached spawn → 子进程是组长）。 */
+/** POSIX: a negative pid signals the whole process group (a detached spawn makes the child its leader). */
 function posixTreeKill(pid: number, signal: NodeJS.Signals): boolean {
 	try {
 		process.kill(-pid, signal);
@@ -245,13 +247,13 @@ function posixTreeKill(pid: number, signal: NodeJS.Signals): boolean {
 	}
 }
 
-/** Windows：`taskkill /T /F` 同步终止整棵树，不看信号。 */
+/** Windows: `taskkill /T /F` terminates the whole tree synchronously and ignores the signal. */
 function windowsTreeKill(pid: number, _signal: NodeJS.Signals): boolean {
 	const result = spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
 	return result.error === undefined && result.status === 0;
 }
 
-/** 杀掉子进程及其全部子孙：经 `this` 读取 treeKill，失败或没有 pid 时回退 child.kill(signal)。 */
+/** Kill a child and every descendant: reads treeKill through `this`, falls back to child.kill(signal) without a pid or on failure. */
 function killTreeWith(this: Host, child: ChildProcess, signal: NodeJS.Signals): void {
 	if (child.pid === undefined || !this.treeKill(child.pid, signal)) child.kill(signal);
 }
@@ -412,7 +414,8 @@ function createPosixHost(platform: NodeJS.Platform): Host {
 		dirs: createPosixDirs(platform, (env, name) => env[name]),
 		uid,
 		hasUids: true,
-		// /tmp 多用户共享：固定名会被首个用户独占或被抢占，所以按 uid 区分。
+		// /tmp is shared between users: a fixed name would be taken over by the first user or squatted,
+		// so the lookup separates by uid.
 		userTempDir: (name) => join(tmpdir(), `${name}-${uid ?? 0}`),
 		isExecutable: posixIsExecutable,
 		spawnDetached: true,
@@ -436,7 +439,7 @@ function createWindowsHost(): Host {
 		dirs: createWindowsDirs(windowsEnvValue),
 		uid: null,
 		hasUids: false,
-		// %TEMP% 已是每用户目录，不再按 uid 区分。
+		// %TEMP% is already per user, so no uid suffix.
 		userTempDir: (name) => join(tmpdir(), name),
 		isExecutable: isRegularFile,
 		spawnDetached: false,
@@ -453,7 +456,7 @@ function createWindowsHost(): Host {
 
 const hosts = new Map<NodeJS.Platform, Host>();
 
-/** 某个平台的宿主适配器；同一平台返回同一对象。非 win32 平台一律按 POSIX 语义。 */
+/** Host adapter for a platform; the same platform returns the same object. Every non-win32 platform uses POSIX semantics. */
 export function hostFor(platform: NodeJS.Platform): Host {
 	let host = hosts.get(platform);
 	if (host === undefined) {
@@ -463,12 +466,12 @@ export function hostFor(platform: NodeJS.Platform): Host {
 	return host;
 }
 
-/** 运行中进程的宿主适配器；结果缓存在模块级，`/reload` 重新 import 后重新求值。 */
+/** Host adapter of the running process; cached at module level and re-evaluated when `/reload` re-imports. */
 export function detectHost(): Host {
 	return hostFor(process.platform);
 }
 
-/** 强杀一棵进程树；返回强杀命令是否成功。没有 pid 或命令失败时为 false，由调用方回退。 */
+/** Force-kill a process tree; reports whether the kill command succeeded. Without a pid or on failure it is false, and the caller falls back. */
 export function terminateTree(child: ChildProcess, signal: NodeJS.Signals, host: Host = detectHost()): boolean {
 	return child.pid !== undefined && host.treeKill(child.pid, signal);
 }

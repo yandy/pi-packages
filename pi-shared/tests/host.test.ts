@@ -352,10 +352,14 @@ describe("host contract", () => {
 		]).toContainEqual([host.paths.impl.sep, host.dirs.listDelimiter]);
 		// POSIX 适配器报告运行进程的 uid，win32 恒为 null；运行在 Windows 上的 POSIX 适配器没有 uid 可取
 		// （`process.getuid` 不存在），同样为 null。
-		expect(host.uid).toBe(host.hasUids ? (process.getuid?.() ?? null) : null);
-		if (host.hasUids && process.getuid !== undefined) {
-			expect(typeof host.uid).toBe("number");
+		if (process.getuid === undefined) {
+			expect(host.uid).toBeNull();
+		} else if (host.hasUids) {
+			expect(host.uid).toBe(process.getuid());
+		} else {
+			expect(host.uid).toBeNull();
 		}
+		expect(host.spawnDetached).toBe(platform !== "win32");
 
 		const child = { pid: undefined, kill: vi.fn() };
 		host.killTree(child as unknown as ChildProcess, "SIGKILL");
