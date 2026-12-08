@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Deterministic capability SIDs for the Windows ACL sandbox backend.
  *
@@ -51,7 +52,7 @@ const UNC_SHARE_ROOT = /^\\\\[^\\]+\\[^\\]+/;
  * Whether a path is spelled the way only Windows spells paths (drive-letter or
  * UNC). This backend always receives Windows paths; a POSIX path cannot be
  * matched by these shapes, so POSIX inputs stay case-sensitive.
- * @param path - the separator-normalized path.
+ * @param {string} path - the separator-normalized path.
  */
 function isWindowsSpelled(path) {
 	return process.platform === "win32" || DRIVE_PATH.test(path) || path.startsWith("\\\\");
@@ -61,7 +62,7 @@ function isWindowsSpelled(path) {
  * Length of the shortest prefix that must not be stripped from a directory
  * path: a drive root (`C:\`) or UNC share root (`\\server\share`) keeps its
  * trailing separator; everything else keeps at least its first character.
- * @param path - the separator-normalized path.
+ * @param {string} path - the separator-normalized path.
  */
 function rootFloor(path) {
 	if (DRIVE_PATH.test(path)) return 3;
@@ -87,7 +88,7 @@ function rootFloor(path) {
  * device-prefixed spellings (`\\?\...`, `\\.\...`) and a bare drive letter
  * with no separator (for example `c:`) are OUTSIDE this function's contract:
  * they are not normalized to their canonical equivalents.
- * @param path - a canonical absolute Windows directory path.
+ * @param {string} path - a canonical absolute Windows directory path.
  * @returns the normalized spelling handed to the SID hash.
  */
 export function canonicalSidInput(path) {
@@ -125,7 +126,7 @@ function capabilitySid(domain, identity, suffix) {
 /**
  * Derive the workspace's write SID (`S-1-4-x-y`; 30-bit sub-authorities,
  * matching the capability shape the token and ACE layers carry).
- * @param workspaceRoot - the canonical workspace path.
+ * @param {string} workspaceRoot - the canonical workspace path.
  * @returns the SDDL string form.
  */
 export function workspaceWriteSid(workspaceRoot) {
@@ -137,7 +138,7 @@ export function workspaceWriteSid(workspaceRoot) {
  * temp root (canonicalized by the caller) is the capability identity; the
  * fixed third sub-authority (`-1`) domain-separates the result from every
  * two-sub-authority workspace SID.
- * @param tempDir - the granted temp root's absolute path (canonicalized by the
+ * @param {string} tempDir - the granted temp root's absolute path (canonicalized by the
  * caller).
  * @returns the SDDL string form.
  */
@@ -154,7 +155,7 @@ export function tempWriteSid(tempDir) {
  * SID (no third sub-authority) and the temp SID (`-1`), and the hash domain
  * label (`"extra\0"`) separates the derivation itself, so the three
  * derivations can never produce the same SID for one path.
- * @param dir - the extra writable root's canonical absolute path (canonicalized
+ * @param {string} dir - the extra writable root's canonical absolute path (canonicalized
  * by the caller).
  * @returns the SDDL string form.
  */
@@ -168,8 +169,8 @@ export function extraWriteSid(dir) {
  * inside the workspace, blurring the two capabilities' semantics. The reverse
  * nesting (workspace inside temp) is allowed: it is redundant authorization,
  * not an error; equal roots are allowed too.
- * @param workspaceRoot - the workspace root that carries the standing ACE.
- * @param tempRoot - the temp root that carries the temp ACE.
+ * @param {string} workspaceRoot - the workspace root that carries the standing ACE.
+ * @param {string} tempRoot - the temp root that carries the temp ACE.
  */
 export function assertGrantRootsDisjoint(workspaceRoot, tempRoot) {
 	const workspace = canonicalSidInput(workspaceRoot);

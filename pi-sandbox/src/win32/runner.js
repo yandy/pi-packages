@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * The Windows ACL confinement runner: the standalone entry the pi-sandbox
  * seam spawns in place of the caller's command. It derives the capability
@@ -56,6 +57,8 @@
  * @module
  */
 
+/** @typedef {import("./ffi.js").Win32Api} Win32Api */
+
 import * as abi from "./abi.js";
 import { grantWrite } from "./acl.js";
 import { isEntryPoint, parseArgs, requireDirectory, RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE, RunnerFailure } from "./cli.js";
@@ -86,7 +89,7 @@ function fail(detail) {
  * Parse an SDDL SID string into a native SID pointer allocated by
  * ConvertStringSidToSidW. The allocation is process-lifetime on purpose: the
  * runner never revokes and exits with the child, so there is nothing to free.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} sidString - the `S-1-4-…` capability SID.
  * @returns {bigint} the parsed SID pointer (never null).
  */
@@ -99,6 +102,15 @@ function parseSid(api, sidString) {
 }
 
 /**
+ * Test seams for the runner entry.
+ * @typedef {object} RunnerDeps
+ * @property {Win32Api} [api] - replaces the Win32 binding table.
+ * @property {{ write: (chunk: string | Uint8Array) => unknown }} [stderr] - replaces `process.stderr`.
+ * @property {(token: bigint, options: Omit<import("./proc.js").SpawnOptions, "token">) => import("./proc.js").JobProcess} [spawn] - replaces the spawner.
+ * @property {(process: bigint) => number} [wait] - replaces the wait.
+ */
+
+/**
  * Run one confined command end to end and return its exit code. Injectable
  * for tests: `deps.api` replaces the Win32 binding table, `deps.spawn(token,
  * options)` replaces the spawner, `deps.wait(process)` replaces the wait, and
@@ -107,7 +119,7 @@ function parseSid(api, sidString) {
  * `waitForProcessExit` inside `main`, so importing this module stays
  * side-effect-free apart from the entry branch.
  * @param {string[]} rawArgs - argv without the `node` + script prefix.
- * @param {object} [deps] - test seams.
+ * @param {RunnerDeps} [deps] - test seams.
  * @returns {Promise<number>} the confined child's exit code.
  */
 export async function main(rawArgs, deps = {}) {
@@ -146,6 +158,7 @@ export async function main(rawArgs, deps = {}) {
 	// the apply and repairs links added during propagation immediately AFTER it.
 	// A failed pass leaves a per-root marker; the exact-skip path retries only
 	// while that marker exists. Diagnostics and marker I/O are best effort.
+	/** @param {string} root */
 	const exempt = (root) => {
 		const report = exemptMultiLinkImages(api, root, mediumLabelSid);
 		if (report.failures.length > 0) {
@@ -159,6 +172,7 @@ export async function main(rawArgs, deps = {}) {
 			clearExemptionMarker(api, root);
 		}
 	};
+	/** @param {string} root @param {bigint} sidPtr */
 	const grant = (root, sidPtr) => {
 		grantWrite(api, root, sidPtr, lowLabelSid, worldSid, {
 			beforeApply: () => exempt(root),

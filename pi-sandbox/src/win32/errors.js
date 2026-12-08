@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Win32 call failures for the Windows ACL sandbox backend.
  *
@@ -12,6 +13,8 @@
  * `Win32 <API> failed (<code>): <system text>[ [<detail>]]`.
  * @module
  */
+
+/** @typedef {import("./ffi.js").Win32Api} Win32Api */
 
 /**
  * A failed Win32 call carrying the exact API name and error code.
@@ -37,7 +40,7 @@ export class Win32Error extends Error {
  * Return the FormatMessageW text for a Win32 code through the active binding
  * table, or an empty string when formatting is unavailable. A formatting
  * failure must never mask the original error.
- * @param {object} api - active Win32 binding table.
+ * @param {Win32Api} api - active Win32 binding table.
  * @param {number} code - Win32 error code.
  * @returns {string} trimmed system message, or "".
  */

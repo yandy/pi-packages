@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Manually release pi-sandbox's standing security-descriptor edits on an
  * authorized Windows directory. The root loses only this package's explicit
@@ -9,6 +10,22 @@
  * Relative imports keep the `.js` extension.
  * @module
  */
+
+/**
+ * One directory's release report as the entry prints it (one JSON line per directory).
+ * @typedef {object} ReleaseReport
+ * @property {string} path
+ * @property {string} [error]
+ * @property {number} [capabilityAcesRemoved]
+ * @property {boolean} [denyAceRemoved]
+ * @property {number} [residualLow]
+ * @property {number} [residualAces]
+ * @property {number} [unopenable]
+ * @property {string[]} [unopenablePaths]
+ * @property {string[]} [notes]
+ */
+
+/** @typedef {import("./ffi.js").Win32Api} Win32Api */
 
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -48,6 +65,7 @@ export const NOT_A_ROOT = "not a sandbox authorization root";
 export const EMPTY_DACL = "releasing would leave an empty DACL";
 
 /** Convert an unknown thrown value to the JSON report's error string. */
+/** @param {unknown} error */
 function errorMessage(error) {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -75,9 +93,9 @@ function locateRoot(dir) {
  * Parse the three exact capability identities this package could have granted
  * for one canonical directory. ConvertStringSidToSidW allocates each native
  * SID; the caller owns and LocalFree's every pointer appended to `owned`.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} path - canonical directory path.
- * @param {bigint[]} owned - destination that also supports cleanup after a partial parse failure.
+ * @param {(bigint | null)[]} owned - destination that also supports cleanup after a partial parse failure.
  */
 function parseOwnedCapabilitySids(api, path, owned) {
 	const canonical = canonicalSidInput(path);
@@ -92,8 +110,8 @@ function parseOwnedCapabilitySids(api, path, owned) {
 
 /**
  * Read the descriptor control needed to preserve DACL inheritance protection.
- * @param {object} api - the binding table.
- * @param {bigint|null} descriptor - security descriptor returned by the named read.
+ * @param {Win32Api} api - the binding table.
+ * @param {bigint} descriptor - security descriptor returned by the named read.
  * @param {string} path - path used in a failure report.
  * @returns {number} SECURITY_DESCRIPTOR_CONTROL bits.
  */
@@ -110,9 +128,13 @@ function readDescriptorControl(api, descriptor, path) {
  * Read one tree entry through a handle, always releasing its descriptor and
  * handle exactly once. On a body failure both cleanup calls are best-effort so
  * they cannot replace the error that walkTree needs to record.
- */
+
+ * @param {Win32Api} api
+ * @param {string} path */
 export function inspectEntry(api, path) {
+	/** @type {bigint | null} */
 	let handle = openSecurityHandle(api, path, abi.READ_CONTROL);
+	/** @type {bigint | null} */
 	let descriptor = null;
 	let low = false;
 	let capability = false;
@@ -139,13 +161,14 @@ export function inspectEntry(api, path) {
 
 /**
  * Inspect (never modify) every descendant of a released root.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} root - canonical released root.
  * @returns {{residualLow: number, residualAces: number, unopenable: number, unopenablePaths: string[]}}
  */
 export function inspectTree(api, root) {
 	let residualLow = 0;
 	let residualAces = 0;
+	/** @param {string} path */
 	const inspect = (path) => {
 		const result = inspectEntry(api, path);
 		if (result.low) residualLow += 1;
@@ -173,14 +196,21 @@ export function inspectTree(api, root) {
  * cleanup pass can retry a failed free but cannot double free a successful
  * one. As in mergeAndApply, the descriptor dies before the apply; the new DACL
  * and label die afterwards, and an apply failure wins over every cleanup failure.
- */
+
+ * @param {Win32Api} api
+ * @param {string} path
+ * @param {(bigint | null)[]} ownedSidPtrs */
 function releaseLocked(api, path, ownedSidPtrs) {
 	const { oldAcl, descriptor: readDescriptor } = readCurrentSecurity(api, path);
+	/** @type {bigint | null} */
 	let descriptor = readDescriptor;
+	/** @type {bigint | null} */
 	let newAcl = null;
+	/** @type {bigint | null} */
 	let mediumLabelAcl = null;
 	let capabilityAcesRemoved = 0;
 	let denyAceRemoved = false;
+	/** @type {ReleaseReport} */
 	let report;
 	const freeDescriptor = () => freeLocalAllocation(api, descriptor, () => { descriptor = null; }, `release(${path}) descriptor`);
 	const freeNewAcl = () => freeLocalAllocation(api, newAcl, () => { newAcl = null; }, `release(${path}) new ACL`);
@@ -193,20 +223,21 @@ function releaseLocked(api, path, ownedSidPtrs) {
 		}
 
 		const worldSid = makeWellKnownSid(api, abi.WinWorldSid);
+		// The early return above proved an explicit ACE is present, so `oldAcl` is a live DACL here.
 		newAcl = rebuildAcl(api, oldAcl, (ace) => {
 			if ((ace.flags & abi.INHERITED_ACE) !== 0) return true;
-			if (isOwnedCapabilityAce(oldAcl, ace, ownedSidPtrs)) {
+			if (isOwnedCapabilityAce(/** @type {bigint} */ (oldAcl), ace, ownedSidPtrs)) {
 				capabilityAcesRemoved += 1;
 				return false;
 			}
-			if (isExactDenyAce(oldAcl, ace, worldSid)) {
+			if (isExactDenyAce(/** @type {bigint} */ (oldAcl), ace, worldSid)) {
 				denyAceRemoved = true;
 				return false;
 			}
 			return true;
 		});
 
-		if (oldAcl !== null && decodeUint16At(newAcl, 4) === 0) {
+		if (oldAcl !== null && decodeUint16At(/** @type {bigint} */ (newAcl), 4) === 0) { // rebuilt from a present DACL
 			const cleanup = runCleanupSteps([freeNewAcl, freeDescriptor]);
 			if (cleanup.failed) throw cleanup.error;
 			return { path, error: EMPTY_DACL };
@@ -214,7 +245,7 @@ function releaseLocked(api, path, ownedSidPtrs) {
 
 		const mediumLabelSid = makeWellKnownSid(api, abi.WinMediumLabelSid);
 		mediumLabelAcl = buildLabelAcl(api, mediumLabelSid, 0);
-		const control = oldAcl === null ? 0 : readDescriptorControl(api, descriptor, path);
+		const control = oldAcl === null ? 0 : readDescriptorControl(api, /** @type {bigint} */ (descriptor), path); // a present DACL owns a descriptor
 		const descriptorCleanup = runCleanupSteps([freeDescriptor]);
 
 		let information = abi.LABEL_SECURITY_INFORMATION;
@@ -261,9 +292,9 @@ function releaseLocked(api, path, ownedSidPtrs) {
  * Release one directory, converting every refusal or failure to its one-line
  * report shape. Path-validation failures retain the caller's spelling; once
  * canonicalized, later failures report the canonical path.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} dir - directory to release.
- * @returns {{path: string, error?: string}|object} the release report.
+ * @returns {ReleaseReport} the release report.
  */
 export function release(api, dir) {
 	let path;
@@ -272,6 +303,7 @@ export function release(api, dir) {
 	} catch (error) {
 		return { path: dir, error: errorMessage(error) };
 	}
+	/** @type {(bigint | null)[]} */
 	const ownedSidPtrs = [];
 	try {
 		parseOwnedCapabilitySids(api, path, ownedSidPtrs);
@@ -294,7 +326,7 @@ export function release(api, dir) {
 /**
  * Run the standalone release CLI.
  * @param {string[]} rawArgs - absolute directory arguments.
- * @param {{api?: object, stdout?: {write: (line: string) => unknown}, stderr?: {write: (line: string) => unknown}}} [deps] - test seams.
+ * @param {{api?: Win32Api, stdout?: {write: (line: string) => unknown}, stderr?: {write: (line: string) => unknown}}} [deps] - test seams.
  * @returns {Promise<number>} zero only when every directory succeeds.
  */
 export async function main(rawArgs, deps = {}) {
