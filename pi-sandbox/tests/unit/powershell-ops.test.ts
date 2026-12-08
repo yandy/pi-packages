@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createSandboxPowerShellOps, POWERSHELL_UTF8_PREFIX } from "../../src/powershell-ops";
+import { hostFor } from "../../src/host";
 
 type FakeChild = EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; pid: number; kill: () => void };
 
@@ -52,7 +53,7 @@ describe("powershell sandbox ops", () => {
 			mode: "danger-full-access",
 			workspaceRoot: "C:\\ws",
 			tempRoot: WIN_TEMP,
-			platform: "win32",
+			host: hostFor("win32"),
 			spawnFn: spawnFn as never,
 			powerShellConfig: () => ({
 				shell: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
@@ -81,7 +82,7 @@ describe("powershell sandbox ops", () => {
 			mode: "danger-full-access",
 			workspaceRoot: "C:\\ws",
 			tempRoot: WIN_TEMP,
-			platform: "win32",
+			host: hostFor("win32"),
 			spawnFn: spawnFn as never,
 			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
 		});
@@ -100,7 +101,7 @@ describe("powershell sandbox ops", () => {
 			mode: "workspace-write",
 			workspaceRoot: "C:\\ws",
 			tempRoot: WIN_TEMP,
-			platform: "win32",
+			host: hostFor("win32"),
 			spawnFn: spawnFn as never,
 			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
 			hooks: { platform: "win32", windowsAclRung: () => ({ node: "C:\\node.exe", runner: "runner.js" }) },
@@ -130,7 +131,7 @@ describe("powershell sandbox ops", () => {
 			mode: "workspace-write",
 			workspaceRoot: "C:\\ws",
 			tempRoot: WIN_TEMP,
-			platform: "win32",
+			host: hostFor("win32"),
 			spawnFn: spawnFn as never,
 			onDenial,
 			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
@@ -152,7 +153,7 @@ describe("powershell sandbox ops", () => {
 			mode: "danger-full-access",
 			workspaceRoot: "C:\\ws",
 			tempRoot: WIN_TEMP,
-			platform: "win32",
+			host: hostFor("win32"),
 			spawnFn: spawnFn as never,
 			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
 		});
@@ -175,7 +176,7 @@ describe("powershell sandbox ops", () => {
 			mode: "danger-full-access",
 			workspaceRoot: "C:\\ws",
 			tempRoot: WIN_TEMP,
-			platform: "win32",
+			host: hostFor("win32"),
 			spawnFn: spawnFn as never,
 			powerShellConfig,
 		});
@@ -202,7 +203,7 @@ describe("powershell sandbox ops", () => {
 			mode: "danger-full-access",
 			workspaceRoot: "C:\\ws",
 			tempRoot: WIN_TEMP,
-			platform: "win32",
+			host: hostFor("win32"),
 			spawnFn: spawnFn as never,
 		});
 		await ops.exec("first", cwd, { onData: () => {} });

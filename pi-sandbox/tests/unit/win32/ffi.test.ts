@@ -78,15 +78,6 @@ describe("win32 ffi helpers", () => {
 		);
 	});
 
-	it("refuses to load the Win32 binding table outside Windows", () => {
-		// koffi 本身可以加载（上面的用例就在用它）；只有 koffi.load("kernel32.dll") 是 win32 专属
-		if (process.platform !== "win32") {
-			expect(() => ffi.win32SyncBindings()).toThrowError(/only available on win32 hosts/);
-		} else {
-			expect(() => ffi.win32SyncBindings()).not.toThrow();
-		}
-	});
-
 	it("decodes a SID's revision, authority and sub-authorities at an offset", () => {
 		const sid = Buffer.from([1, 3, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0]); // S-1-4-1-2-1
 		const block = ffi.allocBytes(8 + sid.length);

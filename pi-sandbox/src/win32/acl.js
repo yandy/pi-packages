@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * ACL editing primitives: grant a capability SID on a directory via
  * SetEntriesInAclW + SetNamedSecurityInfoW (the same calls the POC uses, with
@@ -34,6 +35,8 @@
  * `packages/sandbox/sandbox-windows-acl/src/acl.ts`.
  * @module
  */
+
+/** @typedef {import("./ffi.js").Win32Api} Win32Api */
 
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -105,7 +108,7 @@ export function buildExplicitAccess(sidPtr, mode, permissions, inheritance = abi
  * hex of sha256(lowercased path)>.lock`. The lock root derives from
  * GetTempPathW (never from runner argv or a home-directory env var), and the
  * lowercasing maps Windows's case-insensitive path spellings onto one lock.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} path - the protected directory (absolute).
  * @returns {string} the lock file path for that directory.
  */
@@ -124,7 +127,7 @@ export function lockFilePath(api, path) {
  * UnlockFileEx + CloseHandle. Fail-closed: open/lock/unlock/close failures
  * throw like every other Win32 call in this package; an `action` failure
  * still unlocks (best-effort) and rethrows the original error.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} path - the protected directory (absolute).
  * @param {Function} action - the get-merge-set sequence to serialize.
  * @returns {*} the action's result.
@@ -176,7 +179,7 @@ export function withPathLock(api, path, action) {
  * the descriptor may be LocalFree'd, and it must not be freed before
  * SetEntriesInAclW has consumed the ACL. Freeing the ACL pointer itself
  * corrupts the heap (verified the hard way).
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} path - the directory whose DACL and label are read.
  * @returns {{oldAcl: bigint|null, labelAcl: bigint|null, descriptor: bigint|null}} the current explicit
  *   DACL and label ACL (null when the directory carries none) plus their owning descriptor.
@@ -209,7 +212,7 @@ export function readCurrentSecurity(api, path) {
  * clear) passes 0. The caller frees the returned ACL with LocalFree
  * (SetNamedSecurityInfoW/SetSecurityInfo copy it); every Win32 call is checked
  * and a half-built ACL is released before the error is thrown.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {bigint} labelSidPtr - the integrity SID the label names (Low for a write grant, Medium for an image exemption or a release clear).
  * @param {number} [inheritance] - the label ACE inheritance flags.
  * @returns {bigint} the ACL carrying the single label ACE.
@@ -245,7 +248,7 @@ export function buildLabelAcl(api, labelSidPtr, inheritance = abi.SUB_CONTAINERS
  * True when the label ACL already carries the EXACT label this module would
  * add (mandatory-label ACE, OI|CI inheritance, no-write-up policy, the Low
  * SID), so a re-grant can skip the eager full-tree propagation.
- * @param {bigint|Buffer|null} labelAcl - the current label ACL pointer (from {@link readCurrentSecurity}).
+ * @param {bigint} labelAcl - the current label ACL pointer (from {@link readCurrentSecurity}).
  * @param {bigint} lowLabelSidPtr - the Low integrity SID to match.
  * @returns {boolean} whether the exact label ACE is already present.
  */
@@ -268,7 +271,7 @@ function hasExactLabel(labelAcl, lowLabelSidPtr) {
  * caller's label. The entry count derives from the buffer, so a grant can
  * carry its capability ACE and its ambient-delete deny in one merge.
  * This package only grants, so the label edit is ALWAYS "apply".
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} path - the directory the DACL and label edits apply to.
  * @param {Buffer} entries - packed EXPLICIT_ACCESS_W records to merge.
  * @param {bigint|null} oldAcl - the current explicit DACL (from {@link readCurrentSecurity}).
@@ -327,7 +330,7 @@ function mergeAndApply(api, path, entries, oldAcl, labelAcl, descriptor, label) 
  * implausible AclSize, or an ACE whose AceSize is too small or runs past
  * AclSize reads as the empty list, so the callers fall back to the apply path,
  * which owns the robust failure handling.
- * @param {bigint|Buffer|null} acl - the ACL pointer (or a Buffer koffi decodes as one).
+ * @param {bigint | Buffer | null} acl - the ACL pointer (or a Buffer koffi decodes as one).
  * @returns {Array<{type: number, flags: number, mask: number, sidOffset: number}>} the ACE records in order.
  */
 export function readAces(acl) {
@@ -357,8 +360,8 @@ export function readAces(acl) {
  * their original order and the ACL revision while correcting AceCount/AclSize.
  * The source is copied before it is parsed so the rebuilt bytes never borrow
  * native memory owned by the source security descriptor.
- * @param {object} api - the binding table.
- * @param {bigint|Buffer|null} acl - the source ACL pointer.
+ * @param {Win32Api} api - the binding table.
+ * @param {bigint | Buffer | null} acl - the source ACL pointer.
  * @param {(ace: {type: number, flags: number, mask: number, sidOffset: number}) => boolean} keep - ACE predicate.
  * @returns {bigint|null} the rebuilt ACL (caller LocalFree's it), or null for a null source.
  */
@@ -401,7 +404,7 @@ export function rebuildAcl(api, acl, keep) {
  * True when `ace` (one {@link readAces} record) is the EXACT write grant this
  * module would add: the Allow ACE for {@link abi.GRANT_MASK} with OI|CI
  * inheritance naming `sidPtr`.
- * @param {bigint|Buffer} acl - the ACL pointer the record was read from.
+ * @param {bigint | Buffer} acl - the ACL pointer the record was read from.
  * @param {{type: number, flags: number, mask: number, sidOffset: number}} ace - one ACE record.
  * @param {bigint} sidPtr - the capability SID to match.
  * @returns {boolean} whether the record is the exact grant ACE.
@@ -419,7 +422,7 @@ export function isExactGrantAce(acl, ace, sidPtr) {
  * True when `ace` (one {@link readAces} record) is the EXACT ambient-delete
  * deny this module would add: the container-inherited Deny ACE for
  * {@link abi.FILE_DELETE_CHILD} naming `worldSidPtr`.
- * @param {bigint|Buffer} acl - the ACL pointer the record was read from.
+ * @param {bigint | Buffer} acl - the ACL pointer the record was read from.
  * @param {{type: number, flags: number, mask: number, sidOffset: number}} ace - one ACE record.
  * @param {bigint} worldSidPtr - the Everyone SID to match.
  * @returns {boolean} whether the record is the exact deny ACE.
@@ -437,7 +440,7 @@ export function isExactDenyAce(acl, ace, worldSidPtr) {
  * True when the explicit DACL already carries the EXACT write grant this
  * module would add: the Allow ACE for {@link abi.GRANT_MASK} naming the
  * capability SID.
- * @param {bigint|Buffer|null} oldAcl - the current explicit DACL pointer (from {@link readCurrentSecurity}).
+ * @param {bigint} oldAcl - the current explicit DACL pointer (from {@link readCurrentSecurity}).
  * @param {bigint} sidPtr - the capability SID to match.
  * @returns {boolean} whether the exact grant ACE is already present.
  */
@@ -453,7 +456,7 @@ export function hasExactGrant(oldAcl, sidPtr) {
  * carries OI|CI: the right is evaluated on directories, and inheriting its bit
  * onto files would deny every FILE_ALL_ACCESS/GENERIC_ALL open inside the root
  * (0x40 is a member of that mask).
- * @param {bigint|Buffer|null} oldAcl - the current explicit DACL pointer (from {@link readCurrentSecurity}).
+ * @param {bigint} oldAcl - the current explicit DACL pointer (from {@link readCurrentSecurity}).
  * @param {bigint} worldSidPtr - the Everyone SID the deny names.
  * @returns {boolean} whether the exact deny ACE is already present.
  */
@@ -465,14 +468,14 @@ export function hasExactDeny(oldAcl, worldSidPtr) {
  * Whether one Allow/Deny record names a capability SID. A corrupt inline SID
  * is not evidence of a capability and must not abort authorization-root or
  * residual-tree classification.
- * @param {bigint|Buffer} acl - the ACL pointer the record was read from.
+ * @param {bigint | Buffer | null} acl - the ACL pointer the record was read from.
  * @param {{type: number, flags: number, mask: number, sidOffset: number}} ace - one ACE record.
  * @returns {boolean} whether the trustee has this package's capability shape.
  */
 function isCapabilityAce(acl, ace) {
 	if (ace.type !== abi.ACCESS_ALLOWED_ACE_TYPE && ace.type !== abi.ACCESS_DENIED_ACE_TYPE) return false;
 	try {
-		return isCapabilitySidShape(decodeSidAt(acl, ace.sidOffset));
+		return isCapabilitySidShape(decodeSidAt(/** @type {bigint | Buffer} */ (acl), ace.sidOffset));
 	} catch (error) {
 		if (error instanceof RangeError) return false;
 		throw error;
@@ -483,9 +486,10 @@ function isCapabilityAce(acl, ace) {
  * True when the DACL carries any Allow or Deny ACE whose trustee is one of
  * this package's capability SIDs ({@link isCapabilitySidShape}), explicit or
  * inherited. Release's residual-tree verification uses this broader predicate.
- * @param {bigint|Buffer|null} acl - the current DACL pointer.
+ * @param {bigint | Buffer | null} acl - the current DACL pointer.
  * @returns {boolean} whether a capability-shaped trustee is present.
- */
+
+ * Only reached for a non-null ACL: `readAces` yields no records for a missing ACL. */
 export function hasCapabilityAce(acl) {
 	return readAces(acl).some((ace) => isCapabilityAce(acl, ace));
 }
@@ -495,15 +499,15 @@ export function hasCapabilityAce(acl) {
  * for the directory being released. Shape alone is not ownership: foreign
  * software can use the same SID shape, and a SID derived for another path is
  * not evidence for this one.
- * @param {bigint|Buffer} acl - the ACL pointer the record was read from.
+ * @param {bigint | Buffer} acl - the ACL pointer the record was read from.
  * @param {{type: number, flags: number, mask: number, sidOffset: number}} ace - one ACE record.
- * @param {bigint[]} ownedSidPtrs - native SIDs derived from this directory's canonical path.
+ * @param {readonly (bigint | null)[]} ownedSidPtrs - native SIDs derived from this directory's canonical path; entries still to free are non-null.
  * @returns {boolean} whether the trustee exactly matches an owned capability SID.
  */
 export function isOwnedCapabilityAce(acl, ace, ownedSidPtrs) {
 	if (ace.type !== abi.ACCESS_ALLOWED_ACE_TYPE && ace.type !== abi.ACCESS_DENIED_ACE_TYPE) return false;
 	try {
-		return ownedSidPtrs.some((sidPtr) => sameSidAt(acl, ace.sidOffset, sidPtr, 0));
+		return ownedSidPtrs.some((sidPtr) => sameSidAt(acl, ace.sidOffset, /** @type {bigint} */ (sidPtr), 0));
 	} catch (error) {
 		if (error instanceof RangeError) return false;
 		throw error;
@@ -514,13 +518,13 @@ export function isOwnedCapabilityAce(acl, ace, ownedSidPtrs) {
  * True when the DACL carries an explicit (not inherited) Allow or Deny ACE
  * naming one of the exact path-derived capability SIDs. Only this evidence
  * authorizes release of the directory itself.
- * @param {bigint|Buffer|null} acl - the current DACL pointer.
- * @param {bigint[]} ownedSidPtrs - native SIDs derived from this directory's canonical path.
+ * @param {bigint | Buffer | null} acl - the current DACL pointer.
+ * @param {readonly (bigint | null)[]} ownedSidPtrs - native SIDs derived from this directory's canonical path; entries still to free are non-null.
  * @returns {boolean} whether an explicit owned capability ACE is present.
  */
 export function hasExplicitOwnedCapabilityAce(acl, ownedSidPtrs) {
 	return readAces(acl).some(
-		(ace) => (ace.flags & abi.INHERITED_ACE) === 0 && isOwnedCapabilityAce(acl, ace, ownedSidPtrs),
+		(ace) => (ace.flags & abi.INHERITED_ACE) === 0 && isOwnedCapabilityAce(/** @type {bigint | Buffer} */ (acl), ace, ownedSidPtrs),
 	);
 }
 
@@ -554,7 +558,7 @@ export function hasExplicitOwnedCapabilityAce(acl, ownedSidPtrs) {
  * so a caller can repair objects linked into the tree during the apply. On the
  * exact-skip path `hooks.afterSkip` runs after the descriptor is freed; the
  * return value remains `{ applied: false }`. Any throwing hook propagates.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} path - the directory whose DACL and label gain the grant (the workspace or temp root).
  * @param {bigint} sidPtr - the capability SID the ACE names.
  * @param {bigint} lowLabelSidPtr - the Low integrity SID the mandatory label names.

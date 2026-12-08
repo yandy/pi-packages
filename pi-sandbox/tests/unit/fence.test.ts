@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertWriteAllowed, canonicalizeTarget, FenceDenialError, isWithinRoots } from "../../src/fence";
+import { posixPaths, win32Paths } from "../../src/host";
 
 let dir: string;
 let ws: string;
@@ -78,33 +79,33 @@ describe("win32 containment", () => {
 		caseUnder = join(dir, "case", "demo", "a.txt");
 	});
 
-	it("matches case-insensitively when the platform is case-insensitive", () => {
-		expect(isWithinRoots(caseUnder, [caseRoot], false)).toBe(true);
-		expect(isWithinRoots(join(dir, "case", "other", "a.txt"), [caseRoot], false)).toBe(false);
+	it("matches case-insensitively under the win32 path semantics", () => {
+		expect(isWithinRoots(caseUnder, [caseRoot], win32Paths)).toBe(true);
+		expect(isWithinRoots(join(dir, "case", "other", "a.txt"), [caseRoot], win32Paths)).toBe(false);
 	});
 
-	it("stays case-sensitive when told to", () => {
-		expect(isWithinRoots("C:\\__pi_sandbox_fixture__\\Demo\\a.txt", ["C:\\__pi_sandbox_fixture__\\demo"], true)).toBe(false);
-		expect(isWithinRoots(caseUnder, [caseRoot], true)).toBe(false);
+	it("stays case-sensitive under the posix path semantics", () => {
+		expect(isWithinRoots("C:\\__pi_sandbox_fixture__\\Demo\\a.txt", ["C:\\__pi_sandbox_fixture__\\demo"], posixPaths)).toBe(false);
+		expect(isWithinRoots(caseUnder, [caseRoot], posixPaths)).toBe(false);
 	});
 
-	it("uses the platform separator instead of a hardcoded slash", () => {
-		expect(isWithinRoots("C:\\__pi_sandbox_fixture__\\demo", ["C:\\__pi_sandbox_fixture__\\demo"], false)).toBe(true);
-		expect(isWithinRoots("C:\\__pi_sandbox_fixture__\\demo2", ["C:\\__pi_sandbox_fixture__\\demo"], false)).toBe(false); // 前缀但不是子路径
-		expect(isWithinRoots(caseRoot, [caseRoot], false)).toBe(true);
-		expect(isWithinRoots(`${caseRoot}2`, [caseRoot], false)).toBe(false); // 前缀但不是子路径
-		expect(isWithinRoots(join(caseRoot, "sub", "f.txt"), [caseRoot], false)).toBe(true);
+	it("uses the separator of the injected semantics instead of a hardcoded slash", () => {
+		expect(isWithinRoots("C:\\__pi_sandbox_fixture__\\demo", ["C:\\__pi_sandbox_fixture__\\demo"], win32Paths)).toBe(true);
+		expect(isWithinRoots("C:\\__pi_sandbox_fixture__\\demo2", ["C:\\__pi_sandbox_fixture__\\demo"], win32Paths)).toBe(false); // 前缀但不是子路径
+		expect(isWithinRoots(caseRoot, [caseRoot], win32Paths)).toBe(true);
+		expect(isWithinRoots(`${caseRoot}2`, [caseRoot], win32Paths)).toBe(false); // 前缀但不是子路径
+		expect(isWithinRoots(join(caseRoot, "sub", "f.txt"), [caseRoot], win32Paths)).toBe(true);
 	});
 
 	it("does not treat a bare drive letter as a drive root", () => {
 		// 裸 "C:" 是"每驱动器当前目录"（drive-relative），不是盘根 "C:\"：词法包含要求盘符后紧跟分隔符。
 		// 该结果与 path.sep 无关（POSIX 上根不存在、词法与身份回退都无命中），故不 gated，Linux 也执行；
-		// 正例（"C:\…" 落在 "C:\" 下）只在 win32 成立，放在 `tests/win32/fence.test.ts` 里。
+		// 正例（"C:\…" 落在 "C:\" 下）见 `fence-win32-semantics.test.ts`。
 		// 实现经 DRIVE_RELATIVE_PATH guard 保证该结果在 win32 宿主上也确定（不再依赖 per-drive CWD）。
-		expect(isWithinRoots("C:", ["C:\\"], false)).toBe(false);
+		expect(isWithinRoots("C:", ["C:\\"], win32Paths)).toBe(false);
 	});
 
-	it("honours the injected case sensitivity in the fence policy", () => {
+	it("honours the injected path semantics in the fence policy (win32 semantics on any host)", () => {
 		// 字面 "C:\..." 路径在 Linux 上会被 canonicalizeTarget 按 POSIX 相对路径拼到 cwd 下
 		// （必然拒绝），所以用真实目录 + 仅大小写不同的根拼写；dir/outside 在注入的 tempRoot 之外。
 		// 覆盖同一条注入链路（canonicalizeTarget → writableRoots → isWithinRoots）。
@@ -113,7 +114,7 @@ describe("win32 containment", () => {
 		const policy = {
 			mode: "workspace-write" as const,
 			workspaceRoot: caseFlippedWs,
-			caseSensitive: false,
+			paths: win32Paths,
 			tempRoot: temp,
 		};
 		expect(() => assertWriteAllowed(join(ws, "file.txt"), policy)).not.toThrow();
@@ -136,7 +137,7 @@ describe("identity fallback robustness", () => {
 		try {
 			const { isWithinRoots: withUnknownIdentity } = await import("../../src/fence");
 			// root（"…\bbb"）与 target 祖先（"…\aaa"）身份均未知 → 不得视为同一目录
-			expect(withUnknownIdentity("C:\\tmp\\aaa\\f.txt", ["C:\\tmp\\bbb"], false)).toBe(false);
+			expect(withUnknownIdentity("C:\\tmp\\aaa\\f.txt", ["C:\\tmp\\bbb"], win32Paths)).toBe(false);
 		} finally {
 			vi.doUnmock("node:fs");
 			vi.resetModules();
@@ -165,7 +166,7 @@ describe("identity fallback robustness", () => {
 		try {
 			const { isWithinRoots: withExactIdentity } = await import("../../src/fence");
 			// 退回 number 身份时两侧都是 14355223812536772 → 误判为同一目录 → true
-			expect(withExactIdentity("C:\\tmp\\outside\\f.txt", ["C:\\tmp\\fake-tmp"], false)).toBe(false);
+			expect(withExactIdentity("C:\\tmp\\outside\\f.txt", ["C:\\tmp\\fake-tmp"], win32Paths)).toBe(false);
 		} finally {
 			vi.doUnmock("node:fs");
 			vi.resetModules();
@@ -186,7 +187,7 @@ describe("identity fallback robustness", () => {
 		});
 		try {
 			const { isWithinRoots: withRoundedIdentity } = await import("../../src/fence");
-			expect(withRoundedIdentity("C:\\tmp\\outside\\f.txt", ["C:\\tmp\\fake-tmp"], false)).toBe(false);
+			expect(withRoundedIdentity("C:\\tmp\\outside\\f.txt", ["C:\\tmp\\fake-tmp"], win32Paths)).toBe(false);
 		} finally {
 			vi.doUnmock("node:fs");
 			vi.resetModules();

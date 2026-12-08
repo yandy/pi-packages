@@ -1,9 +1,11 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve as resolvePath, sep } from "node:path";
+import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { fenceBackendFor } from "./backends";
+import { detectHost } from "./host";
 import { reportConfigWarning } from "./config-warnings";
-import { isSandboxMode, isWindowsAclPlatformChain, type SandboxMode } from "./policy";
+import { isSandboxMode, type SandboxMode } from "./policy";
 
 /** sandbox.json schema v2（spec §5）。1.x 的 image/runtime/host 组已删除。 */
 export interface SandboxConfig {
@@ -29,13 +31,6 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 };
 
 const LEGACY_GROUPS = ["image", "runtime", "host"] as const;
-
-/**
- * windows-acl 链不给内置工具存储授权（授予面会经目录继承把 Low 完整性标签扩散到沙箱外的
- * 可执行文件，spec 2026-12-03 §3/§9）：显式打开也无效，必须说清而不是静默忽略。
- */
-export const TOOL_STORAGE_IGNORED_ON_WINDOWS =
-	"sandbox: toolStorage is ignored on Windows — granting shared tool storage would spread Low integrity labels to executables outside the sandbox. Commands that need to write tool storage fail confined and go through escalation.";
 
 function readJsonFile(path: string): Record<string, unknown> | null {
 	try {
@@ -114,13 +109,6 @@ function expandHome(entry: string): string {
 	return entry;
 }
 
-/** 路径前缀判定（分隔符边界）：child 与 root 相同，或位于 root 之下。 */
-function isSameOrUnder(child: string, root: string): boolean {
-	if (child === root) return true;
-	const boundary = root.endsWith(sep) ? root : `${root}${sep}`;
-	return child.startsWith(boundary);
-}
-
 /** agent 目录的 canonical 形态；目录尚不存在时退回 resolvePath 的绝对形态。 */
 function canonicalAgentDir(): string {
 	const agentDir = resolvePath(getAgentDir());
@@ -136,6 +124,7 @@ export function resolveExtraWritableDirs(entries: readonly string[], source: str
 	const resolved: string[] = [];
 	const seen = new Set<string>();
 	const agentDir = canonicalAgentDir();
+	const paths = detectHost().paths; // 宿主的路径语义：Windows 上盘符与目录名拼写不敏感
 	for (const raw of entries) {
 		const expanded = expandHome(raw);
 		if (!isAbsolute(expanded)) {
@@ -157,7 +146,7 @@ export function resolveExtraWritableDirs(entries: readonly string[], source: str
 		// 保护 pi 自己的 agent 目录：条目等于/包含/被包含于它时，受限模型可能改写
 		// sandbox.json（下次启动即 danger-full-access）、AGENTS.md 或扩展。按仓库的
 		// warn-don't-guess 风格只告警、保留该条目，绝不擅自丢弃。
-		if (isSameOrUnder(canonical, agentDir) || isSameOrUnder(agentDir, canonical)) {
+		if (paths.isSameOrUnder(canonical, agentDir) || paths.isSameOrUnder(agentDir, canonical)) {
 			reportConfigWarning(
 				`sandbox: extraWritableDirs entry ${canonical} covers pi's agent dir (${agentDir}); a confined model could rewrite the sandbox config with it`,
 			);
@@ -209,7 +198,12 @@ export function loadWritableDirs(): string[] {
  * 交给模型；不解析、不校验、不告警（决策与被否方案见 docs/superpowers/specs/2026-10-14-global-only-config-decision.md）。
  * 额外可写目录读独立的 `sandbox-writable.json`（2026-10-24 决策），项目级同名文件同样静默忽略。
  */
-export function loadSandboxConfig(): SandboxConfig {
+export interface LoadSandboxConfigDeps {
+	/** 平台链所在的平台（注入点）；缺省为运行中的宿主。加载配置不探测 runner。 */
+	platform?: NodeJS.Platform;
+}
+
+export function loadSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfig {
 	const globalPath = resolvePath(getAgentDir(), "sandbox.json");
 	const globalRaw = readJsonFile(globalPath) ?? {};
 
@@ -229,19 +223,21 @@ export function loadSandboxConfig(): SandboxConfig {
 
 	const validated = validateSandboxConfig(globalRaw, globalPath);
 	// 按 JSON 里的字面 true 判定：缺省或 false 都本就没有授权意图，不算被忽略。
-	if (globalRaw.toolStorage === true && isWindowsAclPlatformChain(process.platform, validated.runnerCommand)) {
-		reportConfigWarning(TOOL_STORAGE_IGNORED_ON_WINDOWS);
-	}
+	const ignoredWarning = fenceBackendFor(
+		deps.platform ?? detectHost().platform,
+		validated.runnerCommand,
+	).toolStorageIgnoredWarning;
+	if (globalRaw.toolStorage === true && ignoredWarning !== undefined) reportConfigWarning(ignoredWarning);
 	return { ...validated, extraWritableDirs: loadWritableDirs() };
 }
 
 let cachedConfig: SandboxConfig | undefined;
 
-/** 安全加载（fail-safe，I2）：任何加载/校验错误回落默认配置（仍是受约束的 workspace-write），进程内缓存一次。 */
-export function getSandboxConfig(): SandboxConfig {
+/** 安全加载（fail-safe，I2）：任何加载/校验错误回落默认配置（仍是受约束的 workspace-write），进程内缓存一次；首次调用的依赖项决定缓存内容。 */
+export function getSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfig {
 	if (cachedConfig === undefined) {
 		try {
-			cachedConfig = loadSandboxConfig();
+			cachedConfig = loadSandboxConfig(deps);
 		} catch (err) {
 			reportConfigWarning(
 				`sandbox: failed to load config, falling back to defaults (mode "${DEFAULT_SANDBOX_CONFIG.mode}"): ${err instanceof Error ? err.message : String(err)}`,

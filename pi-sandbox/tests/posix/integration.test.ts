@@ -1,11 +1,18 @@
+// pi-sandbox/tests/posix/integration.test.ts
+/**
+ * 真实 bwrap / landlock 的端到端约束：写工作区、拒 /etc、额外可写根。本目录在 Windows 上整目录排除
+ * （`vitest.config.ts`）——Windows 的受限命令只支持 pwsh，真机行为由 `tests/win32/e2e.test.ts` 覆盖。
+ * 没有可用 runner 的 POSIX 宿主上整组跳过。
+ */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSandboxBashOps } from "../../src/bash-ops";
-import { resetRunnerCache, selectRunner } from "../../src/runners";
+import { resetRunnerCache, selectRunner } from "../../src/backends";
 import type { ConfinedSandboxMode } from "../../src/policy";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
+import { detectHost } from "../../src/host";
 import { createPermissionState } from "../../src/permission";
 import { createSandboxTools } from "../../src/tools";
 import { createSessionTemp, type SessionTemp } from "../../src/session-temp";
@@ -16,12 +23,7 @@ resetRunnerCache();
 const selected = selectRunner(5000);
 const hooks = { discoverGpuDevices: () => [] };
 
-// On win32 `createSandboxBashOps` refuses bash in every confined mode
-// (Ruling 2), so these four cases cannot pass there by design; the real Windows
-// confinement is covered by `tests/win32/e2e.test.ts` and the acceptance
-// checklist. Skipping keeps "full suite green on Windows" meaningful instead of
-// training the operator to ignore four known-red rows.
-const skipConfinedBashCases = selected.runner === "unavailable" || process.platform === "win32";
+const skipConfinedBashCases = selected.runner === "unavailable";
 describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`, () => {
 	let ws: string;
 	/** 会话 temp 根的基目录（仓库树内，工作区与 /tmp 之外）与默认会话的根。 */
@@ -155,7 +157,7 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 		const tools = createSandboxTools({
 			cwd: workspace,
 			permission: createPermissionState(),
-			platform: process.platform,
+			host: detectHost(),
 			selected,
 			hooks,
 			sessionTemp: createSessionTemp({ _baseDir: join(root, "session-temp") }),

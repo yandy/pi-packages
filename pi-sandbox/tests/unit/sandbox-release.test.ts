@@ -7,7 +7,7 @@ import {
 	type ReleaseReport,
 	type ReleaseRun,
 	summarizeRelease,
-} from "../../src/sandbox-release";
+} from "../../src/backends/windows-acl/release-command";
 
 const ok = (over: Partial<ReleaseReport> = {}): ReleaseReport => ({
 	path: "C:\\ws",

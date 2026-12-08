@@ -11,16 +11,15 @@ import { processHasUI, resetConfigWarningStateForTests, takeConfigWarnings } fro
 import { getEscalationBroker, resetEscalationBrokerForTests } from "../../src/escalation-broker";
 import { resetProactiveEscalationLimiterForTests } from "../../src/proactive-escalation-limiter";
 import { processPermissionState, type PermissionState } from "../../src/permission";
-import { aclSkillPaths } from "../../src/win32/skill-paths";
+import { skillPathsFor } from "../../src/backends";
+import { type Host, hostFor } from "../../src/host";
 import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
 
 /**
- * 注册面：win32 上本包额外覆盖注册受限的 powershell（平台门控见 src/tools.ts 的 win32 装配与
- * index.ts 的 `tools.powershell !== undefined`），其余平台只有三个基础工具。
+ * 注册面：win32 上本包额外覆盖注册受限的 powershell（判据是宿主适配器的 registerPowerShellTool，
+ * 见 src/tools.ts 与 index.ts 的 `tools.powershell !== undefined`），其余平台只有三个基础工具。
+ * 默认导出按运行中的宿主装配，所以期望值同样按运行中的宿主推导。
  * 名字已按字母序排好，可直接与 tools.sort() 做精确清单比对。
- *
- * 每次现读 `process.platform`（不是模块加载时的快照）：同文件的 `withPlatform()` 会临时改写它，
- * 将来若在 `withPlatform("win32")` 里 activate，快照式常量会在 Linux 上错配成 3 vs 4。
  */
 function registeredToolNames(): string[] {
 	return process.platform === "win32"
@@ -28,21 +27,9 @@ function registeredToolNames(): string[] {
 		: ["bash", "edit", "write"];
 }
 
-/** Node 上 process.platform 是 configurable 的数据属性：临时改写后按原描述符还原。 */
-async function withPlatform<T>(platform: string, run: () => Promise<T> | T): Promise<T> {
-	const original = Object.getOwnPropertyDescriptor(process, "platform");
-	Object.defineProperty(process, "platform", { value: platform });
-	try {
-		return await run();
-	} finally {
-		if (original) Object.defineProperty(process, "platform", original);
-	}
-}
-
 /**
- * 命令注册面：win32 上多一条 `/sandbox-release`（平台门控见 index.ts 的 `process.platform === "win32"`）。
- * 与 `registeredToolNames()` 同理每次现读 `process.platform`（`withPlatform()` 会临时改写它）；
- * 注册顺序固定为 /permission 在前。
+ * 命令注册面：win32 上多一条 `/sandbox-release`（由 windows-acl 后端定义的 contribute 注册）。
+ * 与 `registeredToolNames()` 同理按运行中的宿主推导；注册顺序固定为 /permission 在前。
  */
 function registeredCommandNames(): string[] {
 	return process.platform === "win32" ? ["permission", "sandbox-release"] : ["permission"];
@@ -89,7 +76,7 @@ async function importIndexWithDangerFullAccessOverride() {
 	const { processPermissionState: fresh } = await import("../../src/permission");
 	fresh.override = "danger-full-access";
 	freshPermissionStates.push(fresh);
-	return (await import("../../index")).default;
+	return (await import("../../index")).createSandboxExtension;
 }
 
 type CommandHandler = (args: string, ctx: { ui: { notify: ReturnType<typeof vi.fn> }; cwd?: string; sessionManager?: { getSessionId(): string } }) => Promise<void>;
@@ -136,10 +123,10 @@ function makeFakePi() {
 	return { fakePi, tools, definitions, commands, commandHandlers, hooks, channels };
 }
 
-async function readPermissionStatus(cwd: string, sessionManager?: { getSessionId(): string }): Promise<string> {
+async function readPermissionStatus(cwd: string, sessionManager?: { getSessionId(): string }, host?: Host): Promise<string> {
 	const { fakePi, commandHandlers } = makeFakePi();
-	const activate = (await import("../../index")).default;
-	activate(fakePi as never);
+	const activate = (await import("../../index")).createSandboxExtension;
+	activate(fakePi as never, host === undefined ? {} : { host });
 	const notify = vi.fn();
 	await commandHandlers.permission.handler("", { ui: { notify }, cwd, sessionManager });
 	return String(notify.mock.calls[0]?.[0]);
@@ -306,9 +293,9 @@ describe("tool storage status", () => {
 		vi.stubEnv("PATH", bin);
 		const { fakePi, commandHandlers } = makeFakePi();
 		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never);
+		activate(fakePi as never, { host: hostFor("win32") });
 		const notify = vi.fn();
-		await withPlatform("win32", () => commandHandlers.permission.handler("", { ui: { notify }, cwd: project }));
+		await commandHandlers.permission.handler("", { ui: { notify }, cwd: project });
 		expect(String(notify.mock.calls[0]?.[0])).toContain("tool storage: not granted on Windows (inactive: danger-full-access)");
 		expect(String(notify.mock.calls[0]?.[0])).not.toContain("auto (uv)");
 	});
@@ -320,9 +307,9 @@ describe("tool storage status", () => {
 			writeFileSync(join(dir, "agent", "sandbox-writable.json"), JSON.stringify([extra]));
 			vi.resetModules();
 			const { fakePi, commandHandlers } = makeFakePi();
-			(await import("../../index")).default(fakePi as never);
+			(await import("../../index")).createSandboxExtension(fakePi as never, { host: hostFor("win32") });
 			const notify = vi.fn();
-			await withPlatform("win32", () => commandHandlers.permission.handler("", { ui: { notify }, cwd: project }));
+			await commandHandlers.permission.handler("", { ui: { notify }, cwd: project });
 			const text = String(notify.mock.calls[0]?.[0]);
 			expect(text).toContain(
 				`extra writable: ${realpathSync.native(extra)} (file tools only on Windows — confined commands are denied)`,
@@ -345,9 +332,8 @@ describe("tool storage status", () => {
 		chmodSync(join(bin, "uv"), 0o755);
 		vi.stubEnv("PATH", bin);
 		// 只钉分支：自定义 runner 走 `auto (…)` 而不是 `not granted on Windows`。
-		// 不断言 profile 名——platform 被桩成 win32 后，探测用 path.win32 拼候选路径，
-		// 而临时目录是宿主的真实路径，非 Windows 宿主上必然命不中（曾因此在 ubuntu CI 假红）。
-		const text = await withPlatform("win32", () => readPermissionStatus(project));
+		// 不断言 profile 名：内置工具存储的探测按运行中的宿主解析真实文件，注入的宿主只决定后端归属。
+		const text = await readPermissionStatus(project, undefined, hostFor("win32"));
 		expect(text).toContain("tool storage: auto (");
 		expect(text).not.toContain("tool storage: not granted on Windows");
 	});
@@ -513,17 +499,28 @@ describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
 	it("contributes the ACL skill path only on win32", async () => {
 		const handlers: Record<string, Array<(event: unknown, ctx: unknown) => unknown>> = {};
 		const fakePi = { on: (name: string, handler: never) => { (handlers[name] ??= []).push(handler); return () => {}; }, registerTool: () => {}, registerCommand: () => {}, events: { on: () => () => {} } };
-		(await import("../../index")).default(fakePi as never);
+		(await import("../../index")).createSandboxExtension(fakePi as never, { host: hostFor("win32") });
 		const discovery = handlers.resources_discover?.[0];
 		expect(discovery).toBeDefined();
-		await withPlatform("win32", async () => {
-			await expect(Promise.resolve(discovery?.({ type: "resources_discover", cwd: process.cwd(), reason: "startup" }, {}))).resolves.toEqual({
-				skillPaths: aclSkillPaths("win32"),
-			});
+		await expect(Promise.resolve(discovery?.({ type: "resources_discover", cwd: process.cwd(), reason: "startup" }, {}))).resolves.toEqual({
+			skillPaths: skillPathsFor("win32"),
 		});
-		await withPlatform("linux", async () => {
-			await expect(Promise.resolve(discovery?.({ type: "resources_discover", cwd: process.cwd(), reason: "reload" }, {}))).resolves.toEqual({ skillPaths: [] });
-		});
+		// 技能目录在装配时按宿主确定：按 linux 宿主再次装配后，新注册的发现处理器不追加任何技能目录。
+		(await import("../../index")).createSandboxExtension(fakePi as never, { host: hostFor("linux") });
+		const linuxDiscovery = handlers.resources_discover?.at(-1);
+		await expect(Promise.resolve(linuxDiscovery?.({ type: "resources_discover", cwd: process.cwd(), reason: "reload" }, {}))).resolves.toEqual({ skillPaths: [] });
+	});
+
+	it("an injected host reaches the tool wiring: win32 hides bash and registers powershell, linux does neither", async () => {
+		// 注入的宿主必须贯穿到 createSandboxTools，否则 /permission 报告的平台与实际装配的工具面不一致。
+		const windows = makeFakePi();
+		(await import("../../index")).createSandboxExtension(windows.fakePi as never, { host: hostFor("win32") });
+		expect((windows.definitions.bash as { exposure?: string }).exposure).toBe("hidden");
+		expect(windows.tools).toContain("powershell");
+		const linux = makeFakePi();
+		(await import("../../index")).createSandboxExtension(linux.fakePi as never, { host: hostFor("linux") });
+		expect(Object.prototype.hasOwnProperty.call(linux.definitions.bash, "exposure")).toBe(false);
+		expect(linux.tools).not.toContain("powershell");
 	});
 
 	it("registers the powershell tool only when createSandboxTools provides one", async () => {
@@ -554,11 +551,9 @@ describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
 		const { fakePi, commandHandlers } = makeFakePiWithActiveTools(["bash"]);
 		// T15 修订：override 必须设在 resetModules 后重取的单例上（bypassed 分支：不触发 runner 探测）
 		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never);
+		activate(fakePi as never, { host: hostFor("win32") });
 		const notify = vi.fn();
-		await withPlatform("win32", async () => {
-			await commandHandlers.permission.handler("", { ui: { notify } });
-		});
+					await commandHandlers.permission.handler("", { ui: { notify } });
 		expect(notify).toHaveBeenCalledTimes(1);
 		const text = String(notify.mock.calls[0]?.[0]);
 		expect(text).toContain("sandbox mode: danger-full-access (/permission override)"); // 隔离生效：status 确实读到本用例设的 override
@@ -568,11 +563,9 @@ describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
 	it("/permission 状态行在 win32 且 pwsh 已激活时只注明 shell 方言", async () => {
 		const { fakePi, commandHandlers } = makeFakePiWithActiveTools(["bash", "powershell"]);
 		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never);
+		activate(fakePi as never, { host: hostFor("win32") });
 		const notify = vi.fn();
-		await withPlatform("win32", async () => {
-			await commandHandlers.permission.handler("", { ui: { notify } });
-		});
+					await commandHandlers.permission.handler("", { ui: { notify } });
 		expect(notify).toHaveBeenCalledTimes(1);
 		const text = String(notify.mock.calls[0]?.[0]);
 		expect(text).toContain("sandbox mode: danger-full-access (/permission override)");
@@ -583,13 +576,11 @@ describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
 	it("/permission 状态行在非 win32 上不含 PowerShell 行", async () => {
 		const { fakePi, commandHandlers } = makeFakePiWithActiveTools(["bash"]);
 		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never);
+		activate(fakePi as never, { host: hostFor("linux") });
 		const notify = vi.fn();
 		// 平台门控：本用例断言的是**非 win32** 行为，必须钉住 platform，否则在 Windows 宿主上
 		// process.platform 会把它切到 win32 分支（状态行会带上 PowerShell 行）而假性失败。
-		await withPlatform("linux", async () => {
-			await commandHandlers.permission.handler("", { ui: { notify } });
-		});
+					await commandHandlers.permission.handler("", { ui: { notify } });
 		expect(notify).toHaveBeenCalledTimes(1);
 		const text = String(notify.mock.calls[0]?.[0]);
 		expect(text).toContain("sandbox mode: danger-full-access (/permission override)");
@@ -601,11 +592,9 @@ describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
 		// 必须显式标注未知态。
 		const { fakePi, commandHandlers } = makeFakePi(); // 无 getActiveTools：读取失败，归入统一未知态
 		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never);
+		activate(fakePi as never, { host: hostFor("win32") });
 		const notify = vi.fn();
-		await withPlatform("win32", async () => {
-			await commandHandlers.permission.handler("", { ui: { notify } });
-		});
+					await commandHandlers.permission.handler("", { ui: { notify } });
 		expect(notify).toHaveBeenCalledTimes(1);
 		const text = String(notify.mock.calls[0]?.[0]);
 		expect(text).toContain("sandbox mode: danger-full-access (/permission override)");
@@ -615,12 +604,10 @@ describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
 
 	it("registers /sandbox-release only on win32", async () => {
 		const made: [string, string[]][] = [];
-		for (const platform of ["win32", "linux"]) {
+		for (const platform of ["win32", "linux"] as const) {
 			vi.resetModules();
 			const fake = makeFakePi();
-			await withPlatform(platform, async () => {
-				(await import("../../index")).default(fake.fakePi as never);
-			});
+			(await import("../../index")).createSandboxExtension(fake.fakePi as never, { host: hostFor(platform) });
 			made.push([platform, fake.commands]);
 		}
 		expect(made).toEqual([
@@ -634,11 +621,9 @@ describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
 			throw new Error("This extension ctx is stale after session replacement or reload.");
 		});
 		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never);
+		activate(fakePi as never, { host: hostFor("win32") });
 		const notify = vi.fn();
-		await withPlatform("win32", async () => {
-			await expect(commandHandlers.permission.handler("", { ui: { notify } })).resolves.toBeUndefined();
-		});
+					await expect(commandHandlers.permission.handler("", { ui: { notify } })).resolves.toBeUndefined();
 		expect(notify).toHaveBeenCalledTimes(1);
 		const text = String(notify.mock.calls[0]?.[0]);
 		expect(text).toContain("shell: powershell only (activation unknown)");

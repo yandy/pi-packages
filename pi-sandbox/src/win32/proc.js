@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Restricted-process primitives for the Windows ACL sandbox: Win32 command-line
  * quoting, the kill-on-close Job Object, and the suspended → assign-to-Job →
@@ -24,6 +25,46 @@
  * unchanged (it never rewrites TMP/TEMP).
  * @module
  */
+
+/**
+ * A started restricted process: its pid and the caller-owned process and Job handles.
+ * @typedef {object} JobProcess
+ * @property {number} pid
+ * @property {bigint} process
+ * @property {bigint} job
+ */
+
+/**
+ * The restricted process to start: the wrapped argv, its working directory, and
+ * the restricted primary token it runs under.
+ * @typedef {object} SpawnOptions
+ * @property {string} command
+ * @property {readonly string[]} args
+ * @property {string} cwd
+ * @property {bigint} token
+ */
+
+/**
+ * The fields of STARTUPINFOW this module encodes.
+ * @typedef {object} StartupInfoFields
+ * @property {number} cb
+ * @property {number} dwFlags
+ * @property {number} wShowWindow
+ * @property {bigint} hStdInput
+ * @property {bigint} hStdOutput
+ * @property {bigint} hStdError
+ */
+
+/**
+ * PROCESS_INFORMATION as koffi decodes it.
+ * @typedef {object} ProcessInfo
+ * @property {bigint | null} hProcess
+ * @property {bigint | null} hThread
+ * @property {number} dwProcessId
+ * @property {number} dwThreadId
+ */
+
+/** @typedef {import("./ffi.js").Win32Api} Win32Api */
 
 import * as abi from "./abi.js";
 import {
@@ -58,7 +99,7 @@ function allocStartupInfo() {
 /**
  * Encode the stdio-bearing STARTUPINFOW fields.
  * @param {bigint} startupInfo - allocated STARTUPINFOW pointer.
- * @param {object} fields - fields required for inherited stdio.
+ * @param {StartupInfoFields} fields - fields required for inherited stdio.
  */
 function encodeStartupInfo(startupInfo, fields) {
 	requireKoffi().encode(startupInfo, startupInfoType(), fields);
@@ -77,7 +118,7 @@ function allocProcessInfo() {
 /**
  * Decode PROCESS_INFORMATION.
  * @param {bigint} processInfo - struct pointer filled by CreateProcessAsUserW.
- * @returns {object} process/thread handles and ids.
+ * @returns {ProcessInfo} process/thread handles and ids.
  */
 function decodeProcessInfo(processInfo) {
 	return requireKoffi().decode(processInfo, processInformationType());
@@ -86,7 +127,7 @@ function decodeProcessInfo(processInfo) {
 /**
  * Close a handle when one was produced, ignoring close failures. Cleanup must
  * not mask the spawn outcome the caller is about to report.
- * @param {object} api - active binding table.
+ * @param {Win32Api} api - active binding table.
  * @param {bigint|null|undefined} handle - handle to close.
  */
 function closeBestEffort(api, handle) {
@@ -136,7 +177,7 @@ export function buildCommandLine(program, args) {
 /**
  * Create an unnamed Job Object that kills every member when its final handle
  * closes.
- * @param {object} api - active binding table.
+ * @param {Win32Api} api - active binding table.
  * @returns {bigint} caller-owned Job handle.
  * @remarks JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE is written into
  *   BASIC_LIMIT_INFORMATION.LimitFlags at `JOBOBJECT_EXTENDED_LIMIT_FLAGS_OFFSET`
@@ -162,10 +203,11 @@ function createKillOnCloseJob(api) {
 
 /**
  * Resolve the runner's inherited standard handles.
- * @param {object} api - active binding table.
+ * @param {Win32Api} api - active binding table.
  * @returns {{stdin: bigint, stdout: bigint, stderr: bigint}} inherited handles.
  */
 function inheritedStandardHandles(api) {
+	/** @param {number} selector @param {string} label */
 	const get = (selector, label) => {
 		const handle = api.getStdHandle(selector);
 		if (!isNullPtr(handle)) return handle;
@@ -181,8 +223,8 @@ function inheritedStandardHandles(api) {
 /**
  * Call CreateProcessAsUserW for the restricted token with a NULL environment
  * block.
- * @param {object} api - active binding table.
- * @param {object} options - command, cwd, args, and restricted primary token.
+ * @param {Win32Api} api - active binding table.
+ * @param {SpawnOptions} options - command, cwd, args, and restricted primary token.
  * @param {string} commandLine - quoted command line.
  * @param {number} creationFlags - CreateProcess flags.
  * @param {bigint} startupInfo - STARTUPINFOW pointer.
@@ -210,14 +252,14 @@ function createRestrictedProcess(api, options, commandLine, creationFlags, start
 
 /**
  * Shared suspended-create, Job-assignment, and resume lifecycle.
- * @param {object} api - active binding table.
- * @param {object} options - command, cwd, args, and restricted primary token.
+ * @param {Win32Api} api - active binding table.
+ * @param {SpawnOptions} options - command, cwd, args, and restricted primary token.
  * @param {{stdin: bigint, stdout: bigint, stderr: bigint}} stdio - handles to
  *   inherit through STARTUPINFOW.
  * @param {string} createName - Win32 API name used in diagnostics.
  * @param {(startupInfo: bigint, processInfo: bigint) => number} create - bound
  *   create call returning zero on failure.
- * @returns {{pid: number, process: bigint, job: bigint}} caller-owned handles
+ * @returns {JobProcess} caller-owned handles
  *   after a successful resume.
  */
 function spawnJobProcess(api, options, stdio, createName, create) {
@@ -228,6 +270,7 @@ function spawnJobProcess(api, options, stdio, createName, create) {
 	let created = 0;
 	let createFailureCode = 0;
 	try {
+		/** @type {[bigint, string][]} */
 		const inherited = [
 			[stdio.stdin, "stdin"],
 			[stdio.stdout, "stdout"],
@@ -307,9 +350,9 @@ function spawnJobProcess(api, options, stdio, createName, create) {
 /**
  * Spawn a restricted-token process suspended, assign it to a kill-on-close Job,
  * then resume its initial thread.
- * @param {object} api - active binding table.
- * @param {object} options - command, cwd, args, and restricted primary token.
- * @returns {{pid: number, process: bigint, job: bigint}} caller-owned process
+ * @param {Win32Api} api - active binding table.
+ * @param {SpawnOptions} options - command, cwd, args, and restricted primary token.
+ * @returns {JobProcess} caller-owned process
  *   and Job handles after a successful resume.
  * @remarks Node clears stdio handle inheritability at startup through
  *   uv_disable_stdio_inheritance. This operation temporarily restores the bits
@@ -326,7 +369,7 @@ export function spawnInheritedJobProcess(api, options) {
 
 /**
  * Wait for a process and always close its handle.
- * @param {object} api - active binding table.
+ * @param {Win32Api} api - active binding table.
  * @param {bigint} process - caller-owned process handle.
  * @returns {number} direct process exit code.
  */

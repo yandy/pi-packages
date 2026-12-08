@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { aclSkillPaths } from "../../src/win32/skill-paths";
+import { skillPathsFor } from "../../src/backends";
 
 const skillDir = fileURLToPath(new URL("../../resources/skills/diagnose-windows-sandbox-acl", import.meta.url));
 
@@ -22,14 +22,14 @@ describe("diagnosis skill packaging", () => {
 	});
 
 	it("is reachable only through the win32 gating", () => {
-		expect(aclSkillPaths("win32")).toEqual([skillDir]);
-		expect(aclSkillPaths("linux")).toEqual([]);
+		expect(skillPathsFor("win32")).toEqual([skillDir]);
+		expect(skillPathsFor("linux")).toEqual([]);
 	});
 
 	// pi 把 resources_discover 返回的路径按会话 cwd 解析（resolveResourcePath = resolvePath(p, cwd)），
 	// 所以这里必须是绝对路径——相对路径在真机上被证伪（spec §4.10）。
 	it("returns an absolute skill path pointing at the packaged skill directory", () => {
-		const [skillPath] = aclSkillPaths("win32");
+		const [skillPath] = skillPathsFor("win32");
 		expect(isAbsolute(skillPath)).toBe(true);
 		expect(skillPath).toBe(skillDir);
 		expect(existsSync(join(skillPath, "SKILL.md"))).toBe(true);
@@ -37,7 +37,7 @@ describe("diagnosis skill packaging", () => {
 
 	it("keeps the skill out of the model catalog on non-Windows by returning an empty list", () => {
 		// pi 侧语义：返回空数组 = 不追加任何技能路径（spec §4.10 已核实的 mergePaths 行为）
-		expect(aclSkillPaths("darwin")).toHaveLength(0);
+		expect(skillPathsFor("darwin")).toHaveLength(0);
 	});
 
 	it("keeps the skill out of the conventional auto-discovered skills/ directory", () => {

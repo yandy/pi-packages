@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Win32 FFI bindings and native memory helpers for the Windows ACL backend.
  *
@@ -40,12 +41,13 @@ const NT_UNC_PREFIX = "\\\\?\\UNC\\";
 /** Device path prefix (`\\.\C:`), passed through untouched like the NT prefix. */
 const DEVICE_PATH_PREFIX = "\\\\.\\";
 
+/** @type {typeof import("koffi")} */
 let cachedKoffi;
 
 /**
  * Load koffi lazily. Koffi is available on every platform; only the Win32
  * binding table is win32-specific.
- * @returns {object} the koffi module.
+ * @returns {typeof import("koffi")} the koffi module.
  */
 export function requireKoffi() {
 	cachedKoffi ??= require("koffi");
@@ -53,6 +55,18 @@ export function requireKoffi() {
 }
 
 
+/**
+ * The koffi types the backend needs: `void *`, its pointer, the `uint32 *`
+ * out-parameter pointer, and the two process records.
+ * @typedef {object} FfiTypes
+ * @property {import("koffi").TypeObject} PVOID
+ * @property {import("koffi").TypeObject} PPVOID
+ * @property {import("koffi").TypeObject} PUINT32
+ * @property {import("koffi").TypeObject} STARTUPINFOW
+ * @property {import("koffi").TypeObject} PROCESS_INFORMATION
+ */
+
+/** @type {FfiTypes | undefined} */
 let cachedTypes;
 
 /**
@@ -60,7 +74,7 @@ let cachedTypes;
  * out-parameter pointer, and the two process records. Building record types
  * only needs koffi, not a Win32 host, so the x64 size asserts also run in the
  * Linux unit tests.
- * @returns {object} cached koffi types (`PVOID`, `PPVOID`, `PUINT32`,
+ * @returns {FfiTypes} cached koffi types (`PVOID`, `PPVOID`, `PUINT32`,
  *   `STARTUPINFOW`, `PROCESS_INFORMATION`).
  */
 export function ffiTypes() {
@@ -111,7 +125,7 @@ export function ffiTypes() {
 
 /**
  * Return the STARTUPINFOW record type (Task 6 seam).
- * @returns {object} koffi record type.
+ * @returns {import("koffi").TypeObject} koffi record type.
  */
 export function startupInfoType() {
 	return ffiTypes().STARTUPINFOW;
@@ -119,7 +133,7 @@ export function startupInfoType() {
 
 /**
  * Return the PROCESS_INFORMATION record type (Task 6 seam).
- * @returns {object} koffi record type.
+ * @returns {import("koffi").TypeObject} koffi record type.
  */
 export function processInformationType() {
 	return ffiTypes().PROCESS_INFORMATION;
@@ -127,9 +141,9 @@ export function processInformationType() {
 
 /**
  * Return whether a koffi pointer or native value represents NULL.
- * @param {bigint|null|undefined} value - pointer value returned by koffi or a
+ * @param {bigint | Buffer | null | undefined} value - pointer value returned by koffi or a
  *   Win32 call.
- * @returns {boolean} true for null, undefined, or address zero.
+ * @returns {value is null | undefined} true for null, undefined, or address zero (address zero is also rejected, so the negative branch is a live pointer).
  */
 export function isNullPtr(value) {
 	return value === null || value === undefined || value === 0n;
@@ -163,7 +177,7 @@ export function runCleanupSteps(steps) {
  * free. A throwing binding or a non-NULL LocalFree result leaves ownership in
  * place for an outer cleanup pass; a successful free clears it so that pass
  * cannot double free. NULL owns nothing and is ignored.
- * @param {object} api - active Win32 binding table.
+ * @param {Win32Api} api - active Win32 binding table.
  * @param {bigint|null|undefined} pointer - allocation to release.
  * @param {() => void} clear - clears the caller's owning variable or slot.
  * @param {string} detail - operation context for a Win32 error.
@@ -244,7 +258,7 @@ export function decodePtrAt(buffer, offset) {
 
 /**
  * Decode a uint8 field at a native pointer offset.
- * @param {bigint} ptr - native record pointer.
+ * @param {bigint | Buffer} ptr - native record pointer.
  * @param {number} offset - field byte offset.
  * @returns {number} decoded value.
  */
@@ -254,7 +268,7 @@ export function decodeUint8At(ptr, offset) {
 
 /**
  * Decode a uint16 field at a native pointer offset.
- * @param {bigint} ptr - native record pointer.
+ * @param {bigint | Buffer} ptr - native record pointer.
  * @param {number} offset - field byte offset.
  * @returns {number} decoded value.
  */
@@ -264,7 +278,7 @@ export function decodeUint16At(ptr, offset) {
 
 /**
  * Decode a uint32 field at a native pointer offset.
- * @param {bigint} ptr - native record pointer.
+ * @param {bigint | Buffer} ptr - native record pointer.
  * @param {number} offset - field byte offset.
  * @returns {number} decoded value.
  */
@@ -374,9 +388,9 @@ export function ptrAddress(ptr) {
 
 /**
  * Compare two in-memory SID records without allocating strings.
- * @param {bigint} left - first native buffer.
+ * @param {bigint | Buffer} left - first native buffer.
  * @param {number} leftOffset - first SID byte offset.
- * @param {bigint} right - second native buffer.
+ * @param {bigint | Buffer} right - second native buffer.
  * @param {number} rightOffset - second SID byte offset.
  * @returns {boolean} true when revision, authority, and every sub-authority
  *   match.
@@ -433,10 +447,10 @@ function formatMessageText(formatMessageW, code) {
  * the TypeScript seam points them at the session temp dir)
  * and the piped-stdio/Pipe APIs. SetConsoleCtrlHandler stays because the
  * runner installs a Ctrl+C handler before spawning.
- * @param {object} kernel32 - loaded kernel32.dll.
- * @param {object} advapi32 - loaded advapi32.dll.
- * @param {Function} bind - shared stdcall binder (`library.func`).
- * @returns {object} the flat binding table.
+ * @param {import("koffi").LibraryHandle} kernel32 - loaded kernel32.dll.
+ * @param {import("koffi").LibraryHandle} advapi32 - loaded advapi32.dll.
+ * @param {Bind<(...args: any[]) => any>} bind - shared stdcall binder (`library.func`).
+ * @returns {Win32Api} the flat binding table.
  */
 function allBindings(kernel32, advapi32, bind) {
 	const koffi = requireKoffi();
@@ -561,12 +575,79 @@ function allBindings(kernel32, advapi32, bind) {
 	};
 }
 
+/**
+ * A native pointer as koffi returns it, or a Buffer passed where the API takes a pointer.
+ * @typedef {bigint | Buffer} Ptr
+ */
+
+/**
+ * A pointer-sized out-parameter slot (`allocPtrSlot`).
+ * @typedef {bigint} PtrSlot
+ */
+
+/**
+ * The shared stdcall binder (`library.func`).
+ * @template {(...args: any[]) => any} T
+ * @typedef {(library: import("koffi").LibraryHandle, name: string, result: any, args: any[]) => import("koffi").KoffiFunc<T>} Bind
+ */
+
+/**
+ * The Win32 binding table: every kernel32 / advapi32 function the backend binds,
+ * plus the helpers this module layers on top (see `allBindings`). Pointers are
+ * `Ptr`; `null` is accepted where the API accepts NULL.
+ *
+ * @typedef {object} Win32Api
+ * @property {(access: number, inherit: number, pid: number) => bigint} openProcess
+ * @property {(process: Ptr, access: number, token: PtrSlot) => number} openProcessToken
+ * @property {(flags: number, bytes: number) => bigint} localAlloc
+ * @property {(pointer: Ptr | null) => bigint} localFree
+ * @property {(sddl: string, sid: PtrSlot) => number} convertStringSidToSidW
+ * @property {(type: number, domain: Ptr | null, sid: Ptr, size: Ptr) => number} createWellKnownSid
+ * @property {(sid: Ptr) => number} isValidSid
+ * @property {(sid: Ptr) => number} getLengthSid
+ * @property {(size: number, destination: Ptr, source: Ptr) => number} copySid
+ * @property {(token: Ptr, informationClass: number, information: Ptr | null, length: number, returnedLength: Ptr) => number} getTokenInformation
+ * @property {(token: Ptr, informationClass: number, information: Ptr, length: number) => number} setTokenInformation
+ * @property {(existing: Ptr, flags: number, sidCount: number, sids: Ptr | null, privilegeCount: number, privileges: Ptr | null, restrictedCount: number, restricted: Ptr | null, token: PtrSlot) => number} createRestrictedToken
+ * @property {(count: number, entries: Ptr, oldAcl: Ptr | null, newAcl: PtrSlot) => number} setEntriesInAclW
+ * @property {(acl: Ptr, size: number, revision: number) => number} initializeAcl
+ * @property {(acl: Ptr, revision: number, flags: number, mask: number, sid: Ptr) => number} addMandatoryAce
+ * @property {(name: string, objectType: number, information: number, owner: Ptr | null, group: Ptr | null, dacl: Ptr | null, sacl: Ptr | null) => number} setNamedSecurityInfoW
+ * @property {(name: string, objectType: number, information: number, owner: PtrSlot, group: PtrSlot, dacl: PtrSlot, sacl: PtrSlot, descriptor: PtrSlot) => number} getNamedSecurityInfoW
+ * @property {(handle: Ptr, objectType: number, information: number, owner: PtrSlot | null, group: PtrSlot | null, dacl: PtrSlot, sacl: PtrSlot, descriptor: PtrSlot) => number} getSecurityInfo
+ * @property {(handle: Ptr, objectType: number, information: number, owner: Ptr | null, group: Ptr | null, dacl: Ptr | null, sacl: Ptr | null) => number} setSecurityInfo
+ * @property {(descriptor: Ptr, control: Ptr, revision: Ptr) => number} getSecurityDescriptorControl
+ * @property {(length: number, buffer: Ptr) => number} getTempPathW
+ * @property {(name: string, access: number, share: number, attributes: Ptr | null, disposition: number, flags: number, template: Ptr | null) => bigint} createFileW
+ * @property {(handle: Ptr, flags: number, reservedLow: number, lengthLow: number, lengthHigh: number, overlapped: Ptr) => number} lockFileEx
+ * @property {(handle: Ptr, reservedLow: number, lengthLow: number, lengthHigh: number, overlapped: Ptr) => number} unlockFileEx
+ * @property {() => number} getLastError
+ * @property {(handle: Ptr) => number} closeHandle
+ * @property {(handle: Ptr, mask: number, flags: number) => number} setHandleInformation
+ * @property {(handler: Ptr | null, add: number) => number} setConsoleCtrlHandler
+ * @property {(token: Ptr, application: string | null, commandLine: string | null, processAttributes: Ptr | null, threadAttributes: Ptr | null, inherit: number, flags: number, environment: Ptr | null, cwd: string | null, startupInfo: Ptr, processInformation: Ptr) => number} createProcessAsUserW
+ * @property {(attributes: Ptr | null, name: string | null) => bigint} createJobObjectW
+ * @property {(job: Ptr, informationClass: number, information: Ptr | Buffer, length: number) => number} setInformationJobObject
+ * @property {(job: Ptr, process: Ptr) => number} assignProcessToJobObject
+ * @property {(thread: Ptr) => number} resumeThread
+ * @property {(process: Ptr, exitCode: number) => number} terminateProcess
+ * @property {(handle: Ptr, milliseconds: number) => number} waitForSingleObject
+ * @property {(process: Ptr, exitCode: Ptr) => number} getExitCodeProcess
+ * @property {(stdHandle: number) => bigint} getStdHandle
+ * @property {(flags: number, source: Ptr | null, code: number, language: number, buffer: Ptr, size: number, args: Ptr | null) => number} formatMessageW
+ * @property {(code: number) => string} formatMessage
+ * @property {import("koffi").TypeObject} STARTUPINFOW
+ * @property {import("koffi").TypeObject} PROCESS_INFORMATION
+ */
+
+/** @type {Win32Api | undefined} */
+
 let cachedBindings;
 
 /**
  * Load the Win32 binding table. Fails before touching koffi or any DLL on
  * non-win32 hosts.
- * @returns {object} the binding table.
+ * {{ kernel32: import("koffi").LibraryHandle, advapi32: import("koffi").LibraryHandle, bind: Bind<(...args: any[]) => any> } & Win32Api} the binding table.
  */
 function createBindings() {
 	if (process.platform !== "win32") {
@@ -577,13 +658,14 @@ function createBindings() {
 	const advapi32 = koffi.load("advapi32.dll");
 	// The reference binders pass '__stdcall' explicitly; koffi ignores the
 	// convention on non-x86 hosts and x64 has a single Windows convention.
+	/** @type {Bind<(...args: any[]) => any>} */
 	const bind = (library, name, result, args) => library.func("__stdcall", name, result, args);
 	return { kernel32, advapi32, bind, ...allBindings(kernel32, advapi32, bind) };
 }
 
 /**
  * Resolve the cached Win32 binding table.
- * @returns {object} the cached binding table.
+ * @returns {Win32Api} the cached binding table.
  */
 function bindings() {
 	if (cachedBindings !== undefined) return cachedBindings;
@@ -593,7 +675,7 @@ function bindings() {
 
 /**
  * Resolve the cached Win32 binding table asynchronously.
- * @returns {Promise<object>} kernel32/advapi32 bindings plus helpers.
+ * @returns {Promise<Win32Api>} kernel32/advapi32 bindings plus helpers.
  */
 export function win32() {
 	return Promise.resolve(bindings());
@@ -601,7 +683,7 @@ export function win32() {
 
 /**
  * Resolve the cached Win32 binding table synchronously.
- * @returns {object} kernel32/advapi32 bindings plus helpers.
+ * @returns {Win32Api} kernel32/advapi32 bindings plus helpers.
  */
 export function win32SyncBindings() {
 	return bindings();
@@ -609,7 +691,7 @@ export function win32SyncBindings() {
 
 /**
  * Resolve the current Windows temporary directory.
- * @param {object} api - active Win32 binding table.
+ * @param {Win32Api} api - active Win32 binding table.
  * @returns {string} UTF-16 path reported by GetTempPathW.
  */
 export function getTempPath(api) {
@@ -629,7 +711,7 @@ export function getTempPath(api) {
 
 /**
  * Throw an explicitly captured Win32 error code.
- * @param {object} api - active Win32 binding table.
+ * @param {Win32Api} api - active Win32 binding table.
  * @param {string} name - failing Win32 operation.
  * @param {number} code - error captured before cleanup.
  * @param {string} [detail] - optional operation context, appended in brackets.
@@ -642,7 +724,7 @@ export function throwWin32(api, name, code, detail) {
 
 /**
  * Throw the current GetLastError value.
- * @param {object} api - active Win32 binding table.
+ * @param {Win32Api} api - active Win32 binding table.
  * @param {string} name - failing Win32 operation.
  * @param {string} [detail] - optional operation context, appended in brackets.
  * @returns {never} always throws Win32Error.

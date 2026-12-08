@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Win32 constants and x64 record layouts for the Windows ACL sandbox backend.
  *

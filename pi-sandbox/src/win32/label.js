@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Handle-based security descriptor access and the multi-hard-link image
  * exemption for the Windows ACL sandbox backend.
@@ -25,6 +26,8 @@
  * `.js` extension.
  * @module
  */
+
+/** @typedef {import("./ffi.js").Win32Api} Win32Api */
 
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname } from "node:path";
@@ -63,7 +66,7 @@ const NT_PATH_PREFIX = "\\\\?\\";
  * `path` must be an absolute, backslash-separated Windows path, as produced by
  * `realpathSync.native` or `path.join`: {@link toNtPath} only adds the `\\?\`
  * prefix, it does not normalize forward slashes.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} path - absolute Windows path, spelled with backslashes.
  * @param {number} access - the access rights the caller needs (READ_CONTROL to
  *   read the security descriptor, WRITE_OWNER to write the label).
@@ -88,7 +91,7 @@ export function openSecurityHandle(api, path, access) {
  * Allocation contract: both ACL pointers sit INSIDE the descriptor allocation
  * — only the descriptor may be passed to LocalFree, and not before the ACLs
  * have been read. Freeing an ACL pointer itself corrupts the heap.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {bigint} handle - open handle on the object.
  * @returns {{dacl: bigint|null, sacl: bigint|null, descriptor: bigint|null}}
  *   the current explicit DACL and label ACL (null when the object carries
@@ -115,7 +118,7 @@ export function readHandleSecurity(api, handle) {
 /**
  * Release a security descriptor returned by {@link readHandleSecurity}. A null
  * descriptor owns nothing and is not freed.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {bigint|null} descriptor - the descriptor allocation to release.
  * @param {() => void} [clear] - clears the caller's owning variable after a successful free.
  */
@@ -129,12 +132,13 @@ export function freeSecurityDescriptor(api, descriptor, clear = () => {}) {
  * `inheritance` (0 = this object only, the image exemption), set, and freed.
  * Both win32 calls are checked; a failed apply is reported before a failed
  * release, so the reason the label is missing is never hidden by cleanup.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {bigint} handle - open handle carrying WRITE_OWNER.
  * @param {bigint} labelSidPtr - the integrity SID the label names.
  * @param {number} inheritance - the label ACE inheritance flags (0 for a single object).
  */
 export function writeLabel(api, handle, labelSidPtr, inheritance) {
+	/** @type {bigint | null} */
 	let labelAcl = buildLabelAcl(api, labelSidPtr, inheritance);
 	const free = () => freeLocalAllocation(api, labelAcl, () => { labelAcl = null; }, "label ACL");
 	let applyResult;
@@ -163,7 +167,7 @@ export function writeLabel(api, handle, labelSidPtr, inheritance) {
  * authority and exactly one sub-authority count; anything else is not an
  * integrity level. With `explicitOnly`, inherited ACEs are skipped, so a label
  * that only arrived by inheritance does not read as an explicit one.
- * @param {bigint|Buffer|null} sacl - the label ACL pointer (null reads as empty).
+ * @param {bigint | Buffer | null} sacl - the label ACL pointer (null reads as empty).
  * @param {boolean} [explicitOnly] - ignore ACEs carrying `INHERITED_ACE`.
  * @returns {number[]} the integrity RIDs present.
  */
@@ -172,7 +176,7 @@ export function labelLevels(sacl, explicitOnly = false) {
 	for (const ace of readAces(sacl)) {
 		if (ace.type !== abi.SYSTEM_MANDATORY_LABEL_ACE_TYPE) continue;
 		if (explicitOnly && (ace.flags & abi.INHERITED_ACE) !== 0) continue;
-		const sid = decodeSidAt(sacl, ace.sidOffset);
+		const sid = decodeSidAt(/** @type {bigint | Buffer} */ (sacl), ace.sidOffset); // readAces yields no records for a missing ACL
 		if (sid.authority !== BigInt(abi.MANDATORY_LABEL_AUTHORITY) || sid.subAuthorities.length !== 1) continue;
 		levels.push(sid.subAuthorities[0]);
 	}
@@ -191,7 +195,7 @@ export function labelLevels(sacl, explicitOnly = false) {
  * at all is replaced by the explicit Medium. Best effort: failures are
  * collected and the walk continues, so one locked candidate cannot block the
  * grant or the other candidates.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} root - the root about to be granted.
  * @param {bigint} mediumLabelSidPtr - the Medium integrity SID to write.
  * @returns {{exempted: number, failures: Array<{path: string, error: unknown}>}}
@@ -203,8 +207,10 @@ export function exemptMultiLinkImages(api, root, mediumLabelSidPtr) {
 		if (!entry.isFile() || !IMAGE_EXTENSIONS.has(extname(entry.name).toLowerCase())) return;
 		if (statSync(path).nlink <= 1) return; // the store shares only multi-link images
 		const handle = openSecurityHandle(api, path, abi.READ_CONTROL | abi.WRITE_OWNER);
+		/** @type {bigint | null} */
 		let descriptor = null;
 		const free = () => freeSecurityDescriptor(api, descriptor, () => { descriptor = null; });
+		/** @type {bigint | null} */
 		let openHandle = handle;
 		const close = () => {
 			if (openHandle === null) return;
@@ -260,7 +266,7 @@ export function formatExemptionLine(report) {
 /**
  * Per-root pending marker for an exemption pass that left failures. It shares
  * the grant lock's path digest and GetTempPathW directory, but not its suffix.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} root - granted root.
  * @returns {string} the marker path.
  */
@@ -271,7 +277,7 @@ export function exemptionMarkerPath(api, root) {
 /**
  * Read a pending marker. Missing, unreadable, or otherwise unavailable marker
  * state all mean "no usable marker" and never escape into a grant hook.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} root - granted root.
  * @returns {string|null} marker contents, or null when none can be read.
  */
@@ -287,7 +293,7 @@ export function readExemptionMarker(api, root) {
  * Record one failed path per line as UTF-8. The lock directory normally already
  * exists; creating it here also makes the helper safe on its own. Best effort:
  * marker I/O never changes the confined command's exit status.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {string} root - granted root.
  * @param {{failures: Array<{path: string, error: unknown}>}} report - failed exemption walk.
  */
@@ -302,7 +308,9 @@ export function writeExemptionMarker(api, root, report) {
 	}
 }
 
-/** Clear a pending marker after a clean pass, ignoring every filesystem error. */
+/** Clear a pending marker after a clean pass, ignoring every filesystem error.
+ * @param {Win32Api} api
+ * @param {string} root */
 export function clearExemptionMarker(api, root) {
 	try {
 		rmSync(exemptionMarkerPath(api, root), { force: true });

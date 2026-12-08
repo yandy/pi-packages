@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Subtree traversal for the Windows ACL sandbox backend.
  *

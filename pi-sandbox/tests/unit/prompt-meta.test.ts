@@ -1,12 +1,13 @@
 import { describe, it } from "vitest";
 import { createSandboxTools, type SandboxToolDeps } from "../../src/tools";
 import { assertPromptHygiene } from "../../../scripts/prompt-hygiene";
+import { hostFor } from "../../src/host";
 
 function deps(): SandboxToolDeps {
 	return {
 		cwd: "/tmp",
 		permission: { override: undefined } as never,
-		platform: "linux",
+		host: hostFor("linux"),
 		_toolStorageRoots: [],
 		// 只装配不执行：注入一个不触碰文件系统的 SessionTemp。
 		sessionTemp: { path: () => "/unused", ensure: () => "/unused", dispose: () => {} },

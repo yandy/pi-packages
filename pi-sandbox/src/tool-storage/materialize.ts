@@ -3,30 +3,11 @@ import { reportConfigWarning } from "../config-warnings";
 import { canonicalizeTarget } from "../fence";
 import { canonicalPath } from "../policy";
 import type { ToolStoragePlan } from "./detect";
-import { pathApi } from "./paths";
+import { comparablePath, isSameOrUnder, pathApi } from "./paths";
 
 export interface ToolStorageMaterializeDeps {
 	mkdir?: typeof mkdirSync;
 	warn?: (message: string) => void;
-}
-
-function comparable(path: string, plan: ToolStoragePlan): string {
-	const normalized = pathApi(plan.platform).normalize(path);
-	return plan.platform === "win32" ? normalized.toLowerCase() : normalized;
-}
-
-function samePath(left: string, right: string, plan: ToolStoragePlan): boolean {
-	return comparable(left, plan) === comparable(right, plan);
-}
-
-/** Whether `child` is the same directory as `root` or below it. */
-function isSameOrUnder(child: string, root: string, plan: ToolStoragePlan): boolean {
-	const normalizedChild = comparable(child, plan);
-	const normalizedRoot = comparable(root, plan);
-	if (normalizedChild === normalizedRoot) return true;
-	const separator = plan.platform === "win32" ? "\\" : "/";
-	const prefix = normalizedRoot.endsWith(separator) ? normalizedRoot : `${normalizedRoot}${separator}`;
-	return normalizedChild.startsWith(prefix);
 }
 
 function protectedRoots(plan: ToolStoragePlan): string[] {
@@ -46,14 +27,20 @@ function unsafeWithProtectedRoots(
 	const pathImpl = pathApi(plan.platform);
 	if (!pathImpl.isAbsolute(path)) return "path is not absolute";
 	const normalized = pathImpl.normalize(path);
-	if (samePath(normalized, pathImpl.parse(normalized).root, plan)) return "path is a filesystem root";
+	if (comparablePath(normalized, plan.platform) === comparablePath(pathImpl.parse(normalized).root, plan.platform)) {
+		return "path is a filesystem root";
+	}
 	// An automatic root may live below home, but may never contain home itself.
-	if (isSameOrUnder(plan.home, normalized, plan)) return "path is home or one of its ancestors";
+	if (isSameOrUnder(plan.home, normalized, plan.platform)) return "path is home or one of its ancestors";
 	for (const shared of plan.sharedRoots) {
-		if (samePath(normalized, shared, plan)) return "path is a shared base directory";
+		if (comparablePath(normalized, plan.platform) === comparablePath(shared, plan.platform))
+			return "path is a shared base directory";
 	}
 	for (const protectedRoot of protectedRoots) {
-		if (isSameOrUnder(normalized, protectedRoot, plan) || isSameOrUnder(protectedRoot, normalized, plan)) {
+		if (
+			isSameOrUnder(normalized, protectedRoot, plan.platform) ||
+			isSameOrUnder(protectedRoot, normalized, plan.platform)
+		) {
 			return "path overlaps a configuration, credential, or pi agent directory";
 		}
 	}
@@ -125,7 +112,7 @@ export function materializeToolStorageRoots(plan: ToolStoragePlan, deps: ToolSto
 				reject(root.path, `real path ${canonical}: ${canonicalReason}`);
 				continue;
 			}
-			const key = plan.platform === "win32" ? canonical.toLowerCase() : canonical;
+			const key = comparablePath(canonical, plan.platform);
 			if (seen.has(key)) continue;
 			seen.add(key);
 			result.push(canonical);

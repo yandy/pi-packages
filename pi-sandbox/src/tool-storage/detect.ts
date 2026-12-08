@@ -1,7 +1,7 @@
-import { accessSync, constants, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { posix, win32 } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { detectHost, hostFor } from "../host";
 import { enumeratePathCandidates } from "@yandy0725/pi-shared/path-exec";
 import { canonicalPath } from "../policy";
 import {
@@ -11,7 +11,7 @@ import {
 	type ToolStorageProfileId,
 	type ToolStorageRoot,
 } from "./catalog";
-import { absoluteEnvRoot, dedupePaths, envValue, pathApi } from "./paths";
+import { absoluteEnvRoot, comparablePath, dedupePaths, pathApi } from "./paths";
 
 export interface ToolStoragePlan {
 	platform: ToolStoragePlatform;
@@ -42,16 +42,6 @@ function isFile(path: string): boolean {
 	}
 }
 
-function isExecutableFile(path: string): boolean {
-	try {
-		if (!statSync(path).isFile()) return false;
-		accessSync(path, constants.X_OK);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 function commandExists(
 	command: string,
 	platform: ToolStoragePlatform,
@@ -75,13 +65,12 @@ export function usablePnpmRuntimeRoot(
 	platform: ToolStoragePlatform,
 	uid: number | null,
 ): string | null {
-	if (platform === "win32" || uid === null) return null;
-	const value = envValue(env, platform, "XDG_RUNTIME_DIR");
-	if (value === undefined || !posix.isAbsolute(value)) return null;
+	const value = hostFor(platform).dirs.runtimeRoot(env);
+	if (value === undefined || uid === null || !pathApi(platform).isAbsolute(value)) return null;
 	try {
 		const stat = statSync(value);
 		return stat.isDirectory() && stat.uid === uid && (stat.mode & 0o300) === 0o300 && (stat.mode & 0o022) === 0
-			? posix.normalize(value)
+			? pathApi(platform).normalize(value)
 			: null;
 	} catch {
 		return null;
@@ -89,13 +78,13 @@ export function usablePnpmRuntimeRoot(
 }
 
 export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetectDeps = {}): ToolStoragePlan {
-	const platform = (deps.platform ?? process.platform) as ToolStoragePlatform;
+	const platform = (deps.platform ?? detectHost().platform) as ToolStoragePlatform;
 	const env = deps.env ?? process.env;
 	const home = deps.home ?? homedir();
 	const agentDir = deps.agentDir ?? getAgentDir();
 	const canonicalWorkspace = canonicalPath(workspaceRoot);
-	const uid = Object.hasOwn(deps, "uid") ? (deps.uid ?? null) : (process.getuid?.() ?? null);
-	const executable = deps.isExecutable ?? (platform === "win32" ? isFile : isExecutableFile);
+	const uid = Object.hasOwn(deps, "uid") ? (deps.uid ?? null) : detectHost().uid;
+	const executable = deps.isExecutable ?? hostFor(platform).isExecutable;
 	const file = deps.isFile ?? isFile;
 	const selected = TOOL_STORAGE_PROFILES.filter(
 		(profile) =>
@@ -116,23 +105,22 @@ export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetect
 	const roots = selected.flatMap((profile) => profile.roots(context));
 	const seenRoots = new Set<string>();
 	const uniqueRoots = roots.filter((root) => {
-		const key = platform === "win32" ? root.path.toLowerCase() : root.path;
+		const key = comparablePath(root.path, platform);
 		if (seenRoots.has(key)) return false;
 		seenRoots.add(key);
 		return true;
 	});
+	// 共享基目录（不得整体成为可写根）：用户目录、各 XDG 位置，以及 Windows 的两个 AppData 目录。
+	const dirs = hostFor(platform).dirs;
+	const dirContext = { env, home };
 	const sharedRoots = [
 		home,
 		...["XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"]
 			.map((name) => absoluteEnvRoot(env, platform, name))
 			.filter((path): path is string => path !== undefined),
-		...(platform === "win32"
-			? [
-					absoluteEnvRoot(env, platform, "LOCALAPPDATA") ?? win32.join(home, "AppData", "Local"),
-					absoluteEnvRoot(env, platform, "APPDATA") ?? win32.join(home, "AppData", "Roaming"),
-				]
-			: []),
-	];
+		dirs.localAppData(dirContext),
+		dirs.roamingAppData(dirContext),
+	].filter((path): path is string => path !== undefined);
 	return {
 		platform,
 		home,

@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fromNtPath } from "../../../src/win32/ffi.js";
 import { walkTree } from "../../../src/win32/walk.js";
+import { symlinkOrJunction } from "../../fixtures/links";
 
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "pi-sandbox-walk-")); });
@@ -14,7 +15,7 @@ describe("walkTree", () => {
 		const a = join(root, "a"); const b = join(a, "b");
 		mkdirSync(b, { recursive: true });
 		writeFileSync(join(a, "x.txt"), "x"); writeFileSync(join(b, "y.txt"), "y");
-		symlinkSync(b, join(a, "link"), process.platform === "win32" ? "junction" : "dir");
+		symlinkOrJunction(b, join(a, "link"));
 		const seen: string[] = [];
 		const { failures } = walkTree(root, (path) => { seen.push(fromNtPath(path)); });
 		expect(failures).toEqual([]);

@@ -6,6 +6,7 @@ import { PassThrough } from "node:stream";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createSandboxBashOps } from "../../src/bash-ops";
 import { escalationHintMarker, sandboxDenialMarker } from "../../src/escalation";
+import { hostFor } from "../../src/host";
 
 function fakeChild() {
 	const child = new EventEmitter() as EventEmitter & {
@@ -34,11 +35,11 @@ const bwrapSelected = { selected: { runner: "bwrap" as const, enforcement: "full
  * 平台注入（testing.md「参数注入」）：本文件除末尾的 win32 用例外，验证的都是 **POSIX 受限逻辑**
  * （confined argv / profile / env 清洗 / denial 分类 / 超时与 abort）。win32 上 `createSandboxBashOps`
  * 会按 Ruling 2 在任何 spawn 前拒绝 bash，若不注入平台，这些用例在 Windows 上就退化成「测拒绝守卫」。
- * 注入 `platform: "linux"` 让它们在任何宿主上都执行；win32 的 bash 拒绝由本文件末尾的 win32 用例、
+ * 注入 `host: hostFor("linux")` 让它们在任何宿主上都执行；win32 的 bash 拒绝由本文件末尾的 win32 用例、
  * `tests/unit/confine.test.ts` 与 `tests/win32/*`（`e2e.test.ts`）覆盖。
  */
 const noGpuDevices = () => [] as const;
-const posix = { platform: "linux" as const, hooks: { discoverGpuDevices: noGpuDevices } };
+const posix = { host: hostFor("linux"), hooks: { discoverGpuDevices: noGpuDevices } };
 /** 会话 temp 根（spec 2026-12-02 §5）：子进程 env 的 TMPDIR/TMP/TEMP 指向它。 */
 const TEMP = "/session/temp";
 
@@ -250,7 +251,7 @@ describe("createSandboxBashOps", () => {
 	it("refuses bash on win32 confined modes before spawning, but danger-full-access still spawns", async () => {
 		const confinedSpawn = vi.fn(() => fakeChild()) as never;
 		const confined = createSandboxBashOps({
-			mode: "workspace-write", workspaceRoot: process.cwd(), tempRoot: TEMP, platform: "win32", spawnFn: confinedSpawn,
+			mode: "workspace-write", workspaceRoot: process.cwd(), tempRoot: TEMP, host: hostFor("win32"), spawnFn: confinedSpawn,
 		});
 		await expect(confined.exec("echo hi", cwd, { onData: () => {} })).rejects.toThrowError(/bash is not supported on Windows/);
 		expect(confinedSpawn).not.toHaveBeenCalled(); // guard 在 confine/spawn 之前 fail-closed
@@ -258,7 +259,7 @@ describe("createSandboxBashOps", () => {
 		const child = fakeChild();
 		const dfaSpawn = vi.fn(() => child) as never;
 		const dfa = createSandboxBashOps({
-			mode: "danger-full-access", workspaceRoot: process.cwd(), tempRoot: TEMP, platform: "win32", spawnFn: dfaSpawn,
+			mode: "danger-full-access", workspaceRoot: process.cwd(), tempRoot: TEMP, host: hostFor("win32"), spawnFn: dfaSpawn,
 		});
 		const p = dfa.exec("echo hi", cwd, { onData: () => {} });
 		await settle(child, 0);

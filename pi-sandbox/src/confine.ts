@@ -1,26 +1,19 @@
-import { discoverGpuDevices } from "./gpu";
-import { canonicalPath, canonicalRoots, type ConfinedSandboxMode, type SandboxMode } from "./policy";
 import {
-	bwrapProfileArgs,
-	LAUNCHER_BIN,
-	LAUNCHER_FAILURE_EXIT,
-	runnerInvocation,
+	backendFor,
+	customRunnerBackend,
 	selectRunner,
-	windowsAclAvailability,
-	type RunnerHooks,
+	type BackendHooks,
+	type RunnerFailureRule,
 	type RunnerPolicy,
+	type SandboxBackend,
 	type SandboxEnforcement,
 	type SelectedRunner,
-} from "./runners";
+} from "./backends";
+import { discoverGpuDevices } from "./gpu";
+import type { Host } from "./host";
+import { canonicalPath, canonicalRoots, type ConfinedSandboxMode, type SandboxMode } from "./policy";
 
-export interface RunnerFailureRule {
-	/** 非零 exit code 门控；缺省允许任何非零 exit。 */
-	allowedExitCodes?: readonly number[];
-	/** 标识 runner 致命诊断的非空子串（一行内）。 */
-	fatalSignatures: readonly string[];
-	/** 在 fatal 匹配前按整行相等剔除的良性 stderr 行。 */
-	informationalLines?: readonly string[];
-}
+export type { RunnerFailureRule };
 
 export interface ConfinedArgv {
 	argv: string[];
@@ -42,59 +35,15 @@ export class SandboxUnavailableError extends Error {
 	}
 }
 
-/** 每个后端自己的拒绝方言（禁止跨后端并集，spec §6）。 */
-export const DENIAL_SIGNATURES = {
-	bwrap: ["read-only file system"],
-	landlock: ["permission denied"],
-	seatbelt: ["operation not permitted"],
-	runnerCommand: ["read-only file system", "permission denied"],
-	// 移植契约（Ruling 6）：覆盖 cmd（Access is denied）、pwsh/.NET（Access to the path…）、
-	// Node EACCES/EPERM 与 git-bash（permission denied / operation not permitted）四种方言。
-	"windows-acl": ["access is denied", "access to the path", "permission denied", "operation not permitted"],
-} as const;
-
-export const RUNNER_FAILURE_RULES = {
-	bwrap: [{ fatalSignatures: ["bwrap: "] }],
-	landlock: [
-		{
-			allowedExitCodes: [LAUNCHER_FAILURE_EXIT],
-			fatalSignatures: [`${LAUNCHER_BIN}: `],
-			informationalLines: [`${LAUNCHER_BIN}: partial enforcement (older Landlock ABI)`],
-		},
-	],
-	seatbelt: [{ fatalSignatures: ["sandbox-exec: "] }],
-	// 移植契约（Ruling 7）：exit 127 门控 + runner 前缀签名，避免把受限命令自己打印的
-	// 同名字样误判为 runner 失败（命令确实跑过时绝不判 runner 失败）。
-	"windows-acl": [{ allowedExitCodes: [127], fatalSignatures: ["windows-acl-run: "] }],
-} as const satisfies Record<"bwrap" | "landlock" | "seatbelt" | "windows-acl", readonly RunnerFailureRule[]>;
-
-/** Windows 受限模式只支持 pwsh（Ruling 2）：bash 在任何受限模式下拒绝执行，绝不 spawn。
- *  纵深防御：本包在 win32 上把 bash 注册为 `exposure: "hidden"`（D3 第三版：模型不可达、也无法被
- *  `defaultTools`/`--tools` 命名激活），故正常路径下模型根本不会看到 bash；本类仍保留为**拒绝壳**，
- *  以防未来宿主改变激活语义或有人直接调用该工具定义。
- *  文案只给**有效**指引：`defaultTools` 的 `-bash` 去不掉扩展注册的工具——所以不再教用户改
- *  `defaultTools`，只说明“用 powershell、bash 保持 fail-closed、danger-full-access 是唯一显式逃生门”。 */
-export class UnsupportedWindowsShellError extends Error {
-	constructor(shell: string) {
-		super(
-			`[sandbox: ${shell} is not supported on Windows]\n` +
-				`pi-sandbox confines Windows commands through the powershell tool only; use the powershell tool instead of bash — the command was NOT executed.\n` +
-				`bash stays fail-closed on Windows: enabling it explicitly does not unconfine it.\n` +
-				`"danger-full-access" remains the only explicit bypass.`,
-		);
-		this.name = "UnsupportedWindowsShellError";
-	}
-}
-
 /**
- * Windows 受限模式只支持 pwsh（Ruling 2）：bash 在任何受限模式下拒绝执行，绝不 spawn。
+ * 被宿主拒绝的 shell 在任何受限模式下都不执行，绝不 spawn（Windows 受限模式只支持 pwsh，Ruling 2）。
  * @param shell - 待执行的 shell 名（`"bash"` / `"powershell"`）。
- * @param platform - 宿平台（注入点）。
+ * @param host - 宿主适配器（注入点）。
  * @param mode - 本次调用解析出的生效模式。
  */
-export function assertShellAllowed(shell: string, platform: string, mode: SandboxMode): void {
-	if (platform === "win32" && shell === "bash" && mode !== "danger-full-access") {
-		throw new UnsupportedWindowsShellError(shell);
+export function assertShellAllowed(shell: string, host: Host, mode: SandboxMode): void {
+	if (host.refusedShells.some((refused) => refused === shell) && mode !== "danger-full-access") {
+		throw host.unsupportedShellError(shell);
 	}
 }
 
@@ -104,7 +53,7 @@ export interface ConfineOptions {
 	runnerCommand?: string[] | null;
 	runnerFailureSignatures?: string[] | null;
 	probeTimeoutMs?: number;
-	hooks?: RunnerHooks;
+	hooks?: BackendHooks;
 	/** workspace-write 下追加的可写根（生产来自 extraWritableDirs 配置）；此处统一 canonical 化并去重。 */
 	extraRoots?: readonly string[];
 	/**
@@ -130,41 +79,34 @@ export function confine(
 		tempRoot: canonicalPath(opts.tempRoot),
 		extraRoots: canonicalRoots(opts.extraRoots ?? []),
 	};
-	const discoverDevices = opts.hooks?.discoverGpuDevices ?? discoverGpuDevices;
+	const hooks = opts.hooks ?? {};
+	const discoverDevices = hooks.discoverGpuDevices ?? discoverGpuDevices;
 
+	// 后端归属：配置了自定义 runner 就是它，否则是选型结果；选不出后端即 fail-closed。
+	let backend: SandboxBackend;
+	let enforcement: SandboxEnforcement;
 	if (opts.runnerCommand && opts.runnerCommand.length > 0) {
-		policy.gpuDevices = discoverDevices();
-		return {
-			argv: [...opts.runnerCommand, ...bwrapProfileArgs(policy), "--", ...argv],
-			enforcement: "full",
-			denialSignatures: DENIAL_SIGNATURES.runnerCommand,
-			runnerFailureRules: [{ fatalSignatures: opts.runnerFailureSignatures ?? [] }],
-		};
+		backend = customRunnerBackend({
+			runnerCommand: opts.runnerCommand,
+			runnerFailureSignatures: opts.runnerFailureSignatures ?? [],
+		});
+		enforcement = backend.enforcement;
+	} else {
+		const selected = opts.selected ?? selectRunner(opts.probeTimeoutMs ?? 5000, hooks);
+		if (selected.runner === "unavailable") throw new SandboxUnavailableError(mode);
+		backend = backendFor(selected.runner);
+		enforcement = selected.enforcement;
 	}
-
-	const selected = opts.selected ?? selectRunner(opts.probeTimeoutMs ?? 5000, opts.hooks);
-	if (selected.runner === "unavailable") throw new SandboxUnavailableError(mode);
-	if (selected.runner === "bwrap" || selected.runner === "landlock") policy.gpuDevices = discoverDevices();
-
-	// win32 的可用性只解析一次并透传给 runnerInvocation（Task 9 约定）；
-	// 注入即权威：hook 存在时其返回值就是结论（含显式 undefined），绝不回退真实探测。
+	// 注入即权威：hook 存在时 prepare 的结论就是结论（含显式失败），绝不回退真实探测。
 	// 不可解析即 fail-closed 抛 SandboxUnavailableError，绝不构造跑不起来的 argv。
-	let availability: { node: string; runner: string } | undefined;
-	if (selected.runner === "windows-acl") {
-		// 注入即权威：windowsAclRung 存在时 windowsAclAvailability 首行直接返回其结论。
-		availability = windowsAclAvailability(opts.hooks ?? {});
-		if (availability === undefined) {
-			throw new SandboxUnavailableError(
-				mode,
-				"win32 runner is not resolvable (missing runner file, koffi, or a node executable)",
-			);
-		}
-	}
+	const prepared = backend.prepare(hooks);
+	if (!prepared.ok) throw new SandboxUnavailableError(mode, prepared.detail);
+	if (backend.discoversGpuDevices) policy.gpuDevices = discoverDevices();
 	return {
-		argv: [...runnerInvocation(selected, policy, opts.hooks, availability), "--", ...argv],
-		enforcement: selected.enforcement,
-		denialSignatures: DENIAL_SIGNATURES[selected.runner],
-		runnerFailureRules: RUNNER_FAILURE_RULES[selected.runner],
+		argv: [...prepared.argvPrefix(policy), "--", ...argv],
+		enforcement,
+		denialSignatures: backend.denialSignatures,
+		runnerFailureRules: backend.failureRules,
 	};
 }
 

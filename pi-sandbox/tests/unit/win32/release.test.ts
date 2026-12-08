@@ -1,5 +1,5 @@
 // pi-sandbox/tests/unit/win32/release.test.ts
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import { hasCapabilityAce, readAces } from "../../../src/win32/acl.js";
 import { decodeBytes, decodeSidAt, decodeUint16At, fromNtPath } from "../../../src/win32/ffi.js";
 import { inspectEntry, main, release } from "../../../src/win32/release.js";
 import { fakeAcl, labelAcl, LOW_SID, makeLabelApi, MEDIUM_SID, ownedWorkspaceSid, TEMP_SID, USER_SID, WORKSPACE_SID, WORLD_SID } from "../../fixtures/fake-acl";
+import { symlinkOrJunction } from "../../fixtures/links";
 
 let root = "";
 beforeEach(() => {
@@ -164,7 +165,7 @@ it("fails on a missing directory and on a file without a Win32 call", () => {
 });
 it("refuses a reparse point", () => {
 	const real = mkdtempSync(join(root, "real-")); const link = join(root, "link-");
-	symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
+	symlinkOrJunction(real, link);
 	const { api, calls } = makeLabelApi({ tempRoot: root });
 	expect(release(api as never, link)).toEqual({ path: link, error: `is a reparse point: ${link}` });
 	expect(calls).toEqual([]);

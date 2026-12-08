@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Restricted-token construction: open the current process token, extract its
  * logon SID, build the well-known SIDs, and call CreateRestrictedToken with
@@ -15,6 +16,8 @@
  * `packages/sandbox/sandbox-windows-acl/src/token.ts`.
  * @module
  */
+
+/** @typedef {import("./ffi.js").Win32Api} Win32Api */
 
 import { buildExplicitAccess } from "./acl.js";
 import * as abi from "./abi.js";
@@ -37,7 +40,7 @@ import {
  * CreateRestrictedToken requires (the POC's OpenProcessToken call; the token
  * handle is obtained through a real OpenProcess handle because the
  * GetCurrentProcess() pseudo-handle is not addressable through koffi).
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @returns {bigint} the opened token handle.
  */
 export function openCurrentProcessToken(api) {
@@ -65,7 +68,7 @@ export function openCurrentProcessToken(api) {
  * Find and copy the token's logon session SID (S-1-5-5-x-y, attribute
  * SE_GROUP_LOGON_ID). The restricted token needs it for WinSta0/desktop and
  * other per-logon objects; the POC extracts it the same way.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {bigint} token - the token whose groups are scanned.
  * @returns {bigint} a copied logon SID (thrown when the token carries none).
  */
@@ -100,7 +103,7 @@ export function findLogonSid(api, token) {
 
 /**
  * Create one well-known SID (68-byte buffer) and assert its validity.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {number} type - the WELL_KNOWN_SID_TYPE to create.
  * @returns {bigint} the created SID pointer.
  */
@@ -127,7 +130,7 @@ export function makeWellKnownSid(api, type) {
  * object's own DACL passes pass-2 while object creation itself stays gated by
  * the parent container's DACL (files outside the granted trees remain
  * uncreatable). Fails closed: any Win32 failure throws before the spawn.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {bigint} token - the restricted token to adjust (requires TOKEN_ADJUST_DEFAULT).
  * @param {bigint} sidPtr - the restricting SID whose full-access ACE joins the default DACL.
  */
@@ -171,7 +174,7 @@ export function setTokenDefaultDaclGrant(api, token, sidPtr) {
  * the mandatory labels `grantWrite` applies are matched against; a token left
  * at Medium would ignore them. Requires TOKEN_ADJUST_DEFAULT on the token;
  * fails closed before any child is spawned.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {bigint} token - the restricted token to lower.
  * @param {bigint} lowLabelSidPtr - the Low integrity SID (S-1-16-4096).
  */
@@ -187,6 +190,7 @@ export function restrictTokenIntegrity(api, token, lowLabelSidPtr) {
 }
 
 /** Pack `SID_AND_ATTRIBUTES[count]` (16-byte stride; Attributes stay 0). */
+/** @param {bigint[]} sids */
 function buildRestrictingSids(sids) {
 	const buffer = Buffer.alloc(abi.SID_AND_ATTRIBUTES_SIZE * sids.length);
 	sids.forEach((sid, index) => {
@@ -227,7 +231,7 @@ function buildRestrictingSids(sids) {
  * README's "Console isolation is unavailable" entry records the verified
  * failure modes. FAILS CLOSED: any failure throws — never
  * spawn unrestricted.
- * @param {object} api - the binding table.
+ * @param {Win32Api} api - the binding table.
  * @param {bigint} currentToken - the process token to restrict.
  * @param {bigint} logonSid - the copied logon session SID.
  * @param {readonly bigint[]} writeSids - the distinct write SIDs forming the workspace and

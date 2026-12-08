@@ -4,11 +4,10 @@ import {
 	classifyDenial,
 	classifyRunnerFailure,
 	confine,
-	DENIAL_SIGNATURES,
-	RUNNER_FAILURE_RULES,
 	SandboxUnavailableError,
-	UnsupportedWindowsShellError,
 } from "../../src/confine";
+import { backendFor } from "../../src/backends";
+import { UnsupportedWindowsShellError, hostFor } from "../../src/host";
 
 const noGpuDevices = () => [] as const;
 const hooks = { launcherPath: () => "/opt/landlock-run", discoverGpuDevices: noGpuDevices };
@@ -26,7 +25,7 @@ describe("confine", () => {
 			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws", "--", "bash", "-c", "true",
 		]);
 		expect(result.denialSignatures).toEqual(["read-only file system"]);
-		expect(result.runnerFailureRules).toEqual(RUNNER_FAILURE_RULES.bwrap);
+		expect(result.runnerFailureRules).toEqual(backendFor("bwrap").failureRules);
 	});
 	it("landlock: injected launcher path, per-backend dialect (no cross-backend union)", () => {
 		const result = confine(["true"], "read-only", "/ws", { tempRoot: TEMP,
@@ -42,21 +41,6 @@ describe("confine", () => {
 			.toThrow(SandboxUnavailableError);
 		expect(() => confine(["true"], "read-only", "/ws", { tempRoot: TEMP, selected: { runner: "unavailable" } }))
 			.toThrow(/SANDBOX_UNAVAILABLE/);
-	});
-	it("runnerCommand override: bwrap-dialect profile appended, custom failure signatures", () => {
-		const result = confine(["true"], "workspace-write", "/ws", { tempRoot: TEMP,
-			runnerCommand: ["myrunner", "--flag"],
-			runnerFailureSignatures: ["myrunner: "],
-			hooks: { discoverGpuDevices: noGpuDevices },
-		});
-		expect(result.argv).toEqual([
-			"myrunner", "--flag",
-			"--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
-			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws", "--", "true",
-		]);
-		expect(result.enforcement).toBe("full");
-		expect(result.denialSignatures).toEqual(["read-only file system", "permission denied"]);
-		expect(result.runnerFailureRules).toEqual([{ fatalSignatures: ["myrunner: "] }]);
 	});
 	it("discovers bwrap GPU devices afresh for every invocation", () => {
 		const discoverGpuDevices = vi.fn()
@@ -79,20 +63,6 @@ describe("confine", () => {
 		expect(second.argv).toEqual([
 			"bwrap", "--ro-bind", "/", "/", "--dev", "/dev",
 			"--dev-bind-try", "/dev/dri", "/dev/dri",
-			"--unshare-pid", "--proc", "/proc", "--die-with-parent", "--", "true",
-		]);
-	});
-
-	it("shares discovered devices with a custom bwrap runner", () => {
-		const result = confine(["true"], "read-only", "/ws", { tempRoot: TEMP,
-			runnerCommand: ["myrunner"],
-			runnerFailureSignatures: ["myrunner: "],
-			hooks: { discoverGpuDevices: () => ["/dev/nvidia0"] },
-		});
-
-		expect(result.argv).toEqual([
-			"myrunner", "--ro-bind", "/", "/", "--dev", "/dev",
-			"--dev-bind-try", "/dev/nvidia0", "/dev/nvidia0",
 			"--unshare-pid", "--proc", "/proc", "--die-with-parent", "--", "true",
 		]);
 	});
@@ -129,7 +99,7 @@ describe("confine", () => {
 });
 
 describe("classifyRunnerFailure", () => {
-	const rules = RUNNER_FAILURE_RULES.landlock;
+	const rules = backendFor("landlock").failureRules;
 	it("exit 125 + fatal landlock-run line → matched line", () => {
 		expect(classifyRunnerFailure(125, "landlock-run: ruleset creation failed: EOPNOTSUPP", rules))
 			.toBe("landlock-run: ruleset creation failed: EOPNOTSUPP");
@@ -149,13 +119,13 @@ describe("classifyRunnerFailure", () => {
 		expect(classifyRunnerFailure(null, "landlock-run: x", rules)).toBeUndefined();
 	});
 	it("bwrap rule has no exit gate: any nonzero exit with 'bwrap: ' matches", () => {
-		expect(classifyRunnerFailure(1, "bwrap: Can't mount proc", RUNNER_FAILURE_RULES.bwrap)).toContain("bwrap: ");
+		expect(classifyRunnerFailure(1, "bwrap: Can't mount proc", backendFor("bwrap").failureRules)).toContain("bwrap: ");
 	});
 });
 
 describe("windows-acl dialect", () => {
 	it("classifies the four Windows denial dialects case-insensitively", () => {
-		const signatures = DENIAL_SIGNATURES["windows-acl"];
+		const signatures = backendFor("windows-acl").denialSignatures;
 		expect(signatures).toEqual(["access is denied", "access to the path", "permission denied", "operation not permitted"]);
 		for (const text of [
 			"Access is denied.",
@@ -170,7 +140,7 @@ describe("windows-acl dialect", () => {
 	});
 
 	it("treats exit 127 plus the runner signature as a runner failure (and nothing else)", () => {
-		const rules = RUNNER_FAILURE_RULES["windows-acl"];
+		const rules = backendFor("windows-acl").failureRules;
 		expect(classifyRunnerFailure(127, "windows-acl-run: --temp is not an existing directory: C:\\nope", rules)).toMatch(/--temp is not an existing directory/);
 		// 已知取舍：受限命令自身 exit 127 且恰好打印签名也会命中（Review Focus #3）
 		expect(classifyRunnerFailure(127, "windows-acl-run: Access is denied.", rules)).toBeDefined();
@@ -194,8 +164,8 @@ describe("windows-acl dialect", () => {
 		// 显式字面量：锁定方言内容与顺序，以及 127 exit 门控（不能只跟导出表互等，否则缺键时 undefined===undefined 假阳性）
 		expect(confined.denialSignatures).toEqual(["access is denied", "access to the path", "permission denied", "operation not permitted"]);
 		expect(confined.runnerFailureRules).toEqual([{ allowedExitCodes: [127], fatalSignatures: ["windows-acl-run: "] }]);
-		expect(confined.denialSignatures).toEqual(DENIAL_SIGNATURES["windows-acl"]);
-		expect(confined.runnerFailureRules).toEqual(RUNNER_FAILURE_RULES["windows-acl"]);
+		expect(confined.denialSignatures).toEqual(backendFor("windows-acl").denialSignatures);
+		expect(confined.runnerFailureRules).toEqual(backendFor("windows-acl").failureRules);
 	});
 
 	it("resolves the rung exactly once and never consults it a second time", () => {
@@ -203,7 +173,7 @@ describe("windows-acl dialect", () => {
 		const confined = confine(["true"], "read-only", "C:\\work\\demo", { tempRoot: TEMP,
 			selected: { runner: "windows-acl", enforcement: "partial" },
 			hooks: {
-				// 第二次解析才失败：确认 confine 解析一次后透传，runnerInvocation 不再自行解析
+				// 第二次解析才失败：确认 confine 只解析一次，argv 前缀沿用首次解析的结论
 				windowsAclRung: () => {
 					rungCalls += 1;
 					return rungCalls === 1 ? { node: "C:\\node.exe", runner: "C:\\runner.js" } : undefined;
@@ -247,11 +217,11 @@ describe("windows-acl dialect", () => {
 	});
 
 	it("refuses bash on win32 confined modes and nothing else", () => {
-		expect(() => assertShellAllowed("bash", "win32", "workspace-write")).toThrowError(UnsupportedWindowsShellError);
-		expect(() => assertShellAllowed("bash", "win32", "read-only")).toThrowError(UnsupportedWindowsShellError);
-		expect(() => assertShellAllowed("bash", "win32", "danger-full-access")).not.toThrow();
-		expect(() => assertShellAllowed("bash", "linux", "workspace-write")).not.toThrow();
-		expect(() => assertShellAllowed("powershell", "win32", "read-only")).not.toThrow();
+		expect(() => assertShellAllowed("bash", hostFor("win32"), "workspace-write")).toThrowError(UnsupportedWindowsShellError);
+		expect(() => assertShellAllowed("bash", hostFor("win32"), "read-only")).toThrowError(UnsupportedWindowsShellError);
+		expect(() => assertShellAllowed("bash", hostFor("win32"), "danger-full-access")).not.toThrow();
+		expect(() => assertShellAllowed("bash", hostFor("linux"), "workspace-write")).not.toThrow();
+		expect(() => assertShellAllowed("powershell", hostFor("win32"), "read-only")).not.toThrow();
 	});
 });
 

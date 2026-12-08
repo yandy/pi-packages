@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { access as fsAccess, constants } from "node:fs/promises";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
+import { type Host, detectHost } from "./host";
 import {
 	classifyDenial,
 	classifyRunnerFailure,
@@ -15,25 +16,13 @@ import { sessionTempEnv } from "./session-temp";
 
 export type SpawnFn = (program: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
-/** I3：杀整个进程组（detached spawn → 子进程是组长）；失败（无 pid/组不存在）回退杀直接子进程。 */
-function killTree(child: ChildProcess, signal: NodeJS.Signals, platform: string): void {
-	// win32 没有进程组：杀 runner 即关闭 Job，受限子孙随之灭亡（spec §4.7）
-	if (platform !== "win32" && child.pid !== undefined) {
-		try {
-			process.kill(-child.pid, signal);
-			return;
-		} catch {}
-	}
-	child.kill(signal);
-}
-
 export interface ShellOpsOptions extends ConfineOptions {
 	mode: SandboxMode;
 	workspaceRoot: string;
 	/** 把原始命令翻译成 shell 的 argv（bash: `["bash","-c",command]`；pwsh 见 powershell-ops）。 */
 	shell: (command: string) => readonly string[];
-	/** 宿平台注入点（默认 process.platform）：决定 kill 策略与 spawn 选项（detached）。 */
-	platform?: string;
+	/** 宿主适配器注入点（缺省 detectHost()）：决定 kill 策略与 spawn 选项（detached）。 */
+	host?: Host;
 	/** 测试注入点；生产用 node:child_process spawn。 */
 	spawnFn?: SpawnFn;
 	/** 沙箱拒绝（classifyDenial 命中）时的记账回调：denial-first 门禁据此放行一次提权重试。 */
@@ -80,7 +69,7 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 					reject(new Error("aborted"));
 					return;
 				}
-				const platform = opts.platform ?? process.platform;
+				const host = opts.host ?? detectHost();
 				const rawArgv = opts.shell(command);
 				// Review Focus #3 + Ruling 10：钉消息翻译（LC_MESSAGES）；移除 LC_ALL（POSIX 中它覆盖 LC_MESSAGES，
 				// 保留会使中文环境下 denial 签名全 miss）；不动 LANG/LC_CTYPE（编码/排序行为不变）
@@ -111,7 +100,7 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 					cwd,
 					env,
 					stdio: ["ignore", "pipe", "pipe"],
-					detached: platform !== "win32", // I3：独立进程组，使 killTree 能连带孙进程一起杀；win32 无进程组
+					detached: host.spawnDetached, // I3：独立进程组，使 killTree 能连带孙进程一起杀；win32 无进程组
 					windowsHide: true, // win32：不弹控制台窗口
 				});
 
@@ -129,10 +118,10 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 				if (execOpts.timeout !== undefined && execOpts.timeout > 0) {
 					timer = setTimeout(() => {
 						timedOut = true;
-						killTree(child, "SIGKILL", platform);
+						host.killTree(child, "SIGKILL");
 					}, execOpts.timeout * 1000);
 				}
-				const onAbort = () => killTree(child, "SIGTERM", platform);
+				const onAbort = () => host.killTree(child, "SIGTERM");
 				execOpts.signal?.addEventListener("abort", onAbort, { once: true });
 
 				const cleanup = () => {

@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * The windows-acl confinement runner's argv surface and failure vocabulary.
  *
@@ -70,7 +71,7 @@ function fail(detail) {
  * is kept verbatim. `--writable` may repeat; the values are collected in
  * declaration order.
  * @param {string[]} raw - `process.argv.slice(2)`.
- * @returns {{ workspace: string, temp: string, writables: string[], mode: string, command: string, args: string[] }}
+ * @returns {{ workspace: string, temp: string, writables: string[], mode: "read-only" | "workspace-write", command: string, args: string[] }}
  */
 export function parseArgs(raw) {
 	let workspace;

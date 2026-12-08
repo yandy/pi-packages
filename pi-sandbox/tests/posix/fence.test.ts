@@ -13,6 +13,7 @@ import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { assertWriteAllowed, canonicalizeTarget, FenceDenialError, isWithinRoots } from "../../src/fence";
 import { escalationHintMarker } from "../../src/escalation";
+import { posixPaths } from "../../src/host";
 
 let dir: string;
 let ws: string;
@@ -85,15 +86,14 @@ describe("assertWriteAllowed", () => {
 	});
 });
 
-// 原 `tests/unit/fence.test.ts` 的 `win32 containment` 分组里的 POSIX 一侧；Windows 形状的
-// 等价断言在本目录排除的 `tests/win32/fence.test.ts`。
+// 需要 POSIX 真实文件系统身份回退的一侧；纯词法的 Windows 语义用例在 `tests/unit/fence-win32-semantics.test.ts`。
 describe("POSIX separator semantics", () => {
 	it("keeps a trailing backslash literal on POSIX (no separator widening)", () => {
 		// "\" 在 POSIX 是文件名字符：根 ".../Demo\" 只包含 ".../Demo\/…"，不能因去尾
 		// 而把 ".../Demo" 整棵子树也纳入（那是 POSIX 行为的扩大）。
 		const weirdRoot = `${caseRoot}\\`;
-		expect(isWithinRoots(join(weirdRoot, "f.txt"), [weirdRoot], false)).toBe(true);
-		expect(isWithinRoots(join(caseRoot, "f.txt"), [weirdRoot], false)).toBe(false);
+		expect(isWithinRoots(join(weirdRoot, "f.txt"), [weirdRoot], posixPaths)).toBe(true);
+		expect(isWithinRoots(join(caseRoot, "f.txt"), [weirdRoot], posixPaths)).toBe(false);
 	});
 });
 

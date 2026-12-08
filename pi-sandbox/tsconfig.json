@@ -1,5 +1,12 @@
 {
 	"extends": "../tsconfig.base.json",
-	"compilerOptions": {},
-	"include": ["index.ts", "src/**/*.ts"]
+	"compilerOptions": {
+		// src/session-temp.ts 由纯 Node 直接加载，其相对导入带 .ts 扩展名。
+		"allowImportingTsExtensions": true,
+		// src/win32/*.js 是纯 ESM JavaScript（独立进程从 node_modules 执行），只能经 JSDoc 做类型检查。
+		"allowJs": true,
+		"checkJs": true,
+		"types": ["node"]
+	},
+	"include": ["index.ts", "src/**/*.ts", "src/win32/**/*.js"]
 }
