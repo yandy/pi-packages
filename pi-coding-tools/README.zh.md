@@ -19,6 +19,10 @@
 服务器以 pi 会话的工作目录为根启动，所以项目内的文件（`node_modules`、`compile_commands.json`、
 Gradle/Maven 元数据）都相对它解析。
 
+服务器命令经宿主适配器启动：第一个词按 `PATH` 解析成具体文件，Windows 上的 `.cmd` / `.bat` 垫片（npm
+安装 typescript-language-server、pyright 这类服务器的方式）经 `cmd.exe` 启动；解析不到时按原名交给 spawn。
+关闭一个客户端会终止该服务器的整棵进程树。
+
 | 语言 | LSP 服务器 | 安装 |
 |------|-----------|------|
 | TypeScript/JavaScript | tsc（native，TypeScript ≥ 7）→ typescript-language-server | TypeScript ≥ 7 无需安装；≤ 6：`npm i -g typescript-language-server typescript@6` |

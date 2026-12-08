@@ -62,6 +62,22 @@ README 至少包含：功能简介、安装方式、工具/命令/参数的完�
 - **不允许**用排除列表把某个包整体从某个 OS 的 CI 里拿掉。`test.yml` 的 Windows job 与 Linux job 跑同一套命令（`pnpm test`），所以新增包自动被两个平台覆盖，不需要额外注册。
 - 排查思路：先在本地两个平台各跑一次 `pnpm test`；CI 只报 Windows 红时先怀疑路径分隔符、`os.homedir()`（读 `USERPROFILE`）、大小写敏感、以及依赖了 POSIX 专有命令。
 
+### 平台相关代码的落点
+
+平台相关的代码先分清它属于哪类事实，再决定落点：
+
+| 事实 | 落点 |
+|------|------|
+| 操作系统事实：路径语义、环境变量名大小写、目录约定、temp 根、可执行性、进程树终止、命令解析与启动 | 共享宿主适配器 `@yandy0725/pi-shared/host` |
+| 本包特有的机制事实：某种后端 / 机制的 argv、探测、拒绝方言、失败规则 | 本包内的定义对象（如 `pi-sandbox/src/backends/`、`pi-notify/src/backends.ts`），通用层只查表 |
+
+两条规则：
+
+- **平台名与架构只在适配器里读**：`process.platform` 只在 `detectHost()` 读取，`process.arch` 只在共享适配器的构造处读取，各包的通用层只读取适配器的字段——不比较平台名，不按平台判断环境变量形态，也不直接 import `node:path` 的 `win32` / `posix` 实现。
+- **机制事实写成定义对象**：通用层只按定义查表（当前后端 / 机制、它的 argv 与失败规则），不与机制名、后端名做比较；新增一种机制就是往定义集合里加一项，而不是在通用层加一条 `===` 分支。
+
+守卫：每个包的 `tests/architecture.test.ts` 调用 `scripts/lib/architecture-guard.ts` 的 `scanPlatformBranching`（pi-sandbox 的用例在 `tests/unit/architecture.test.ts`）。`adapterPaths` 列出允许出现平台判断的路径（等于它或位于其下），`mechanismNames` 列出通用层不得比较的机制名；不加 `adapterPaths` 时整个包都按通用层检查。
+
 ### License：全仓单一来源
 
 仓库根的 `LICENSE` 是全仓唯一的许可文件，**任何 package 都不得存自己的副本**。
@@ -468,6 +484,7 @@ pi-<name>/
     "./notify-contract": "./src/notify-contract.ts",
     "./subagent-contract": "./src/subagent-contract.ts",
     "./path-exec": "./src/path-exec.ts",
+    "./host": "./src/host.ts",
     "./dialog": "./src/dialog.ts"
   },
   "scripts": {
@@ -528,6 +545,7 @@ pi-<name>/
 | `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST` 通道名、`NotifyRequest` / `NotifyUrgency` 类型、`parseNotifyRequest` | 标题 / 正文 / urgency 文案与发射时机；渲染、实例装饰、后端投递 |
 | `@yandy0725/pi-shared/subagent-contract` | 四个 `SUBAGENT_CHILD_*` 事件、`SUBAGENT_RECORD_CUSTOM_TYPE`、事件与记录类型、`parseChild*` / `parseSubagentRecordData` guard | 事件的发布时机、fail-closed 路由、祖先链与报告族谱重建、记录回填与展示 |
 | `@yandy0725/pi-shared/path-exec` | `enumeratePathCandidates`：`PATH` / `PATHEXT` 展开、环境变量名大小写、相对与空条目解析、候选去重 | 候选验收谓词（`existsSync`、最小体积、`X_OK`）、是否回查平台包 |
+| `@yandy0725/pi-shared/host` | 操作系统事实：路径语义、环境变量名大小写、目录约定、temp 根、可执行性、进程树终止、命令解析与启动 | 候选的验收策略（最小体积等）与是否回查平台包 |
 | `@yandy0725/pi-shared/dialog` | `createDialogSettlement`：一次逻辑交互的本地 deadline / abort / 迟到 Promise 结算 | 宿主调用与多步顺序、`unrefTimer` 选择、错误映射与 `details` 文案；**非 TUI 的 `timeout` 取值仍由调用方决定** |
 | `@yandy0725/pi-shared/model` | `formatModelRef` / `formatModelList` / `findBestModelMatch` | 可用模型与图片输入过滤、精确 `provider/id` 回查、缺字段回落、错误文案 |
 

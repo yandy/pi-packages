@@ -64,13 +64,24 @@ export default defineConfig({
 
 ### 平台门控
 
-平台要求写在**目录**上，不写在用例上：用例上散落的 `it.skipIf(process.platform …)` 漏一条，就会在另一平台的 CI 上变成假红（看起来像产品缺陷，实际是测试自身的平台假设）。过滤只在 `pi-sandbox/vitest.config.ts` 里写一次（`platformExclude`）：Windows 排除 `tests/posix/**`，其它平台排除 `tests/win32/**`；用例本身不再带平台门控。
+平台要求写在**目录**上，不写在用例上：用例上散落的 `it.skipIf(process.platform …)` 漏一条，就会在另一平台的 CI 上变成假红（看起来像产品缺陷，实际是测试自身的平台假设）。需要平台专属目录的包在各自的 `vitest.config.ts` 里写同一段 `platformExclude`：Windows 排除 `tests/posix/**`，其它平台排除 `tests/win32/**`；用例本身不再带平台门控，没有平台专属目录的包不需要这段配置。
+
+```ts
+// 平台假设写在目录上：tests/win32 只在 Windows 有意义，tests/posix 只在 POSIX 有意义。
+const platformExclude = process.platform === "win32" ? ["tests/posix/**"] : ["tests/win32/**"];
+
+export default defineConfig({
+  test: {
+    include: ["tests/**/*.test.ts"],
+    // 覆盖默认 exclude 时必须保留这两条，否则依赖目录里的测试也会被收进来。
+    exclude: ["**/node_modules/**", "**/dist/**", ...platformExclude],
+  },
+});
+```
 
 | 目录 | 放什么 | 平台过滤 |
 |---|---|---|
-| `tests/unit/` | 跨平台：纯逻辑、注入宿主适配器 / 依赖的用例 | 两个平台都跑 |
-| `tests/unit/backends/` | 每个后端一个文件（argv 字面量、探测、注入缝），外加对所有后端定义跑同一组不变量的契约套件 | 两个平台都跑 |
-| `tests/unit/win32/` | win32 后端单测：由 `tests/fixtures/fake-acl.ts` 的假绑定表驱动，不需要真实 Win32 API | 两个平台都跑 |
+| `tests/` | 跨平台：纯逻辑、注入宿主适配器或依赖的用例 | 两个平台都跑 |
 | `tests/win32/` | 只有 Windows 才有意义：真实入口进程（spawn `runner.js` / `release.js`）、真实 Win32 API 与 ACL 改写、win32 路径 / 分隔符语义、真机 e2e | 非 Windows 上整目录排除 |
 | `tests/posix/` | 只有 POSIX 才成立：`symlink`、`chmod` 权限位、可执行位与 `XDG_RUNTIME_DIR` 语义 | Windows 上整目录排除 |
 | `tests/fixtures/` | 共享夹具（假 ACL 绑定表、PowerShell 解析、按宿主选择 symlink 或 junction 的目录链接） | — |
@@ -79,9 +90,9 @@ export default defineConfig({
 
 反例（2026-12，pi-sandbox #327）：一条入口用例留在跨平台文件里、只靠 `it.skipIf` 之外的写法自保，ubuntu 上真的 spawn 了 `release.js`；该入口先解析 Win32 绑定表，非 Windows 上只往 stderr 写签名行、stdout 为空，`JSON.parse("")` 抛错——只有 CI 的 Linux 腿会红，本机 Windows 永远看不到。
 
-覆盖另一平台的分支靠**注入适配器**，不靠改写 `process.platform`：向入口注入宿主适配器（`host: hostFor("win32")`、`createSandboxExtension(pi, { host })`、`loadSandboxConfig({ platform })`），后端链用 `hooks.platform` 覆盖。注入决定的是后端归属与词法路径语义，不改变宿主的真实文件系统：需要另一平台的分支或词法语义的用例放 `tests/unit/`，依赖真实系统行为（ACL、大小写不敏感的文件系统、junction、权限位）的用例放 `tests/win32/`、`tests/posix/`。
+覆盖另一平台的分支靠**注入适配器**，不靠改写 `process.platform`：向入口注入宿主适配器（`host: hostFor("win32")`、`createSandboxExtension(pi, { host })`、`loadSandboxConfig({ platform })`），后端链用 `hooks.platform` 覆盖。注入决定的是后端归属与词法路径语义，不改变宿主的真实文件系统：需要另一平台的分支或词法语义的用例放 `tests/`，依赖真实系统行为（ACL、大小写不敏感的文件系统、junction、权限位）的用例放 `tests/win32/`、`tests/posix/`。
 
-不要改写 `process.platform`：它只改变分支，不改变宿主的路径语义，依赖探测结果的断言会在另一平台的 CI 腿上假红。`tests/unit/architecture.test.ts` 同时守住通用层不读取 `process.platform`、不与平台名或后端名比较。
+不要改写 `process.platform`：它只改变分支，不改变宿主的路径语义，依赖探测结果的断言会在另一平台的 CI 腿上假红。各包的 `tests/architecture.test.ts`（pi-sandbox 在 `tests/unit/architecture.test.ts`）同时守住通用层不读取 `process.platform`、不与平台名或机制名比较（见 `pi-package-spec.md` 的「平台相关代码的落点」）。
 
 ### 异步等待
 
@@ -133,6 +144,8 @@ expect(notify).toHaveBeenCalledWith("consolidated", "info");
 - **消费方集成测试**：用真实机制入口（`mkdtemp` 目录、fake timer、真实 `AbortController`），断言原有可观测行为不变；明确的行为修正（例如配置目录改为随宿主 `CONFIG_DIR_NAME`）必须有独立用例，不能被旧断言默默吸收。
 - **真实探针**：新增或变更消费方必须在 `scripts/checks/packed-shared.ts` 的 `CONSUMERS` 登记命令或工具，未登记会被 `unregisteredConsumers` 直接判失败。纯工具包无法用 `get_commands`，由临时 probe 扩展在同一 `pi` 进程读 `pi.getAllTools()`；两类探针都要求工具/命令来源位于隔离安装树。工具来源 containment 按目标平台 `resolve` / `relative` 判断，Windows 大小写无关，POSIX 反斜杠不作分隔符。
 - **新增共享导出**：key 与 target 必须是 `pi-shared/package.json` 中非根、`./` 前缀的显式子路径，target 必须是字符串——发布物校验从 `exports` 派生必需文件，通配符、反斜杠、空/`.`/`..` 段或非字符串形态都会被拒绝。
+
+跨包共用的还有架构守卫：实现是 `scripts/lib/architecture-guard.ts`（`scanPlatformBranching` / `listGenericSources`），单测在 `pi-shared/tests/architecture-guard.test.ts`，各包用它写 `tests/architecture.test.ts`（见 [平台门控](#平台门控)）。
 
 ---
 
@@ -299,4 +312,5 @@ node -e 'const {win32}=require("node:path"); console.log(win32.join("/g","memory
 | 双目录隔离（globalDir + projectDir）工具函数 | `pi-subagents/tests/helpers/tmp-settings-dirs.ts` |
 | 共享核心纯函数单测（注入 `env` / `platform` / `cwd`） | `pi-shared/tests/path-exec.test.ts` |
 | 共享配置骨架单测（缺失层 / 损坏 / sanitize 抛错 / 自定义 merge） | `pi-shared/tests/config.test.ts` |
+| 平台相关用例的目录隔离与适配器注入 | `pi-shared/tests/host.test.ts`、`pi-shared/tests/win32/`、`pi-shared/tests/posix/` |
 | 真实 tarball 命令 / 工具探针 | `scripts/checks/packed-shared.ts` |
