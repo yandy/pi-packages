@@ -51,6 +51,6 @@
 	},
 	"dependencies": {
 		"@deepseek-ai/node-addon-system": "^0.1.2",
-		"koffi": "^3.4.0"
+		"koffi": "^3.4.1"
 	}
 }
