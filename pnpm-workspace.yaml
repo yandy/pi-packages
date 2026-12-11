@@ -19,7 +19,7 @@ allowBuilds:
   protobufjs: false # 仅 CLI 包装，运行时不依赖其安装脚本产物
 
 catalog:
-  "@biomejs/biome": ^2.6.8
+  "@biomejs/biome": ^2.6.10
   "@types/node": ^26.6.6
   typescript: ~7.0.2
   vitest: ^5.1.1
