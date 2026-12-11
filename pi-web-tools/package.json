@@ -50,7 +50,7 @@
 		"vitest": "catalog:"
 	},
 	"dependencies": {
-		"@mixmark-io/domino": "^2.2.0",
+		"@mixmark-io/domino": "^2.3.0",
 		"@modelcontextprotocol/sdk": "^1.32.2",
 		"turndown": "^7.2.5"
 	}
