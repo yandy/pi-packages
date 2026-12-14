@@ -199,8 +199,8 @@ catalogs:
       specifier: ^26.6.6
       version: 26.6.11
     typebox:
-      specifier: ^1.4.7
-      version: 1.4.7
+      specifier: ^1.4.8
+      version: 1.4.8
     typescript:
       specifier: ~7.0.2
       version: 7.0.2
@@ -244,7 +244,7 @@ importers:
         version: link:../pi-shared
       typebox:
         specifier: 'catalog:'
-        version: 1.4.7
+        version: 1.4.8
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -275,7 +275,7 @@ importers:
         version: link:../pi-shared
       typebox:
         specifier: 'catalog:'
-        version: 1.4.7
+        version: 1.4.8
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -351,7 +351,7 @@ importers:
         version: link:../pi-shared
       typebox:
         specifier: 'catalog:'
-        version: 1.4.7
+        version: 1.4.8
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -396,7 +396,7 @@ importers:
         version: link:../pi-shared
       typebox:
         specifier: 'catalog:'
-        version: 1.4.7
+        version: 1.4.8
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -420,7 +420,7 @@ importers:
         version: 26.6.11
       typebox:
         specifier: 'catalog:'
-        version: 1.4.7
+        version: 1.4.8
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -450,7 +450,7 @@ importers:
         version: link:../pi-shared
       typebox:
         specifier: 'catalog:'
-        version: 1.4.7
+        version: 1.4.8
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -491,7 +491,7 @@ importers:
         version: link:../pi-shared
       typebox:
         specifier: 'catalog:'
-        version: 1.4.7
+        version: 1.4.8
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -1772,6 +1772,7 @@ packages:
 
   koffi@3.4.0:
     resolution: {integrity: sha512-JwFEg0UpPTphr2maaMcpOMAHGg84M5TFhfzMOY5t1JDwwU+erwSm6eLFhhxVELI3yr1F0g3j2BP7zi0L+1rp3Q==}
+    deprecated: Memory leak, use later version
 
   lightningcss-android-arm64@1.33.0:
     resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
@@ -2161,8 +2162,8 @@ packages:
   typebox@1.3.27:
     resolution: {integrity: sha512-zu+jc1pcy4UiNThxikUr36f0Rybk9PEeCg/NE6adeWr/SKsdNO4EzZHYRDlv2YCVAfj3Odq3dESSo/jNyoBXzA==}
 
-  typebox@1.4.7:
-    resolution: {integrity: sha512-KonYdBj3gOgG/rH96TlUs/f+eaEDqiKRW7KU4/LE/tEjEnRCcfpYLofBfHfNMBAiBosmY55e4YeCPuE+NXmJtg==}
+  typebox@1.4.8:
+    resolution: {integrity: sha512-f+JRzrqPeTFAPWt7V8GA5T42MZHOIpjLVAqZYo/wQ4Wze/hjd3xz4Vul2ps53Bky1Ko+fees1Pe7CWH121Rhaw==}
 
   typescript@7.0.2:
     resolution: {integrity: sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA==}
@@ -3894,7 +3895,7 @@ snapshots:
 
   typebox@1.3.27: {}
 
-  typebox@1.4.7: {}
+  typebox@1.4.8: {}
 
   typescript@7.0.2:
     optionalDependencies:
