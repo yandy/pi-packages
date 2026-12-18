@@ -39,7 +39,7 @@
 		"typebox": "*"
 	},
 	"dependencies": {
-		"@ast-grep/cli": "^0.51.3",
+		"@ast-grep/cli": "^0.51.4",
 		"vscode-jsonrpc": "^10.0.0"
 	},
 	"devDependencies": {
