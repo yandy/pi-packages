@@ -66,18 +66,14 @@ Use this protocol whenever the trigger matrix says to ask.
 }
 ```
 
-### Display mode (optional)
+### Display mode (user preference)
 
-The `ask_user` tool accepts an optional `displayMode` parameter:
+`displayMode` is accepted by internal SDK/direct callers but is not exposed in the model-visible tool schema:
 
 - `"overlay"` *(default)*: centered modal; covers the conversation underneath.
 - `"inline"`: rendered in the conversation flow; preceding messages stay visible.
 
-Guidance:
-
-- Omit `displayMode` to respect the user's configured preference (`PI_ASK_USER_DISPLAY_MODE` environment variable).
-- Pass `"inline"` only when the immediately preceding assistant message (summary, trade-offs, recommendation) is the primary context for the decision and must remain visible.
-- Pass `"overlay"` only to explicitly force the modal style (rare).
+The model must omit `displayMode`. The effective default comes from `extensionSettings.pi-ask-user.displayMode` in the host-merged global/project `settings.json`; the user chooses `inline` when preceding context (summary, trade-offs, recommendation) must remain visible.
 
 ### Requirement-priority decision
 

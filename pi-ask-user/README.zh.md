@@ -11,7 +11,7 @@
 - 选择后可切换添加额外上下文（可选注释）
 - 上下文展示支持
 - 可配置的显示模式：`overlay`（模态，默认）或 `inline`（直接内联渲染）
-- 运行时浮层切换：当提示窗口打开时，按下配置的叠加层切换键（默认 `alt+o`，可通过环境变量或 `ask-user.json` 配置）临时隐藏/显示弹窗，以便阅读之前的 Agent 输出
+- 运行时浮层切换：当提示窗口打开时，按下配置的叠加层切换键（默认 `alt+o`，可在 `settings.json` 中配置）临时隐藏/显示弹窗，以便阅读之前的 Agent 输出
 - Pi-TUI 对齐的按键绑定和编辑器行为
 - 工具调用和结果的自定义 TUI 渲染
 - 通过 `promptSnippet` 和 `promptGuidelines` 集成系统提示词
@@ -63,63 +63,48 @@ pi install npm:@yandy0725/pi-ask-user
 | `allowComment` | `boolean?` | `true` | 在自定义 UI 中提供可切换的额外上下文选项（`ctrl+g` 或切换行），并在回退对话框中收集可选注释 |
 | `timeout` | `number?` | —（非 TUI 模式的对话框为 300000 ms） | N 毫秒后自动关闭，超时返回 `null`。显式传入的值始终优先于非 TUI 默认值 |
 
-外观类选项（`displayMode`、`overlayToggleKey`、`commentToggleKey`）**不是**模型可见参数：它们是用户偏好，由环境变量与 `ask-user.json` 解析（见[显示模式](#显示模式)与[快捷键](#快捷键)）。内部 `AskParams` 类型仍接受它们（供 SDK/直接调用），但 LLM 的工具调用无法设置。
+外观类选项（`displayMode`、`overlayToggleKey`、`commentToggleKey`）**不是**模型可见参数：它们是从 `settings.json` 的 `extensionSettings.pi-ask-user` 读取的用户偏好（见[个人偏好](#在-settingsjson-中配置个人偏好)）。内部 `AskParams` 类型仍接受它们（供 SDK/直接调用），但 LLM 的工具调用无法设置。
 
-## 通过环境变量设置个人偏好
+## 在 `settings.json` 中配置个人偏好
 
-在你的 shell 配置（`~/.zshrc`、`~/.bash_profile` 等）中设置以下变量来全局配置默认值：
+外观偏好位于 Pi 设置文件的 `extensionSettings.pi-ask-user` 下：
 
-```bash
-export PI_ASK_USER_DISPLAY_MODE=inline
-export PI_ASK_USER_OVERLAY_TOGGLE_KEY=alt+h
-export PI_ASK_USER_COMMENT_TOGGLE_KEY=alt+c
-```
-
-### 显示模式
-
-生效优先级：
-
-1. `PI_ASK_USER_DISPLAY_MODE`（如设置为 `"overlay"` 或 `"inline"`）
-2. 项目配置文件 `<项目配置目录>/ask-user.json`（如存在）中的 `displayMode`；目录名取宿主的项目配置目录，默认为 `.pi`
-3. 用户配置文件 `$PI_CODING_AGENT_DIR/ask-user.json`（如存在）中的 `displayMode`
-4. 回退默认值：`"overlay"`
-
-（SDK/直接调用传入的 `displayMode` 仍会覆盖以上所有层级，但该字段已不在模型可见的 tool schema 里。）
-
-无法识别的值会被静默忽略并回退到 `"overlay"`。
-
-## 通过配置文件设置个人偏好
-
-除了环境变量，也可以通过 JSON 配置文件设置：
-
-**文件位置**（两者都由宿主解析，因此支持迁移过的 agent 目录与自定义项目配置目录）：
-- 用户级（全局）：`$PI_CODING_AGENT_DIR/ask-user.json`，即宿主 agent 目录，默认 `~/.pi/agent`
-- 项目级：`<项目配置目录>/ask-user.json`，即宿主的项目配置目录，默认 `.pi`
-
-项目级文件中的字段会覆盖用户级文件中同名字段。配置优先级：环境变量 > 项目配置 > 用户配置 > 默认值。
-
-**示例 `$PI_CODING_AGENT_DIR/ask-user.json`：**
+- 全局：`$PI_CODING_AGENT_DIR/settings.json`（默认 `~/.pi/agent/settings.json`）
+- 项目：`<cwd>/.pi/settings.json`
 
 ```json
 {
-  "displayMode": "inline",
-  "overlayToggleKey": "alt+h",
-  "commentToggleKey": "alt+c"
+  "extensionSettings": {
+    "pi-ask-user": {
+      "displayMode": "inline",
+      "overlayToggleKey": "alt+h",
+      "commentToggleKey": "alt+c"
+    }
+  }
 }
 ```
 
-所有字段可选。文件不存在或 JSON 格式错误时静默忽略，等效于未配置。
+所有字段可选。宿主会先合并全局与项目设置，再交给扩展读取；同名字段以项目值为准。在活动会话中手动修改 `settings.json` 后，运行 `/reload` 使其生效。
 
-### 快捷键
+`displayMode`、`overlayToggleKey`、`commentToggleKey` 的生效优先级为：SDK/直接调用参数 > 宿主合并后的 settings > 内置默认值。这些字段不属于模型可见的 tool schema。
 
-`overlayToggleKey` 和 `commentToggleKey` 的生效优先级：
+- `displayMode` 接受 `"overlay"`（默认）或 `"inline"`；无法识别或非字符串的值会被忽略，并回退到 `"overlay"`。
+- `overlayToggleKey` 默认 `alt+o`，`commentToggleKey` 默认 `ctrl+g`。
+- 非字符串的快捷键值会被忽略。无效键位格式会被跳过，并继续尝试下一个候选（settings，然后是内置默认值）。
+- 将设置值设为 `"off"`、`"none"`、`"disabled"` 或 `""` 可完全禁用对应快捷键。
+- 键位格式遵循 Pi-TUI 的 [`KeyId`](https://github.com/earendil-works/pi-mono/blob/main/packages/tui/src/keys.ts)：`[mod+]...key`，修饰键为 `ctrl`、`shift`、`alt`、`super`，可任意顺序用 `+` 连接（如 `ctrl+g`、`alt+shift+x`、`escape`、`tab`）。
 
-1. 对应的环境变量（`PI_ASK_USER_OVERLAY_TOGGLE_KEY` / `PI_ASK_USER_COMMENT_TOGGLE_KEY`）
-2. 项目配置文件 `<项目配置目录>/ask-user.json`（如存在）
-3. 用户配置文件 `$PI_CODING_AGENT_DIR/ask-user.json`（如存在）
-5. 内置默认值：`alt+o` 和 `ctrl+g`
+`settings.json` 的 JSON 语法错误由宿主统一报告。设置快照或 `pi-ask-user` 段缺失、结构畸形时，扩展使用默认值；单个字段类型错误时忽略该字段。
 
-传入 `"off"`、`"none"` 或 `"disabled"`（任意级别）可以完全禁用快捷键。无效的键位格式会被静默丢弃，使用下一个来源。键位格式遵循 Pi-TUI 的 [`KeyId`](https://github.com/earendil-works/pi-mono/blob/main/packages/tui/src/keys.ts) 格式：`[mod+]...key`，修饰键为 `ctrl`、`shift`、`alt`、`super`，可任意顺序用 `+` 连接（如 `ctrl+g`、`alt+shift+x`、`escape`、`tab`）。
+### 从 `ask-user.json` 与环境变量迁移
+
+旧的全局/项目 `ask-user.json` 文件和 `PI_ASK_USER_*` 环境变量不再被读取。请把对应值迁移到 `extensionSettings.pi-ask-user`：
+
+| 旧 `ask-user.json` 字段 | 旧环境变量 | 新 settings 字段 |
+|---|---|---|
+| `displayMode` | `PI_ASK_USER_DISPLAY_MODE` | `extensionSettings.pi-ask-user.displayMode` |
+| `overlayToggleKey` | `PI_ASK_USER_OVERLAY_TOGGLE_KEY` | `extensionSettings.pi-ask-user.overlayToggleKey` |
+| `commentToggleKey` | `PI_ASK_USER_COMMENT_TOGGLE_KEY` | `extensionSettings.pi-ask-user.commentToggleKey` |
 
 ## 操作控制
 
@@ -134,7 +119,7 @@ export PI_ASK_USER_COMMENT_TOGGLE_KEY=alt+c
 | `↑` / `↓`、`ctrl+k` / `ctrl+j` | 导航选项。`ctrl+k` / `ctrl+j`（vim 风格）可在可搜索提示中打字时不干扰过滤输入。 |
 | `pgup` / `pgdn` | 当问题/背景内容超出弹窗高度时滚动该区域。弹窗总高度不会超过终端的 85%，选项和帮助行始终可见；被隐藏的内容会用 `↑ n lines above` / `↓ n lines below` 指示行标注。仅在选项选择模式下可用（自由文本/注释模式下这两个按键归编辑器所有）。 |
 
-如果你始终不希望看到叠加层，请全局设置 `PI_ASK_USER_DISPLAY_MODE=inline`，或在 `ask-user.json` 中设置 `"displayMode": "inline"`。
+如果你始终不希望看到叠加层，请在全局或项目 `settings.json` 的 `extensionSettings.pi-ask-user` 下设置 `"displayMode": "inline"`。
 
 ## RPC / headless 回退
 

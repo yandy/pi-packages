@@ -11,7 +11,7 @@ A Pi package that adds an interactive `ask_user` tool for collecting user decisi
 - User-toggleable extra context on structured selections
 - Context display support
 - Configurable display mode: `overlay` (modal, default) or `inline` (rendered directly in the flow)
-- Runtime overlay toggle: press the configured overlay-toggle key (`alt+o` by default, configurable via env var or `ask-user.json`) while the prompt is open to temporarily hide/show the popup so you can read prior agent output, then press it again to bring it back
+- Runtime overlay toggle: press the configured overlay-toggle key (`alt+o` by default, configurable in `settings.json`) while the prompt is open to temporarily hide/show the popup so you can read prior agent output, then press it again to bring it back
 - Pi-TUI-aligned keybinding and editor behavior
 - Custom TUI rendering for tool calls and results
 - System prompt integration via `promptSnippet` and `promptGuidelines`
@@ -63,7 +63,7 @@ The registered tool name is:
 | `allowComment` | `boolean?` | `true` | Expose a user-toggleable extra-context option in the custom UI (`ctrl+g` or the toggle row) and collect an optional comment in fallback dialogs |
 | `timeout` | `number?` | — (300000 ms for dialogs in non-TUI modes) | Auto-dismiss after N ms and return `null` if the prompt times out. An explicit value always wins over the non-TUI default |
 
-Appearance options (`displayMode`, `overlayToggleKey`, `commentToggleKey`) are **not** model-visible parameters. They are user preferences resolved from env vars and `ask-user.json` — see [Display mode](#display-mode) and [Shortcuts](#shortcuts). They remain accepted by the internal `AskParams` type for SDK/direct callers, but an LLM tool call cannot set them.
+Appearance options (`displayMode`, `overlayToggleKey`, `commentToggleKey`) are **not** model-visible parameters. They are user preferences read from `extensionSettings.pi-ask-user` in `settings.json` — see [Personal preferences](#personal-preferences-in-settingsjson). They remain accepted by the internal `AskParams` type for SDK/direct callers, but an LLM tool call cannot set them.
 
 ## Example usage shape
 
@@ -81,63 +81,46 @@ Appearance options (`displayMode`, `overlayToggleKey`, `commentToggleKey`) are *
 }
 ```
 
-## Personal preferences via environment variables
+## Personal preferences in `settings.json`
 
-Configure your defaults globally by setting these in your shell profile (`~/.zshrc`, `~/.bash_profile`, etc.):
+Appearance preferences live under `extensionSettings.pi-ask-user` in Pi's settings files:
 
-```bash
-export PI_ASK_USER_DISPLAY_MODE=inline
-export PI_ASK_USER_OVERLAY_TOGGLE_KEY=alt+h
-export PI_ASK_USER_COMMENT_TOGGLE_KEY=alt+c
-```
-
-### Display mode
-
-Effective order:
-
-1. `PI_ASK_USER_DISPLAY_MODE` (if set to `"overlay"` or `"inline"`)
-2. Project config file `<project config dir>/ask-user.json` `displayMode` field (if exists; the directory name is the host's project config directory, `.pi` by default)
-3. User config file `$PI_CODING_AGENT_DIR/ask-user.json` `displayMode` field (if exists)
-4. Fallback default: `"overlay"`
-
-(A per-call `displayMode` still wins over all of the above for SDK/direct callers, but the field is no longer part of the model-visible tool schema.)
-
-Unrecognised values are silently ignored and fall back to `"overlay"`.
-
-## Personal preferences via config files
-
-In addition to environment variables, you can use JSON config files:
-
-**Locations** (both resolved through the host, so a relocated agent directory or a custom project config directory is honoured):
-- User-level (global): `$PI_CODING_AGENT_DIR/ask-user.json` — the host agent directory, `~/.pi/agent` by default
-- Project-level: `<project config dir>/ask-user.json` — the host's project config directory, `.pi` by default
-
-Fields in the project-level file override same-named fields in the user-level file. Priority: env var > project config > user config > default.
-
-**Example `$PI_CODING_AGENT_DIR/ask-user.json`:**
+- Global: `$PI_CODING_AGENT_DIR/settings.json` (`~/.pi/agent/settings.json` by default)
+- Project: `<cwd>/.pi/settings.json`
 
 ```json
 {
-  "displayMode": "inline",
-  "overlayToggleKey": "alt+h",
-  "commentToggleKey": "alt+c"
+  "extensionSettings": {
+    "pi-ask-user": {
+      "displayMode": "inline",
+      "overlayToggleKey": "alt+h",
+      "commentToggleKey": "alt+c"
+    }
+  }
 }
 ```
 
-All fields are optional. Missing files or malformed JSON are silently ignored, equivalent to no configuration.
+All fields are optional. The host merges global and project settings before the extension reads them; project values override global values for the same field. Run `/reload` after manually editing `settings.json` in an active session.
 
-### Shortcuts
+For `displayMode`, `overlayToggleKey`, and `commentToggleKey`, the effective priority is: per-call SDK/direct parameter > effective settings > built-in default. These fields are not part of the model-visible tool schema.
 
-Effective order for both `overlayToggleKey` and `commentToggleKey`:
+- `displayMode` accepts `"overlay"` (default) or `"inline"`. An unrecognised or non-string value is ignored and falls back to `"overlay"`.
+- `overlayToggleKey` defaults to `alt+o`; `commentToggleKey` defaults to `ctrl+g`.
+- Non-string shortcut values are ignored. An invalid key spec is skipped and resolution continues with the next candidate (settings, then the built-in default).
+- Pass `"off"`, `"none"`, `"disabled"`, or `""` as the setting value to disable a shortcut entirely.
+- Key specs follow the Pi-TUI [`KeyId`](https://github.com/earendil-works/pi-mono/blob/main/packages/tui/src/keys.ts) format: `[mod+]...key` where modifiers are `ctrl`, `shift`, `alt`, `super`, in any order, joined by `+` (e.g. `ctrl+g`, `alt+shift+x`, `escape`, `tab`).
 
-1. Matching env var (`PI_ASK_USER_OVERLAY_TOGGLE_KEY` / `PI_ASK_USER_COMMENT_TOGGLE_KEY`)
-2. Project config file `<project config dir>/ask-user.json` (if exists)
-3. User config file `$PI_CODING_AGENT_DIR/ask-user.json` (if exists)
-4. Built-in defaults: `alt+o` and `ctrl+g`
+JSON syntax errors in `settings.json` are reported by the host. When the settings snapshot or the `pi-ask-user` section is missing or malformed, the extension uses its defaults; individual wrong-typed fields are ignored.
 
-(A per-call parameter still wins for SDK/direct callers, but these fields are no longer part of the model-visible tool schema.)
+### Migrating from `ask-user.json` and environment variables
 
-Pass `"off"`, `"none"`, or `"disabled"` (at any level) to disable the shortcut entirely. Invalid specs are silently dropped and the next source is used. Specs follow the Pi-TUI [`KeyId`](https://github.com/earendil-works/pi-mono/blob/main/packages/tui/src/keys.ts) format: `[mod+]...key` where modifiers are `ctrl`, `shift`, `alt`, `super`, in any order, joined by `+` (e.g. `ctrl+g`, `alt+shift+x`, `escape`, `tab`).
+The old global/project `ask-user.json` files and the `PI_ASK_USER_*` environment variables are no longer read. Move their values into the corresponding `extensionSettings.pi-ask-user` fields:
+
+| Old `ask-user.json` field | Old environment variable | New settings field |
+|---|---|---|
+| `displayMode` | `PI_ASK_USER_DISPLAY_MODE` | `extensionSettings.pi-ask-user.displayMode` |
+| `overlayToggleKey` | `PI_ASK_USER_OVERLAY_TOGGLE_KEY` | `extensionSettings.pi-ask-user.overlayToggleKey` |
+| `commentToggleKey` | `PI_ASK_USER_COMMENT_TOGGLE_KEY` | `extensionSettings.pi-ask-user.commentToggleKey` |
 
 ## Controls
 
@@ -152,7 +135,7 @@ While an `ask_user` prompt is open:
 | `↑` / `↓`, `ctrl+k` / `ctrl+j` | Navigate options. `ctrl+k` / `ctrl+j` (vim-style) work while typing in searchable prompts without disturbing the filter. |
 | `pgup` / `pgdn` | Scroll the question/context region when it is taller than the popup. The popup never exceeds 85% of the terminal height, so options and the help line always stay visible; a `↑ n lines above` / `↓ n lines below` indicator marks the hidden content. Only in option-select mode (the editor owns these keys in freeform/comment mode). |
 
-If you prefer never to see the overlay, set `PI_ASK_USER_DISPLAY_MODE=inline` globally or `"displayMode": "inline"` in `ask-user.json`.
+If you prefer never to see the overlay, set `"displayMode": "inline"` under `extensionSettings.pi-ask-user` in your global or project `settings.json`.
 
 ## RPC / headless fallback
 
