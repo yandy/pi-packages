@@ -43,6 +43,7 @@ apart from the host adapter's per-platform memoization, none keeps cross-call st
 | Export | Contents |
 |--------|----------|
 | `@yandy0725/pi-shared/model` | `ModelDescriptor`, `formatModelRef()`, `formatModelList()`, `findBestModelMatch()` |
+| `@yandy0725/pi-shared/settings` | `EXTENSION_SETTINGS_ROOT`, `asRecord()`, `settingsSection()`, `SettingParser<T>`, `sanitizeFields()`, `asString()`, `asNonEmptyString()`, `asBoolean()`, `asFiniteNumber()`, `asInteger()`, `asStringArray()` |
 | `@yandy0725/pi-shared/config` | `LayeredConfigSource<T>`, `loadLayeredConfig()` |
 | `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST`, `NotifyUrgency`, `NotifyRequest`, `parseNotifyRequest()` |
 | `@yandy0725/pi-shared/subagent-contract` | `SUBAGENT_CHILD_SPAWNING`, `SUBAGENT_CHILD_SESSION_CREATED`, `SUBAGENT_CHILD_COMPLETED`, `SUBAGENT_CHILD_DISPOSED`, `SUBAGENT_RECORD_CUSTOM_TYPE`, the event and record types, `parseChildSessionCreatedEvent()`, `parseChildDisposedEvent()`, `parseSubagentRecordData()` |
@@ -64,6 +65,29 @@ Pure model-matching helpers with no host runtime imports and no cross-call state
 
 Provider/registry policy stays with the caller: available-model filtering, image-input
 filtering, exact `provider/id` lookups, and error wording are not part of this module.
+
+### `settings`
+
+Extraction and field guards for the host-managed `settings.json` snapshot. The consumer obtains the
+snapshot from pi and passes it in; this module reads no files, imports no host package, merges no
+layers and keeps no cache or other cross-call state.
+
+- `EXTENSION_SETTINGS_ROOT` → `"extensionSettings"`
+- `settingsSection(settings, namespace)` → the raw namespace value, or `undefined` when the
+  settings/root is not an object or the namespace is absent. A present but malformed namespace is
+  returned as-is for package-specific validation.
+- `asRecord(value)` → the object itself for non-null, non-array objects, otherwise `undefined`.
+- `sanitizeFields(raw, parsers)` → `Partial<T>` with only the declared fields whose parser returned
+  a value. Non-record input yields `{}`; unknown source keys are ignored; `undefined` results are
+  omitted while valid falsy values such as `""`, `0` and `false` are retained.
+- guards: `asString` (empty string accepted), `asNonEmptyString` (blank strings rejected, input
+  returned untrimmed), `asBoolean`, `asFiniteNumber(value, { min })`,
+  `asInteger(value, { min, max })` (inclusive bounds), and `asStringArray` (every entry must be a
+  string).
+
+The guards validate rather than coerce: wrong types, non-finite numbers, out-of-range numbers and
+arrays with a non-string entry return `undefined`. Defaults, namespace selection, nested parsing,
+error wording, warnings and when to re-read settings stay with the consumer.
 
 ### `config`
 
