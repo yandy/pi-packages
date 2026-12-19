@@ -1,13 +1,14 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { asRecord, asStringArray, settingsSection } from "@yandy0725/pi-shared/settings";
 import { fenceBackendFor } from "./backends";
 import { detectHost } from "./host";
 import { reportConfigWarning } from "./config-warnings";
 import { isSandboxMode, type SandboxMode } from "./policy";
 
-/** sandbox.json schema v2（spec §5）。1.x 的 image/runtime/host 组已删除。 */
+/** global settings.json 的 `extensionSettings.pi-sandbox` 命名空间。 */
 export interface SandboxConfig {
 	mode: SandboxMode;
 	/** 运维覆盖：自定义 bwrap 兼容 runner argv；必须与 runnerFailureSignatures 成对。 */
@@ -17,7 +18,7 @@ export interface SandboxConfig {
 	probeTimeoutMs: number;
 	/** Whether built-in storage profiles are enabled for detected tools in workspace-write mode. */
 	toolStorage: boolean;
-	/** workspace-write 下额外可写目录；来源是独立的 `sandbox-writable.json`（已 ~ 展开 + realpath 规范化 + 去重）。 */
+	/** workspace-write 下额外可写目录；来自同一命名空间的 `extraWritableDirs`（已 ~ 展开 + realpath 规范化 + 去重）。 */
 	extraWritableDirs: string[];
 }
 
@@ -30,24 +31,7 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 	extraWritableDirs: [],
 };
 
-const LEGACY_GROUPS = ["image", "runtime", "host"] as const;
-
-function readJsonFile(path: string): Record<string, unknown> | null {
-	try {
-		const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-		// I2：非 null 对象的 JSON（数组/数字/字符串/布尔）一律按 corrupt 处理
-		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-		return parsed as Record<string, unknown>;
-	} catch {
-		return null;
-	}
-}
-
-function isStringArray(value: unknown): value is string[] {
-	return Array.isArray(value) && value.every((v) => typeof v === "string");
-}
-
-/** 校验并规范化一份合并后的原始配置；非法即 throw（source 用于报错定位）。 */
+/** 校验并规范化一份原始命名空间配置；非法即 throw（source 用于报错定位）。 */
 export function validateSandboxConfig(raw: Record<string, unknown>, source: string): SandboxConfig {
 	let mode: SandboxMode = DEFAULT_SANDBOX_CONFIG.mode;
 	if (raw.mode !== undefined) {
@@ -63,14 +47,20 @@ export function validateSandboxConfig(raw: Record<string, unknown>, source: stri
 	if ((runnerCommand === null) !== (runnerFailureSignatures === null)) {
 		throw new Error(`sandbox: ${source}: runnerCommand and runnerFailureSignatures must be configured together`);
 	}
-	if (runnerCommand !== null && !isStringArray(runnerCommand)) {
-		throw new Error(`sandbox: ${source}: runnerCommand must be a string array`);
+	let parsedRunnerCommand: string[] | null = null;
+	if (runnerCommand !== null) {
+		parsedRunnerCommand = asStringArray(runnerCommand) ?? null;
+		if (parsedRunnerCommand === null) {
+			throw new Error(`sandbox: ${source}: runnerCommand must be a string array`);
+		}
 	}
+	let parsedFailureSignatures: string[] | null = null;
 	if (runnerFailureSignatures !== null) {
-		if (!isStringArray(runnerFailureSignatures)) {
+		parsedFailureSignatures = asStringArray(runnerFailureSignatures) ?? null;
+		if (parsedFailureSignatures === null) {
 			throw new Error(`sandbox: ${source}: runnerFailureSignatures must be a string array`);
 		}
-		for (const signature of runnerFailureSignatures) {
+		for (const signature of parsedFailureSignatures) {
 			if (signature.trim().length === 0 || /[\r\n]/u.test(signature)) {
 				throw new Error(`sandbox: ${source}: runnerFailureSignatures entries must be non-empty single-line strings`);
 			}
@@ -93,11 +83,11 @@ export function validateSandboxConfig(raw: Record<string, unknown>, source: stri
 
 	return {
 		mode,
-		runnerCommand: runnerCommand as string[] | null,
-		runnerFailureSignatures: runnerFailureSignatures as string[] | null,
+		runnerCommand: parsedRunnerCommand,
+		runnerFailureSignatures: parsedFailureSignatures,
 		probeTimeoutMs,
 		toolStorage,
-		// 该字段已迁出 sandbox.json，由 loadWritableDirs() 另行提供（loadSandboxConfig 里合并）
+		// 该字段由 loadWritableDirs() 单独解析并在 load/getSandboxConfig 里合并。
 		extraWritableDirs: [],
 	};
 }
@@ -144,7 +134,7 @@ export function resolveExtraWritableDirs(entries: readonly string[], source: str
 			continue;
 		}
 		// 保护 pi 自己的 agent 目录：条目等于/包含/被包含于它时，受限模型可能改写
-		// sandbox.json（下次启动即 danger-full-access）、AGENTS.md 或扩展。按仓库的
+		// 全局 settings.json（下次启动即 danger-full-access）、AGENTS.md 或扩展。按仓库的
 		// warn-don't-guess 风格只告警、保留该条目，绝不擅自丢弃。
 		if (paths.isSameOrUnder(canonical, agentDir) || paths.isSameOrUnder(agentDir, canonical)) {
 			reportConfigWarning(
@@ -160,91 +150,89 @@ export function resolveExtraWritableDirs(entries: readonly string[], source: str
 }
 
 /**
- * 独立授权文件 `~/.pi/agent/sandbox-writable.json`（2026-10-24 决策）：顶层是 JSON 字符串数组，
- * 无根 key，便于手工编辑/脚本追加。缺失与 `[]` 等价且不告警；损坏/非数组/含非字符串元素
- * → 告警 + 空列表（绝不连坐 `sandbox.json` 的校验与 fail-safe）。逐条语义复用
+ * 解析同一命名空间里的 `extraWritableDirs`：缺省等价于 `[]` 且不告警；非数组或含非字符串
+ * 元素 → 告警 + 空列表（绝不连坐核心配置的校验与 fail-safe）。逐条语义复用
  * `resolveExtraWritableDirs`。
  */
-export function loadWritableDirs(): string[] {
-	const path = resolvePath(getAgentDir(), "sandbox-writable.json");
-	let text: string;
-	try {
-		text = readFileSync(path, "utf-8");
-	} catch (err) {
-		// 缺失（ENOENT/ENOTDIR）= 无授权，静默；其它读失败（EACCES、EISDIR…）用户明明放了文件
-		// 却拿不到授权，必须告警，否则是无提示的失败。
-		const code = (err as NodeJS.ErrnoException).code;
-		if (code === "ENOENT" || code === "ENOTDIR") return [];
-		reportConfigWarning(`sandbox: cannot read ${path} (${code ?? String(err)}), ignoring extra writable dirs`);
+export function loadWritableDirs(raw: unknown, source: string): string[] {
+	if (raw === undefined) return [];
+	const entries = asStringArray(raw);
+	if (entries === undefined) {
+		reportConfigWarning(`sandbox: ${source} must be an array of path strings, ignoring extra writable dirs`);
 		return [];
 	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(text);
-	} catch {
-		reportConfigWarning(`sandbox: ${path} is not valid JSON, ignoring extra writable dirs`);
-		return [];
-	}
-	if (!isStringArray(parsed)) {
-		reportConfigWarning(`sandbox: ${path} must be a JSON array of path strings, ignoring extra writable dirs`);
-		return [];
-	}
-	return resolveExtraWritableDirs(parsed, path);
+	return resolveExtraWritableDirs(entries, source);
 }
 
 /**
- * 只读全局配置 `~/.pi/agent/sandbox.json`（2026-10-14 决策）。项目级 `<cwd>/.pi/sandbox.json`
- * 被**静默忽略**：项目目录对模型可写，把配置层留在那里等于把 mode / runnerCommand 的改写权
- * 交给模型；不解析、不校验、不告警（决策与被否方案见 docs/superpowers/specs/2026-10-14-global-only-config-decision.md）。
- * 额外可写目录读独立的 `sandbox-writable.json`（2026-10-24 决策），项目级同名文件同样静默忽略。
+ * 只读 global settings（`~/.pi/agent/settings.json` 的 `extensionSettings.pi-sandbox`）。
+ * `projectTrusted: false` 保证项目级 `<cwd>/.pi/settings.json` 不被加载：项目目录对模型可写，
+ * 把配置层留在那里等于把 mode / runnerCommand / 可写根的改写权交给模型。旧 `sandbox.json`
+ * 与 `sandbox-writable.json` 不再读取，缺失或存在都静默忽略。
  */
 export interface LoadSandboxConfigDeps {
+	/** SettingsManager 的路径上下文；项目层始终不加载。缺省为当前进程 cwd。 */
+	cwd?: string;
 	/** 平台链所在的平台（注入点）；缺省为运行中的宿主。加载配置不探测 runner。 */
 	platform?: NodeJS.Platform;
 }
 
-export function loadSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfig {
-	const globalPath = resolvePath(getAgentDir(), "sandbox.json");
-	const globalRaw = readJsonFile(globalPath) ?? {};
+interface GlobalSandboxSettings {
+	raw: Record<string, unknown>;
+	coreSource: string;
+	writableSource: string;
+}
 
-	for (const key of LEGACY_GROUPS) {
-		if (key in globalRaw)
-			reportConfigWarning(
-				`sandbox: ignoring legacy "${key}" section in ${globalPath} (removed in 2.0; see README migration notes)`,
-			);
-	}
+function readGlobalSandboxSettings(deps: LoadSandboxConfigDeps): GlobalSandboxSettings {
+	const agentDir = getAgentDir();
+	const settingsSource = join(agentDir, "settings.json");
+	const manager = SettingsManager.create(deps.cwd ?? process.cwd(), agentDir, { projectTrusted: false });
+	const raw = asRecord(settingsSection(manager.getGlobalSettings(), "pi-sandbox")) ?? {};
+	return {
+		raw,
+		coreSource: `${settingsSource}#extensionSettings.pi-sandbox`,
+		writableSource: `${settingsSource}#extensionSettings.pi-sandbox.extraWritableDirs`,
+	};
+}
 
-	const writablePath = resolvePath(getAgentDir(), "sandbox-writable.json");
-	if ("extraWritableDirs" in globalRaw) {
-		reportConfigWarning(
-			`sandbox: ignoring "extraWritableDirs" in ${globalPath} (moved to ${writablePath}; see README migration notes)`,
-		);
-	}
-
-	const validated = validateSandboxConfig(globalRaw, globalPath);
+function loadCoreConfig(raw: Record<string, unknown>, source: string, platform: NodeJS.Platform): SandboxConfig {
+	const validated = validateSandboxConfig(raw, source);
 	// 按 JSON 里的字面 true 判定：缺省或 false 都本就没有授权意图，不算被忽略。
-	const ignoredWarning = fenceBackendFor(
-		deps.platform ?? detectHost().platform,
-		validated.runnerCommand,
-	).toolStorageIgnoredWarning;
-	if (globalRaw.toolStorage === true && ignoredWarning !== undefined) reportConfigWarning(ignoredWarning);
-	return { ...validated, extraWritableDirs: loadWritableDirs() };
+	const ignoredWarning = fenceBackendFor(platform, validated.runnerCommand).toolStorageIgnoredWarning;
+	if (raw.toolStorage === true && ignoredWarning !== undefined) reportConfigWarning(ignoredWarning);
+	return validated;
+}
+
+export function loadSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfig {
+	const { raw, coreSource, writableSource } = readGlobalSandboxSettings(deps);
+	// 先解析可写根：它自己不 throw，且核心校验失败时 getSandboxConfig 的 catch 仍能保留已解析结果。
+	const extraWritableDirs = loadWritableDirs(raw.extraWritableDirs, writableSource);
+	const validated = loadCoreConfig(raw, coreSource, deps.platform ?? detectHost().platform);
+	return { ...validated, extraWritableDirs };
 }
 
 let cachedConfig: SandboxConfig | undefined;
 
-/** 安全加载（fail-safe，I2）：任何加载/校验错误回落默认配置（仍是受约束的 workspace-write），进程内缓存一次；首次调用的依赖项决定缓存内容。 */
+/**
+ * 安全加载（fail-safe，I2）：核心配置校验错误回落默认配置（仍是受约束的 workspace-write），
+ * 进程内缓存一次；首次调用的依赖项决定缓存内容。可写根在核心校验之前解析，因此核心字段回落
+ * 时合法的 extraWritableDirs 仍会保留。
+ */
 export function getSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfig {
 	if (cachedConfig === undefined) {
+		let extraWritableDirs: string[] = [];
 		try {
-			cachedConfig = loadSandboxConfig(deps);
+			const { raw, coreSource, writableSource } = readGlobalSandboxSettings(deps);
+			extraWritableDirs = loadWritableDirs(raw.extraWritableDirs, writableSource);
+			const validated = loadCoreConfig(raw, coreSource, deps.platform ?? detectHost().platform);
+			cachedConfig = { ...validated, extraWritableDirs };
 		} catch (err) {
 			reportConfigWarning(
 				`sandbox: failed to load config, falling back to defaults (mode "${DEFAULT_SANDBOX_CONFIG.mode}"): ${err instanceof Error ? err.message : String(err)}`,
 			);
-			// 失败隔离是双向的：sandbox.json 坏了只回落它自己的字段，额外可写根仍从独立文件取
-			// （该文件自身不 throw），绝不让一边的手误吞掉另一边的授权。
-			cachedConfig = { ...DEFAULT_SANDBOX_CONFIG, extraWritableDirs: loadWritableDirs() };
+			// 失败隔离是双向的：核心字段坏了只回落它们自己，已解析的额外可写根仍保留；
+			// 该列表的解析本身不 throw，绝不让一边的手误吞掉另一边的授权。
+			cachedConfig = { ...DEFAULT_SANDBOX_CONFIG, extraWritableDirs };
 		}
 	}
 	return cachedConfig;
