@@ -1,4 +1,4 @@
-# 统一扩展设置与共享模型档位设计
+# 统一扩展设置设计
 
 日期：2026-12-19
 
@@ -10,20 +10,19 @@
 - `pi-vision-tools` 只读写全局 `vision-tools.json`，另有 `PI_VISION_*` 压缩参数。
 - `pi-notify` 使用 `PI_NOTIFY_*`。
 - `pi-sandbox` 使用全局 `sandbox.json` 与 `sandbox-writable.json`，并刻意不读项目层。
-- `pi-subagents` 的 `modelTiers` 归属于 subagents 配置，其他包无法复用。
 
 本次目标：
 
 1. 所有非密钥用户配置统一进入 pi 的 `settings.json`，复用宿主的 global/project 合并、项目信任和 `/reload` 语义。
 2. `pi-shared` 只保留真正通用的设置读取原语，消除路径拼接、命名空间提取和重复类型判断。
-3. `modelTiers` 提升为跨包共享配置；需要模型引用的包都能把已配置档位当作模型别名解析。
-4. 旧独立文件与旧非密钥环境变量采用硬切换：运行时不再读取，不做自动迁移，不保留兼容回退。
-5. 移除运行时写配置的子命令，所有扩展配置只读；用户统一手工编辑 `settings.json`。
+3. 旧独立文件与旧非密钥环境变量采用硬切换：运行时不再读取，不做自动迁移，不保留兼容回退。
+4. 移除运行时写配置的子命令，所有扩展配置只读；用户统一手工编辑 `settings.json`。
 
 ## 2. 非目标与边界
 
 - 不迁移 API key、OAuth 凭据或 provider 密钥。它们继续由环境变量、pi 的 provider 配置和认证存储负责。
 - 不把 `.pi/agents/*.md`、prompt、skill、theme、MCP 等非 settings 资源迁入 `settings.json`。
+- 不改变 subagents 现有 model tier 语义，也不把 tier 解析扩展到 vision 或其他包；`modelTiers` 仍归 `pi-subagents` 所有。
 - 不引入扩展设置的远程下发、文件监听、热更新或通用写回 API。
 - 不修改宿主，也不依赖上游尚未提供的 `pi.settings.register` / `pi.settings.get`。
 - 不保留旧配置文件、旧环境变量的兼容读取或弃用警告；历史设计文档不改写。
@@ -35,7 +34,7 @@
 已核对宿主 1.5.0 与 1.10.0：
 
 - `settings.json` 根 schema 为 `additionalProperties: true`，未知扩展字段会被保留；宿主写回时也会保留当前文件中未被宿主修改的字段。
-- 宿主对 global/project 设置做递归对象深合并，project 优先；数组整体替换。`modelTiers` 因此天然按 tier 合并，`lsp.servers` 也按服务器条目合并。
+- 宿主对 global/project 设置做递归对象深合并，project 优先；数组整体替换。`modelTiers` 因此按 tier 合并，`lsp.servers` 也按服务器条目合并。
 - `pi.getSettings()` 返回当前宿主管理器的有效设置副本，包含 global/project 合并及 overrides；项目未获信任时，project 设置不进入有效设置。
 - `pi.getSettings()` 在扩展 factory 阶段尚不可用：此时 runtime action 仍是 `notInitialized`，调用会抛错。session/tool 执行阶段才可调用。
 - `SettingsManager` 从宿主包根公开导出，`getGlobalSettings()` 可用于只需要 global 层的场景；`getProjectSettings()` 不是 ExtensionAPI 的一部分。
@@ -47,7 +46,7 @@
 
 ### 4.1 设置读取抽象
 
-采用 **命名空间提取 + 字段 guard**：`pi-shared` 固定 `extensionSettings` 根和 `shared` 保留命名空间，提供对象遍历、字段解析与原始类型 guard；各包保留自己的类型、默认值、校验严格度、错误文案和读取时机。
+采用 **命名空间提取 + 字段 guard**：`pi-shared` 固定 `extensionSettings` 根，提供对象遍历、字段解析与原始类型 guard；各包保留自己的类型、默认值、校验严格度、错误文案和读取时机。
 
 不采用完整 `defineSettings` 框架：sandbox 的 fail-safe/告警、web-tools 的延迟 provider 报错、ask-user 的调用参数优先级、subagents 的规范化与事件都需要不同策略。统一 schema 框架会需要额外逃逸口，收益低于复杂度。
 
@@ -57,12 +56,6 @@
 
 不保留 `/vision config ...` 和 `/subagents:settings` 的编辑/持久化能力，因此 `pi-shared` 不提供 settings 写入、锁或原子替换。`/vision` 保留状态查看；`/subagents:settings` 改为只读的有效设置摘要。
 
-### 4.3 共享 modelTiers
-
-采用 `extensionSettings.shared.modelTiers`。`shared` 是保留给跨包共享配置的命名空间，不属于任何单一扩展。subagents 不再拥有该映射，vision 等包读取同一份配置。
-
-曾考虑把映射留在 `pi-subagents` 命名空间，但那会让未安装 subagents 的包在配置语义上依赖它；直接放在 `extensionSettings.modelTiers` 又会让共享项与包命名空间混在同一层。
-
 ## 5. 统一配置契约
 
 完整结构示例：
@@ -70,13 +63,6 @@
 ```json
 {
   "extensionSettings": {
-    "shared": {
-      "modelTiers": {
-        "fast": "provider/model-a",
-        "standard": "provider/model-b",
-        "advanced": "provider/model-c"
-      }
-    },
     "pi-ask-user": {
       "displayMode": "overlay",
       "overlayToggleKey": "alt+o",
@@ -114,7 +100,12 @@
       "maxConcurrent": 4,
       "defaultMaxTurns": 0,
       "defaultTimeoutSeconds": 0,
-      "graceTurns": 5
+      "graceTurns": 5,
+      "modelTiers": {
+        "fast": "provider/model-a",
+        "standard": "provider/model-b",
+        "advanced": "provider/model-c"
+      }
     },
     "pi-sandbox": {
       "mode": "workspace-write",
@@ -130,7 +121,7 @@
 
 规则：
 
-- 每个包使用包目录名作为命名空间，例如 `pi-web-tools`。`shared` 为保留键。
+- 每个包使用包目录名作为命名空间，例如 `pi-web-tools`。
 - 所有字段可选；缺失时使用各包现有默认值。
 - global 文件为 `<agentDir>/settings.json`，project 文件为 `<cwd>/.pi/settings.json`。普通包直接读取 `pi.getSettings()`，不再自行定位这两个文件。
 - 嵌套对象的 global/project 合并由宿主完成；包内不得再实现逐层 merge。数组替换而非拼接。
@@ -145,7 +136,6 @@
 
 ```ts
 export const EXTENSION_SETTINGS_ROOT = "extensionSettings";
-export const SHARED_SETTINGS_NAMESPACE = "shared";
 
 /** 返回命名空间原始值；根/命名空间缺失或不是普通对象时返回 undefined。 */
 export function settingsSection(settings: unknown, namespace: string): unknown;
@@ -176,25 +166,6 @@ export const settingParsers: {
 - 数组、`null`、原始值均不得被当成普通配置对象。
 
 `pi-shared/package.json` 的 `exports`、`docs/guides/pi-package-spec.md` 的共享模块表和 `pi-shared/tests/` 同步更新。
-
-### 6.2 共享模型档位
-
-把 `pi-subagents/src/config/model-tiers.ts` 的词汇与解析规则迁到 `@yandy0725/pi-shared/model`（或其内部实现模块后由 `./model` 再导出），包括：
-
-- `MODEL_TIERS = ["fast", "standard", "advanced"]`、`ModelTier`、`ModelTierMap`。
-- `normalizeModelTier`：去除首尾空格并大小写不敏感；只有完整匹配已知档位才视为 tier。
-- `resolveModelTier`：把已配置档位解析为 trim 后的真实模型引用；未配置时给出可操作错误。
-- `MODEL_TIER_INTENTS`、`MODEL_TIER_USE_FOR`：subagents 工具描述与指南继续使用。
-- `sanitizeModelTiers` / `readModelTiers(settings)`：只接受三个已知档位，值为非空字符串并 trim；未知键、空值和错误类型丢弃。`readModelTiers` 从 `extensionSettings.shared.modelTiers` 读取。
-
-错误提示统一指向 `extensionSettings.shared.modelTiers.<tier>` 和 global/project `settings.json`，不再出现 `subagents.json`。
-
-档位解析规则保持：
-
-- 已知档位名优先于 fuzzy 模型匹配；未配置的已知档位直接报错，不退化为普通模型名。
-- 映射值只解析一次，允许 `provider/modelId` 或 fuzzy 名称；不递归解析另一个档位。
-- 映射模型最终无法解析时，错误说明档位名、映射值以及底层模型解析错误。
-- agent frontmatter 中固定的模型仍是普通真实模型引用，不按 tier 展开；工具调用和程序化 per-call model override 可以使用档位。
 
 ## 7. 各包改动
 
@@ -271,7 +242,6 @@ export const settingParsers: {
 - 采用逐字段忽略非法值：一个非法 `defaultThinkLevel` 不再让合法 `model` 一起被丢弃。
 - 删除 `configPath`、`loadConfig(agentDir)`、`saveConfig` 及文件系统往返测试；配置改为从 `pi.getSettings()` 解析。
 - session_start 时加载完整配置（含压缩参数）；工具 execute 使用该快照。`/reload` 后由新扩展实例重新读取。
-- `resolveVisionModel` 增加共享 tiers 参数。`config.model` 可以是 `fast/standard/advanced`；先展开档位，再执行现有 exact/fuzzy 与图片输入过滤。映射到无图片输入的模型时，保留现有“不支持图片”错误，并补充 tier 上下文。
 - `/vision` 只保留 `/vision` 与 `/vision status`。删除 `config model` / `config default-think-level` 写分支及 `saveConfig` 调用；未知子命令的用法提示指向 settings.json 与 `/reload`。未配置 model 的错误提示同样改为设置路径。
 
 ### 7.6 pi-subagents
@@ -283,15 +253,15 @@ export const settingParsers: {
 - `defaultTimeoutSeconds`：整数 0–86400，默认 undefined；0 表示 unlimited。
 - `graceTurns`：整数 1–1000，默认 5。
 
-`modelTiers` 从该类型、sanitizer、merge 和持久化 snapshot 中移除，改由 `readModelTiers(pi.getSettings())` 读取。
+- `modelTiers` 保留为 `pi-subagents` 自有配置：继续使用现有 `MODEL_TIERS`、`ModelTierMap`、sanitizer、getter 和工具描述逻辑，只把读取来源改为 `extensionSettings.pi-subagents.modelTiers`。global/project 按 tier 的合并交给宿主，删除包内 `mergeSettings`。
 
 `SettingsManager` 收敛为只读的运行时配置持有者：
 
 - 删除 `saveSettings`、`projectPath`、`saveAndNotify`、`snapshot`、各 `apply*` 方法及 `subagents:settings_changed` 事件。
-- 保留规范化 setter 或等价的加载期规范化。
-- 保留 `subagents:settings_loaded`；在扩展实例首次 `session_start`、`pi.getSettings()` 可用后加载并发射。事件 payload 可继续附带解析后的共享 `modelTiers`，以维持现有事件消费者所需信息，但 `modelTiers` 不再由 subagents 文件拥有。
-- `AgentTool`、spawn 配置和 service adapter 使用同一份共享 tiers。工具参数路径保持“仅 per-call override 可使用 tier”，frontmatter 不展开；service 的 `options.model` 属于 per-call override，也支持 tier。
-- 由于 AgentTool 的参数描述在 factory 注册时生成，而 `pi.getSettings()` 当时不可用：factory 先用空 tiers 注册工具；首次 session_start 加载共享 tiers 后，用同一 AgentTool 实例重新调用 `pi.registerTool(agentTool.toToolDefinition())` 替换同名定义。宿主的 post-bind `registerTool` 会刷新工具注册表与系统提示，从而在首次模型请求前显示真实档位。该重复注册只在每个扩展实例首次加载时发生。
+- 保留规范化 setter 或等价的加载期规范化；`modelTiers` 仍在 `load()` 时规范化并保存于内存。
+- 保留 `subagents:settings_loaded`；在扩展实例首次 `session_start`、`pi.getSettings()` 可用后加载并发射，payload 继续包含已解析的 `modelTiers`。
+- 不扩展 tier 的适用范围：仍只有现有 subagent 工具参数路径可以把 tier 作为别名；agent frontmatter 和 service 的 `options.model` 继续按真实模型引用解析，vision 不增加 tier 支持。
+- 由于 AgentTool 的参数描述在 factory 注册时生成，而 `pi.getSettings()` 当时不可用：factory 先用空 `modelTiers` 注册工具；首次 session_start 加载配置后，用同一 AgentTool 实例重新调用 `pi.registerTool(agentTool.toToolDefinition())` 替换同名定义。宿主的 post-bind `registerTool` 会刷新工具注册表与系统提示，从而在首次模型请求前显示真实档位。该重复注册只在每个扩展实例首次加载时发生。
 - `/subagents:settings` 改为只读摘要：通过 `ui.notify` 列出当前并发、默认轮数、默认超时、grace turns，以及可选的已配置 tier 映射；不再调用 `select` / `input`，也不再有挂起等待客户端响应的设置编辑对话框。
 
 ### 7.7 pi-sandbox
@@ -326,21 +296,19 @@ const raw = settingsSection(globalSettings, "pi-sandbox");
 
 - `settingsSection`：接受普通对象；拒绝数组、`null`、字符串和缺失根/命名空间。
 - `sanitizeFields` 与每个 guard：错误类型、边界值、trim、范围、字符串数组。
-- `readModelTiers`：只保留固定 tier、trim、忽略未知键和非法值；global/project 合并由宿主负责，不在 shared 重测。
-- tier normalize/resolve：大小写、空白、未知档位、未配置、空映射、错误提示路径。
 
 ### 8.2 普通包
 
 - 包内 config 测试改为向纯函数传入 settings 快照，不再创建 `coding-tools.json`、`web-tools.json`、`ask-user.json`、`subagents.json`、`vision-tools.json`。
 - 每个包至少有一个接线测试证明生产入口读取 `pi.getSettings()`，并正确使用 `extensionSettings.<pkg>`，而不是其他包的命名空间。
 - 删除旧 env 生效用例；保留 call param > settings > default（ask-user）、provider 延迟报错（web）、非法字段丢弃（subagents/vision/notify）等语义测试。
-- subagents 删除写入、持久化、`settings_changed` 和编辑 UI 测试；新增只读摘要测试、首次 session_start 加载测试、加载后重新注册 AgentTool 的描述测试，以及 tool/service/frontmatter 三种路径的 tier 测试。
-- vision 删除 save/load 文件测试；新增 compression 字段、tier 解析、tier 映射到无图片模型、`/vision status` 与拒绝 `config` 写命令的测试。
+- subagents 删除写入、持久化、`settings_changed` 和编辑 UI 测试；新增只读摘要测试、首次 session_start 加载测试和加载后重新注册 AgentTool 的描述测试。保留现有 tier normalize/resolve、工具参数展开和 frontmatter 不展开测试，仅把错误提示路径改为 `extensionSettings.pi-subagents.modelTiers`；不新增 service 或 vision 的 tier 用例。
+- vision 删除 save/load 文件测试；新增 compression 字段、`/vision status` 与拒绝 `config` 写命令的测试。
 - notify 测试改为直接构造 boolean/number settings，不再传 env 字符串。
 
 ### 8.3 宿主合并与 sandbox
 
-- 至少保留一个真实 `SettingsManager` 的集成用例：写临时 global/project `settings.json`，验证 `extensionSettings` 内对象和 `modelTiers` 按层深合并、数组替换。该用例只验证宿主契约与共享读取入口的组合。
+- 至少保留一个真实 `SettingsManager` 的集成用例：写临时 global/project `settings.json`，验证 `extensionSettings` 内对象（例如 `pi-subagents.modelTiers` 按 tier）深合并、数组替换。该用例只验证宿主契约与共享读取入口的组合。
 - sandbox 单元/集成测试写临时 global `settings.json`，并同时放置一个会改变 `mode` 的 project `.pi/settings.json`，断言 project 值完全不生效。
 - sandbox 保留核心字段与 `extraWritableDirs` 的失败隔离、路径规范化、agent 目录告警和缓存 reset 用例。
 - 所有临时 agent 目录继续按 `docs/guides/testing.md` 使用 `PI_CODING_AGENT_DIR` 或 mock `getAgentDir`；除真实 SettingsManager 集成测试外，不依赖真实 `~/.pi`。
@@ -367,9 +335,9 @@ pnpm run check:packed-shared
 - 给出完整或常用 JSON 示例，并明确 project 覆盖与 `/reload`。
 - 给出旧文件/旧环境变量到新字段的迁移表；明确旧来源不再读取。
 - notify、vision、ask-user 删除旧 env 优先链；subagents 删除 `/subagents:settings` 编辑持久化说明和 `settings_changed` 事件。
-- subagents 的 model tiers 文档改为 `extensionSettings.shared.modelTiers`，并说明 vision 也可使用；vision README 只描述自身如何使用共享 tier，不点名依赖 subagents。
+- subagents 的 model tiers 配置路径改为 `extensionSettings.pi-subagents.modelTiers`，语义和适用范围不变；vision 文档不增加 tier 说明。
 - 更新 UI surface：subagents 移除 `select` / `input` 设置编辑行，保留只读 `notify`；vision 的 `/vision` 仍为 best-effort `notify`。
-- 根 `README.md` / `README.zh.md` 的模型档位介绍改为跨包共享配置。
+- 根 `README.md` / `README.zh.md` 的模型档位示例改为新的 subagents 命名空间，不表述为跨包共享能力。
 - 更新 `docs/guides/pi-package-spec.md` 的共享模块表与配置约束、`docs/guides/testing.md` 的参数注入示例；发布指南中“shared 当前消费方”改为以各 package.json / packed-shared 登记为准。
 
 这是配置契约的破坏性变更。发版时各包按自身 semver 规则提升版本；本次实施不执行版本发布、merge 或 release。
