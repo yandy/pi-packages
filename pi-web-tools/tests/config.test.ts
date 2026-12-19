@@ -1,119 +1,120 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import extension from "../index.js";
+import { loadConfig, resolveProvider } from "../src/config.js";
 
-// 按路径后缀匹配两层配置，避免 Windows 下 resolve() 给 mock 键补上盘符，
-// 而宿主 mock 返回的 agentDir 仍是 POSIX 字符串。
-const GLOBAL_CONFIG_SUFFIX = "agent/web-tools.json";
-const PROJECT_CONFIG_SUFFIX = ".myapp/web-tools.json";
-
-const mockReadFileSync = vi.fn();
-const mockExistsSync = vi.fn();
-vi.mock("node:fs", () => ({
-	existsSync: mockExistsSync,
-	readFileSync: mockReadFileSync,
+const network = vi.hoisted(() => ({
+	search: vi.fn(),
+	webFetch: vi.fn(),
 }));
 
-vi.mock("@earendil-works/pi-coding-agent", () => ({
-	CONFIG_DIR_NAME: ".myapp",
-	getAgentDir: () => "/home/user/.myapp/agent",
+// The wiring tests below deliberately reach provider resolution and then stop on
+// an invalid configured provider. Mocking the network boundary keeps them offline
+// even if provider resolution is accidentally bypassed.
+vi.mock("../src/web_search/index.js", () => ({
+	buildProviders: () => [],
+	search: network.search,
 }));
 
-let loadConfig: typeof import("../src/config.js").loadConfig;
+vi.mock("../src/web_fetch.js", () => ({
+	webFetch: network.webFetch,
+}));
 
 beforeEach(() => {
-	vi.resetModules();
-	mockReadFileSync.mockReset();
-	mockExistsSync.mockReset();
+	network.search.mockClear();
+	network.webFetch.mockClear();
 });
 
-/**
- * 两层配置文件的真实形状：只有提供内容的那一层才算存在；
- * `existsSync` 与 `readFileSync` 共用同一张表，避免测试里出现“文件存在但内容缺失”。
- */
-function setConfigFiles(files: { global?: unknown; project?: unknown }): void {
-	const entries: Array<[string, string]> = [];
-	if (files.global !== undefined) entries.push([GLOBAL_CONFIG_SUFFIX, JSON.stringify(files.global)]);
-	if (files.project !== undefined) entries.push([PROJECT_CONFIG_SUFFIX, JSON.stringify(files.project)]);
-	const lookup = (path: string): string | undefined => {
-		const normalized = path.replaceAll("\\", "/");
-		return entries.find(([suffix]) => normalized.endsWith(suffix))?.[1];
-	};
-	mockExistsSync.mockImplementation((path: string) => lookup(path) !== undefined);
-	mockReadFileSync.mockImplementation((path: string) => {
-		const content = lookup(path);
-		if (content === undefined) throw new Error("ENOENT");
-		return content;
-	});
-}
-
-async function importModule() {
-	const mod = await import("../src/config.js");
-	loadConfig = mod.loadConfig;
-	return mod;
+function webToolsSettings(namespace: unknown): unknown {
+	return { extensionSettings: { "pi-web-tools": namespace } };
 }
 
 describe("loadConfig", () => {
-	it("loads global config from AgentDir/web-tools.json", async () => {
-		setConfigFiles({ global: { websearch: { provider: "deepseek" } } });
-
-		await importModule();
-		const config = loadConfig("/project");
-
-		expect(config.websearch?.provider).toBe("deepseek");
+	it("returns an empty config when the namespace is absent", () => {
+		expect(loadConfig(undefined)).toEqual({});
+		expect(loadConfig({})).toEqual({});
+		expect(loadConfig({ extensionSettings: {} })).toEqual({});
+		expect(loadConfig({ extensionSettings: null })).toEqual({});
 	});
 
-	it("loads project config from cwd/CONFIG_DIR_NAME/web-tools.json", async () => {
-		setConfigFiles({ project: { webfetch: { provider: "deepseek" } } });
-
-		await importModule();
-		const config = loadConfig("/project");
-
-		expect(config.webfetch?.provider).toBe("deepseek");
+	it("ignores provider fields from other extension namespaces", () => {
+		expect(
+			loadConfig({
+				extensionSettings: {
+					"pi-coding-tools": { websearch: { provider: "exa" } },
+				},
+			}),
+		).toEqual({});
 	});
 
-	it("project config overrides global config at section level", async () => {
-		setConfigFiles({
-			global: { websearch: { provider: "exa" }, webfetch: { provider: "deepseek" } },
-			project: { websearch: { provider: "aliyun" } },
+	it("reads both tool sections from the pi-web-tools namespace", () => {
+		const config = loadConfig(
+			webToolsSettings({
+				websearch: { provider: "deepseek" },
+				webfetch: { provider: "local" },
+			}),
+		);
+
+		expect(config).toEqual({
+			websearch: { provider: "deepseek" },
+			webfetch: { provider: "local" },
 		});
-
-		await importModule();
-		const config = loadConfig("/project");
-
-		expect(config.websearch?.provider).toBe("aliyun");
-		expect(config.webfetch?.provider).toBe("deepseek");
 	});
 
-	it("merges independent sections from global and project", async () => {
-		setConfigFiles({
-			global: { websearch: { provider: "deepseek" } },
-			project: { webfetch: { provider: "deepseek" } },
-		});
-
-		await importModule();
-		const config = loadConfig("/project");
-
-		expect(config.websearch?.provider).toBe("deepseek");
-		expect(config.webfetch?.provider).toBe("deepseek");
+	it.each([[null], ["pi-web-tools"], [42], [true], [[]]])("ignores a non-object namespace (%j)", (namespace) => {
+		expect(loadConfig(webToolsSettings(namespace))).toEqual({});
 	});
 
-	it("returns empty config when neither global nor project config exists", async () => {
-		setConfigFiles({});
+	it.each([[null], ["deepseek"], [42], [true], [[]]])("ignores a non-object websearch section (%j)", (section) => {
+		const config = loadConfig(webToolsSettings({ websearch: section }));
+		expect(config.websearch?.provider).toBeUndefined();
+	});
 
-		await importModule();
-		const config = loadConfig("/project");
+	it.each([[null], ["deepseek"], [42], [true], [[]]])("ignores a non-object webfetch section (%j)", (section) => {
+		const config = loadConfig(webToolsSettings({ webfetch: section }));
+		expect(config.webfetch?.provider).toBeUndefined();
+	});
+
+	it("omits non-string providers and unknown fields", () => {
+		const config = loadConfig(
+			webToolsSettings({
+				websearch: { provider: 42, unknown: "ignored" },
+				webfetch: { provider: null },
+				otherTool: { provider: "exa" },
+			}),
+		);
 
 		expect(config).toEqual({});
 	});
 
-	it("caches config per cwd", async () => {
-		setConfigFiles({ global: { websearch: { provider: "exa" } } });
+	it("returns only the two recognized tool sections", () => {
+		const config = loadConfig(
+			webToolsSettings({
+				websearch: { provider: "exa" },
+				unknownSection: { provider: "deepseek" },
+			}),
+		);
 
-		await importModule();
-		loadConfig("/project");
-		const readsAfterFirst = mockReadFileSync.mock.calls.length;
-		loadConfig("/project");
+		expect(config).toEqual({ websearch: { provider: "exa" } });
+		expect(config).not.toHaveProperty("unknownSection");
+	});
 
-		expect(mockReadFileSync.mock.calls.length).toBe(readsAfterFirst);
+	it("retains an invalid string provider for resolveProvider to reject later", () => {
+		const config = loadConfig(webToolsSettings({ websearch: { provider: "exaa" } }));
+		expect(config.websearch?.provider).toBe("exaa");
+
+		expect(resolveProvider("websearch", undefined, config)).toEqual({
+			error: 'Invalid provider "exaa" for websearch in extensionSettings.pi-web-tools.websearch.provider. Expected one of: exa, deepseek, aliyun',
+		});
+	});
+
+	it("does not cache snapshots between calls", () => {
+		const first = loadConfig(webToolsSettings({ websearch: { provider: "exa" } }));
+		const second = loadConfig(webToolsSettings({ websearch: { provider: "aliyun" } }));
+		const third = loadConfig(webToolsSettings({ websearch: { provider: "deepseek" } }));
+
+		expect(first.websearch?.provider).toBe("exa");
+		expect(second.websearch?.provider).toBe("aliyun");
+		expect(third.websearch?.provider).toBe("deepseek");
 	});
 });
 
@@ -122,41 +123,125 @@ describe("loadConfig", () => {
 // ---------------------------------------------------------------------------
 
 describe("resolveProvider", () => {
-	beforeEach(async () => {
-		await importModule();
-	});
-
-	it("param value overrides config", async () => {
-		const { resolveProvider } = await import("../src/config.js");
+	it("param value overrides config", () => {
 		const result = resolveProvider("websearch", "exa", { websearch: { provider: "deepseek" } });
 		expect(result).toEqual({ provider: "exa" });
 	});
 
-	it("uses valid config value when param absent", async () => {
-		const { resolveProvider } = await import("../src/config.js");
+	it("uses valid config value when param absent", () => {
 		const result = resolveProvider("webfetch", undefined, { webfetch: { provider: "deepseek" } });
 		expect(result).toEqual({ provider: "deepseek" });
 	});
 
-	it("returns error for invalid websearch config value", async () => {
-		const { resolveProvider } = await import("../src/config.js");
+	it("returns error for invalid websearch config value", () => {
 		const result = resolveProvider("websearch", undefined, { websearch: { provider: "exaa" } });
 		expect(result).toEqual({
-			error: 'Invalid provider "exaa" for websearch in web-tools.json. Expected one of: exa, deepseek, aliyun',
+			error: 'Invalid provider "exaa" for websearch in extensionSettings.pi-web-tools.websearch.provider. Expected one of: exa, deepseek, aliyun',
 		});
 	});
 
-	it("returns error for invalid webfetch config value", async () => {
-		const { resolveProvider } = await import("../src/config.js");
+	it("returns error for invalid webfetch config value", () => {
 		const result = resolveProvider("webfetch", undefined, { webfetch: { provider: "remote" } });
 		expect(result).toEqual({
-			error: 'Invalid provider "remote" for webfetch in web-tools.json. Expected one of: local, deepseek',
+			error: 'Invalid provider "remote" for webfetch in extensionSettings.pi-web-tools.webfetch.provider. Expected one of: local, deepseek',
 		});
 	});
 
-	it("returns empty when neither param nor config present", async () => {
-		const { resolveProvider } = await import("../src/config.js");
+	it("returns empty when neither param nor config present", () => {
 		const result = resolveProvider("websearch", undefined, {});
 		expect(result).toEqual({});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Extension wiring
+// ---------------------------------------------------------------------------
+
+interface ExecuteResult {
+	content: Array<{ type: string; text: string }>;
+	isError?: boolean;
+}
+
+interface RegisteredTool {
+	name: string;
+	execute: (
+		toolCallId: string,
+		params: Record<string, unknown>,
+		signal: undefined,
+		onUpdate: undefined,
+		ctx: unknown,
+	) => Promise<ExecuteResult>;
+}
+
+function captureTools(getSettings: () => unknown): Map<string, RegisteredTool> {
+	const tools = new Map<string, RegisteredTool>();
+	const pi = {
+		registerTool(tool: RegisteredTool) {
+			tools.set(tool.name, tool);
+		},
+		getSettings,
+	};
+	extension(pi as never);
+	return tools;
+}
+
+function executeContext(): unknown {
+	return {
+		modelRegistry: {
+			getApiKeyForProvider: vi.fn().mockResolvedValue(undefined),
+		},
+	};
+}
+
+describe("extension settings wiring", () => {
+	it("does not read settings during extension factory execution", () => {
+		const getSettings = vi.fn(() => ({}));
+		captureTools(getSettings);
+		expect(getSettings).not.toHaveBeenCalled();
+	});
+
+	it("websearch reads pi.getSettings() during execute and reports the settings path", async () => {
+		const tool = captureTools(() => webToolsSettings({ websearch: { provider: "exaa" } })).get("websearch");
+		expect(tool).toBeDefined();
+
+		const result = await tool?.execute("call-1", { query: "query" }, undefined, undefined, executeContext());
+
+		expect(result?.isError).toBe(true);
+		expect(result?.content[0]?.text).toBe(
+			'Search failed: Invalid provider "exaa" for websearch in extensionSettings.pi-web-tools.websearch.provider. Expected one of: exa, deepseek, aliyun',
+		);
+		expect(network.search).not.toHaveBeenCalled();
+	});
+
+	it("webfetch reads pi.getSettings() during execute and reports the settings path", async () => {
+		const tool = captureTools(() => webToolsSettings({ webfetch: { provider: "remote" } })).get("webfetch");
+		expect(tool).toBeDefined();
+
+		const result = await tool?.execute(
+			"call-2",
+			{ url: "https://example.com" },
+			undefined,
+			undefined,
+			executeContext(),
+		);
+
+		expect(result?.isError).toBe(true);
+		expect(result?.content[0]?.text).toBe(
+			'Fetch failed: Invalid provider "remote" for webfetch in extensionSettings.pi-web-tools.webfetch.provider. Expected one of: local, deepseek',
+		);
+		expect(network.webFetch).not.toHaveBeenCalled();
+	});
+
+	it("resolves a fresh settings snapshot for every execution", async () => {
+		let provider = "exaa";
+		const tool = captureTools(() => webToolsSettings({ websearch: { provider } })).get("websearch");
+		const context = executeContext();
+
+		const first = await tool?.execute("call-3", { query: "query" }, undefined, undefined, context);
+		provider = "exbb";
+		const second = await tool?.execute("call-4", { query: "query" }, undefined, undefined, context);
+
+		expect(first?.content[0]?.text).toContain('Invalid provider "exaa"');
+		expect(second?.content[0]?.text).toContain('Invalid provider "exbb"');
 	});
 });
