@@ -117,7 +117,7 @@ Immediately before the initial approval selection, the visible UI's instance emi
 
 ## Configuration
 
-Only the global `~/.pi/agent/settings.json` is read, under `extensionSettings.pi-sandbox`. The namespace is read once per pi process and the parsed config is cached, so config changes need a pi restart. Project `.pi/settings.json` files are **not read for this namespace, even when the project is trusted**: pi-sandbox loads global settings with project loading disabled. (The project directory is writable by the confined model, so a project config layer would hand the model the ability to rewrite its own `mode` / `runnerCommand` / writable roots.) The legacy `~/.pi/agent/sandbox.json` and `~/.pi/agent/sandbox-writable.json` files are ignored silently, with no compatibility warnings.
+Only the global `~/.pi/agent/settings.json` is read, under `extensionSettings.pi-sandbox`. The parsed config is cached for the lifetime of an extension instance, so restarting pi is the guaranteed way to pick up changes; `/reload` is not guaranteed to rebuild that cache. Project `.pi/settings.json` files are **not read for this namespace, even when the project is trusted**: pi-sandbox loads global settings with project loading disabled. (The project directory is writable by the confined model, so a project config layer would hand the model the ability to rewrite its own `mode` / `runnerCommand` / writable roots.) The legacy `~/.pi/agent/sandbox.json` and `~/.pi/agent/sandbox-writable.json` files are ignored silently, with no compatibility warnings.
 
 `~/.pi/agent/settings.json`:
 

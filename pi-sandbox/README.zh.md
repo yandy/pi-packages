@@ -117,7 +117,7 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 
 ## 配置
 
-只读取全局 `~/.pi/agent/settings.json` 中的 `extensionSettings.pi-sandbox` 命名空间。该命名空间每个 pi 进程只读取一次（解析结果被缓存），改配置需重启 pi。项目 `.pi/settings.json` **不会为该命名空间加载，即使项目已被信任**：pi-sandbox 以禁用 project 层的方式读取全局设置（项目目录对受限模型可写，配置层留在那里等于把改写自己 `mode` / `runnerCommand` / 可写根的能力交给模型）。旧的 `~/.pi/agent/sandbox.json` 与 `~/.pi/agent/sandbox-writable.json` 会被静默忽略，不产生兼容性告警。
+只读取全局 `~/.pi/agent/settings.json` 中的 `extensionSettings.pi-sandbox` 命名空间。解析后的配置在单个扩展实例的生命周期内缓存，因此重启 pi 是确保改动生效的方式；不保证 `/reload` 会重建该缓存。项目 `.pi/settings.json` **不会为该命名空间加载，即使项目已被信任**：pi-sandbox 以禁用 project 层的方式读取全局设置（项目目录对受限模型可写，配置层留在那里等于把改写自己 `mode` / `runnerCommand` / 可写根的能力交给模型）。旧的 `~/.pi/agent/sandbox.json` 与 `~/.pi/agent/sandbox-writable.json` 会被静默忽略，不产生兼容性告警。
 
 `~/.pi/agent/settings.json`：
 

@@ -96,7 +96,6 @@ export default function (
 
 	const deliver = (request: DeliveryRequest, eventCtx?: ExtensionContext): void => {
 		if (sessionClosed) return;
-		loadAvailableSettings();
 		if (!enabled) return;
 		const ctx = eventCtx ?? currentCtx;
 		ensure(ctx);
@@ -111,7 +110,9 @@ export default function (
 
 	pi.events.on(NOTIFY_REQUEST, (data) => {
 		const request = parseNotifyRequest(data);
-		if (request) deliver(request);
+		if (!request || sessionClosed) return;
+		loadAvailableSettings();
+		deliver(request);
 	});
 
 	pi.on("session_start", async (_event, ctx) => {

@@ -365,7 +365,7 @@ pnpm test               # vitest run
 |---|---|---|
 | `setWidget(factory)`（运行中 / 已完成 agent 的 widget） | 无 | RPC 静默丢弃组件工厂，widget 不会出现；print / json 根本没有 UI |
 | `setStatus`（agent 汇总行） | 无 | fire-and-forget，可能被丢弃 |
-| `notify`（`/subagents:settings`） | 无 | RPC / headless 下均为 best-effort，不等待客户端响应；print / json 可能不显示通知 |
+| `notify`（`/subagents:settings`） | 无 | RPC：best-effort / fire-and-forget，不等待客户端响应；print / json：notify 为空操作，因此 `/subagents:settings` 不显示任何内容 |
 | `select`（`/subagents:sessions`） | 无 | 会转发；没有超时 |
 | `custom`（会话记录浮层） | 无 | RPC 直接返回 `undefined`：选中一个会话后什么都不显示；print / json 同理 |
 

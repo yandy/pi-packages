@@ -382,7 +382,7 @@ Both slash commands and the running-agents widget call host UI primitives direct
 |---|---|---|
 | `setWidget(factory)` (running / finished agents widget) | none | RPC drops component factories silently, so the widget never appears. print / json have no UI at all |
 | `setStatus` (agents summary line) | none | Forwarded fire-and-forget; may be dropped |
-| `notify` (`/subagents:settings`) | none | Best-effort across RPC and headless modes; no client response is awaited. print / json may not display notifications |
+| `notify` (`/subagents:settings`) | none | RPC: best-effort / fire-and-forget; no client response is awaited. print / json: notify is a no-op, so `/subagents:settings` displays nothing |
 | `select` (`/subagents:sessions`) | none | Forwarded; no timeout |
 | `custom` (transcript overlay) | none | RPC returns `undefined` immediately: picking a session shows nothing. Same in print / json |
 

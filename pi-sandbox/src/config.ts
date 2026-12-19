@@ -186,6 +186,8 @@ interface GlobalSandboxSettings {
 function readGlobalSandboxSettings(deps: LoadSandboxConfigDeps): GlobalSandboxSettings {
 	const agentDir = getAgentDir();
 	const settingsSource = join(agentDir, "settings.json");
+	// Host settings diagnostics report non-syntax read/lock failures (and JSON syntax
+	// errors); sandbox intentionally does not duplicate those warnings here.
 	const manager = SettingsManager.create(deps.cwd ?? process.cwd(), agentDir, { projectTrusted: false });
 	const raw = asRecord(settingsSection(manager.getGlobalSettings(), "pi-sandbox")) ?? {};
 	return {
@@ -228,7 +230,7 @@ export function getSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfi
 			cachedConfig = { ...validated, extraWritableDirs };
 		} catch (err) {
 			reportConfigWarning(
-				`sandbox: failed to load config, falling back to defaults (mode "${DEFAULT_SANDBOX_CONFIG.mode}"): ${err instanceof Error ? err.message : String(err)}`,
+				`sandbox: failed to load config, falling back to defaults (mode "${DEFAULT_SANDBOX_CONFIG.mode}"); valid extra writable roots from the same namespace were kept. Cause: ${err instanceof Error ? err.message : String(err)}`,
 			);
 			// 失败隔离是双向的：核心字段坏了只回落它们自己，已解析的额外可写根仍保留；
 			// 该列表的解析本身不 throw，绝不让一边的手误吞掉另一边的授权。

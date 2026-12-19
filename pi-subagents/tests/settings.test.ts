@@ -202,6 +202,15 @@ describe("SettingsManager", () => {
 			expect(manager.modelTiers).toEqual({ fast: "flash", advanced: "opus" });
 		});
 
+		it("invokes onMaxConcurrentChanged once when maxConcurrent is present", () => {
+			const onMaxConcurrentChanged = vi.fn();
+			const { manager } = makeManager(onMaxConcurrentChanged);
+
+			manager.load(snapshot({ maxConcurrent: 8 }));
+
+			expect(onMaxConcurrentChanged).toHaveBeenCalledTimes(1);
+		});
+
 		it("applies 0 turn and timeout values as unlimited", () => {
 			const { manager } = makeManager();
 			manager.load(snapshot({ defaultMaxTurns: 0, defaultTimeoutSeconds: 0 }));

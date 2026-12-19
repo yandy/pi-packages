@@ -1,4 +1,7 @@
 import { asBoolean, asRecord, asStringArray, sanitizeFields, settingsSection } from "@yandy0725/pi-shared/settings";
+import { BUILTIN_SERVERS } from "./lsp/servers";
+
+const BUILTIN_SERVER_IDS = new Set(BUILTIN_SERVERS.map((server) => server.id));
 
 export interface ServerOverride {
 	command?: string[];
@@ -37,6 +40,7 @@ function parseLsp(value: unknown): LspConfig | undefined {
 	const servers: Record<string, ServerOverride> = {};
 	if (rawServers) {
 		for (const [id, entry] of Object.entries(rawServers)) {
+			if (!BUILTIN_SERVER_IDS.has(id)) continue;
 			const override = parseServerOverride(entry);
 			if (override) servers[id] = override;
 		}

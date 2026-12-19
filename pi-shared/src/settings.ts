@@ -25,9 +25,9 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
  */
 export function settingsSection(settings: unknown, namespace: string): unknown {
 	const root = asRecord(settings);
-	if (!root) return undefined;
+	if (!root || !Object.hasOwn(root, EXTENSION_SETTINGS_ROOT)) return undefined;
 	const extensions = asRecord(root[EXTENSION_SETTINGS_ROOT]);
-	if (!extensions) return undefined;
+	if (!extensions || !Object.hasOwn(extensions, namespace)) return undefined;
 	return extensions[namespace];
 }
 
@@ -90,6 +90,10 @@ export function asInteger(value: unknown, range?: { min?: number; max?: number }
 /** Accept an array whose entries are all strings; reject every other value. */
 export function asStringArray(value: unknown): string[] | undefined {
 	if (!Array.isArray(value)) return undefined;
-	if (!value.every((entry) => typeof entry === "string")) return undefined;
+	// `every` skips holes and iterator-based reads can observe inherited index
+	// values, so require an own string at every position.
+	for (let index = 0; index < value.length; index++) {
+		if (!Object.hasOwn(value, index) || typeof value[index] !== "string") return undefined;
+	}
 	return value as string[];
 }

@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SANDBOX_CONFIG, getSandboxConfig, loadSandboxConfig, resetSandboxConfigCache, validateSandboxConfig } from "../../src/config";
 import { resetConfigWarningStateForTests, setConfigWarningSink, takeConfigWarnings } from "../../src/config-warnings";
@@ -112,6 +113,15 @@ describe("loadSandboxConfig", () => {
 		expect(cfg.toolStorage).toBe(true);
 		expect(cfg.extraWritableDirs).toEqual([]); // 项目可写根同样不读
 		expect(warnings).toEqual([]);
+	});
+	it("creates the settings manager for the explicit project cwd with project loading disabled", () => {
+		const createSpy = vi.spyOn(SettingsManager, "create");
+		try {
+			loadSandboxConfig({ cwd: projectDir });
+			expect(createSpy).toHaveBeenCalledExactlyOnceWith(projectDir, agentDir, { projectTrusted: false });
+		} finally {
+			createSpy.mockRestore();
+		}
 	});
 	it("a project settings file alone (no global settings) leaves defaults in place", () => {
 		writeProject({ mode: "danger-full-access", probeTimeoutMs: 1000, runnerCommand: ["r"] });
@@ -229,6 +239,7 @@ describe("getSandboxConfig (fail-safe + cache)", () => {
 		expect(cfg.probeTimeoutMs).toBe(DEFAULT_SANDBOX_CONFIG.probeTimeoutMs);
 		expect(cfg.extraWritableDirs).toEqual([realpathSync.native(extra)]);
 		expect(warned()).toMatch(/falling back to defaults/u);
+		expect(warned()).toMatch(/valid extra writable roots from the same namespace were kept/u);
 	});
 	it("caches: second call does not re-warn", () => {
 		writeGlobal({ probeTimeoutMs: 0 }); // 非法 → throw → fail-safe

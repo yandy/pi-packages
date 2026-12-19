@@ -106,19 +106,20 @@ describe("resolveConfig", () => {
 		expect(override?.disabled).toBeUndefined();
 	});
 
-	it("skips malformed and unknown server entries without dropping valid built-in overrides", () => {
+	it("drops unknown server ids and malformed overrides while keeping valid built-in overrides", () => {
 		const cfg = resolve({
 			lsp: {
 				servers: {
 					"not-a-builtin": { disabled: true },
 					"malformed-unknown": null,
-					"broken-command": { command: "clangd" },
+					jdtls: { command: "jdtls" },
 					clangd: { disabled: true },
 					pyright: { command: ["pyright-langserver", "--stdio"] },
 				},
 			},
 		});
 
+		expect(Object.keys(cfg.lsp?.servers ?? {})).toEqual(["clangd", "pyright"]);
 		expect(cfg.lsp?.servers?.clangd?.disabled).toBe(true);
 		expect(cfg.lsp?.servers?.pyright?.command).toEqual(["pyright-langserver", "--stdio"]);
 	});

@@ -58,6 +58,13 @@ describe("settingsSection", () => {
 		expect(settingsSection({ extensionSettings: undefined }, "pi-x")).toBeUndefined();
 	});
 
+	it("ignores inherited extensionSettings and inherited namespace properties", () => {
+		const inheritedRoot = Object.create({ extensionSettings: { "pi-x": { a: 1 } } }) as unknown;
+		expect(settingsSection(inheritedRoot, "pi-x")).toBeUndefined();
+		expect(settingsSection({ extensionSettings: {} }, "toString")).toBeUndefined();
+		expect(settingsSection({ extensionSettings: {} }, "constructor")).toBeUndefined();
+	});
+
 	it.each([
 		["null", null],
 		["an array", []],
@@ -176,6 +183,13 @@ describe("asStringArray", () => {
 		expect(asStringArray(undefined)).toBeUndefined();
 		expect(asStringArray({ 0: "a", length: 1 })).toBeUndefined();
 	});
+
+	it("rejects sparse arrays instead of skipping holes", () => {
+		expect(asStringArray(new Array(2))).toBeUndefined();
+		const trailingHole = ["a", "b"];
+		trailingHole.length = 3;
+		expect(asStringArray(trailingHole)).toBeUndefined();
+	});
 });
 
 describe("sanitizeFields", () => {
@@ -197,6 +211,17 @@ describe("sanitizeFields", () => {
 	it("omits absent and invalid fields", () => {
 		expect(sanitizeFields<Settings>({ a: 1, n: "2" }, { a: asString, n: asInteger })).toEqual({});
 		expect(sanitizeFields<Settings>({ extra: true }, { a: asString, n: asInteger })).toEqual({});
+	});
+
+	it("never reads unknown source fields, even through a throwing getter", () => {
+		const raw = { a: "x" };
+		Object.defineProperty(raw, "unknown", {
+			enumerable: true,
+			get() {
+				throw new Error("unknown field was read");
+			},
+		});
+		expect(sanitizeFields<Settings>(raw, { a: asString })).toEqual({ a: "x" });
 	});
 
 	it("retains falsy values when the parser accepts them", () => {
