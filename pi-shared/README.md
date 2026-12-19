@@ -44,7 +44,6 @@ apart from the host adapter's per-platform memoization, none keeps cross-call st
 |--------|----------|
 | `@yandy0725/pi-shared/model` | `ModelDescriptor`, `formatModelRef()`, `formatModelList()`, `findBestModelMatch()` |
 | `@yandy0725/pi-shared/settings` | `EXTENSION_SETTINGS_ROOT`, `asRecord()`, `settingsSection()`, `SettingParser<T>`, `sanitizeFields()`, `asString()`, `asNonEmptyString()`, `asBoolean()`, `asFiniteNumber()`, `asInteger()`, `asStringArray()` |
-| `@yandy0725/pi-shared/config` | `LayeredConfigSource<T>`, `loadLayeredConfig()` |
 | `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST`, `NotifyUrgency`, `NotifyRequest`, `parseNotifyRequest()` |
 | `@yandy0725/pi-shared/subagent-contract` | `SUBAGENT_CHILD_SPAWNING`, `SUBAGENT_CHILD_SESSION_CREATED`, `SUBAGENT_CHILD_COMPLETED`, `SUBAGENT_CHILD_DISPOSED`, `SUBAGENT_RECORD_CUSTOM_TYPE`, the event and record types, `parseChildSessionCreatedEvent()`, `parseChildDisposedEvent()`, `parseSubagentRecordData()` |
 | `@yandy0725/pi-shared/path-exec` | `PathCandidateOptions`, `enumeratePathCandidates()` |
@@ -88,28 +87,6 @@ layers and keeps no cache or other cross-call state.
 The guards validate rather than coerce: wrong types, non-finite numbers, out-of-range numbers and
 arrays with a non-string entry return `undefined`. Defaults, namespace selection, nested parsing,
 error wording, warnings and when to re-read settings stay with the consumer.
-
-### `config`
-
-Read skeleton for the two-layer JSON config every extension keeps: a global file at
-`<agentDir>/<filename>` and a project file at `<cwd>/<configDirName>/<filename>`.
-
-- `loadLayeredConfig(source)` → merged `Partial<T>`
-- `LayeredConfigSource<T>`: `agentDir`, `cwd`, `configDirName` (required, no default), `filename`,
-  `sanitize(raw)`, optional `merge(global, project)`, optional `onInvalid({ layer, path, error })`
-
-Behaviour:
-
-- a missing layer contributes `{}` and does not call `onInvalid`;
-- a layer that exists but cannot be read, parsed or sanitized contributes `{}` and reports through
-  `onInvalid` when provided;
-- the default merge is a shallow spread with project keys winning; supply `merge` for nested,
-  field-by-field or per-field-fallback semantics;
-- never throws for file/parse/sanitize failures, and keeps no state between calls.
-
-Boundary: the host directories (`getAgentDir()`, `CONFIG_DIR_NAME`), field validation, merge
-policy, warning output and caching stay with the caller. This module does not read environment
-variables, does not write files, and does not import host packages.
 
 ### `notify-contract`
 

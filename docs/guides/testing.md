@@ -137,13 +137,13 @@ expect(notify).toHaveBeenCalledWith("consolidated", "info");
 | 层 | 位置 | 覆盖什么 |
 |---|---|---|
 | 共享核心单测 | `pi-shared/tests/<module>.test.ts` | parser / guard / 纯函数的边界：畸形输入、默认值、平台分支、取消竞态。消费方不重复写这些用例 |
-| 消费方集成测试 | 各包 `tests/` | 调用方策略仍成立：配置路径与优先级、告警出口、多步 dialog 顺序与错误映射、候选验收谓词。迁移时不得修改既有行为期望来迁就新实现 |
+| 消费方集成测试 | 各包 `tests/` | 调用方策略仍成立：settings 命名空间提取与默认值、畸形值处理、告警出口、多步 dialog 顺序与错误映射、候选验收谓词。迁移时不得修改既有行为期望来迁就新实现 |
 | 真实 tarball 探针 | `pnpm run check:packed-shared` | 装出来的包能加载：每个消费方至少一条命令或工具探针，来源路径必须在隔离安装树内 |
 
 具体做法：
 
-- **共享核心单测**：把所有外部性做成注入参数（`env` / `platform` / `cwd` / `signal` / `timeout` / `sanitize` / `onInvalid`），不读真实环境。Windows 语义（`Path` 大小写、`PATHEXT`、空条目与相对条目）用 `platform: "win32"` + 构造 `env` 在本地就能跑，不必等 CI。
-- **消费方集成测试**：用真实机制入口（`mkdtemp` 目录、fake timer、真实 `AbortController`），断言原有可观测行为不变；明确的行为修正（例如配置目录改为随宿主 `CONFIG_DIR_NAME`）必须有独立用例，不能被旧断言默默吸收。
+- **共享核心单测**：把所有外部性做成注入参数（`settings` 快照、`env` / `platform` / `cwd` / `signal` / `timeout`），不读真实环境或文件。Windows 语义（`Path` 大小写、`PATHEXT`、空条目与相对条目）用 `platform: "win32"` + 构造 `env` 在本地就能跑，不必等 CI。
+- **消费方集成测试**：用真实机制入口（settings 快照、`mkdtemp` 目录、fake timer、真实 `AbortController`），断言原有可观测行为不变；明确的行为修正（例如配置来源改为 `extensionSettings.<package-dir>`，或 sandbox 不再读取 project 层）必须有独立用例，不能被旧断言默默吸收。
 - **真实探针**：新增或变更消费方必须在 `scripts/checks/packed-shared.ts` 的 `CONSUMERS` 登记命令或工具，未登记会被 `unregisteredConsumers` 直接判失败。纯工具包无法用 `get_commands`，由临时 probe 扩展在同一 `pi` 进程读 `pi.getAllTools()`；两类探针都要求工具/命令来源位于隔离安装树。工具来源 containment 按目标平台 `resolve` / `relative` 判断，Windows 大小写无关，POSIX 反斜杠不作分隔符。
 - **新增共享导出**：key 与 target 必须是 `pi-shared/package.json` 中非根、`./` 前缀的显式子路径，target 必须是字符串——发布物校验从 `exports` 派生必需文件，通配符、反斜杠、空/`.`/`..` 段或非字符串形态都会被拒绝。
 
@@ -209,7 +209,7 @@ afterEach(() => {
 });
 ```
 
-特别注意 `PI_CODING_AGENT_DIR` —— 它会影响全局和项目 config 的查询路径。详见[下一节](#getagentdir-隔离)。
+特别注意 `PI_CODING_AGENT_DIR` —— 它会影响全局 `settings.json` 等宿主 agent 资源的查询路径。详见[下一节](#getagentdir-隔离)。
 
 ### `getAgentDir` 隔离
 
@@ -227,26 +227,39 @@ afterEach(() => {
 
 > **注意**：当使用 `vi.mock` mock `getAgentDir` 时，mock 函数是 **hoisting** 的（在 import 之前执行），因此 mock 内无法引用 `beforeEach` 中创建的临时目录变量。需要使用 `vi.hoisted()` 创建一个可变引用，然后在 `beforeEach` 中修改它。
 
-### 参数注入
+### 配置解析：注入 settings 快照
 
-被测函数应接受可注入的路径参数（如 `loadConfig(dir)`），而非硬编码读取 `~/.pi/`、`process.cwd()` 或 `homedir()`。如果源码尚未支持，可添加内部参数（如 `_globalDir`、`_cwd`）供测试注入。
+普通扩展的配置解析函数应接收宿主提供的 settings 快照（`unknown`），用 `@yandy0725/pi-shared/settings` 提取 `extensionSettings.<package-dir>`，而不是接收 `_globalDir` / `_cwd`，也不应硬编码读取 `~/.pi/`、`process.cwd()` 或 `homedir()`。测试直接构造快照，不需要临时配置目录，也不得读取真实 `~/.pi`。
 
 示例：
 
 ```ts
 // 源码
-export function loadConfig(opts?: { _globalDir?: string }) {
-  const globalDir = opts?._globalDir ?? getAgentDir();
-  // ...
+import { asBoolean, sanitizeFields, settingsSection } from "@yandy0725/pi-shared/settings";
+
+interface MySettings {
+  enabled: boolean;
+}
+
+const defaults = { enabled: true };
+
+export function resolveConfig(settings: unknown) {
+  const parsed = sanitizeFields<MySettings>(settingsSection(settings, "pi-my-ext"), {
+    enabled: asBoolean,
+  });
+  return { enabled: parsed.enabled ?? defaults.enabled };
 }
 
 // 测试
-it("reads config from temp dir", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "cfg-"));
-  const cfg = await loadConfig({ _globalDir: dir });
-  // ...
+it("reads only the extension namespace", () => {
+  const cfg = resolveConfig({
+    extensionSettings: { "pi-my-ext": { enabled: false } },
+  });
+  expect(cfg.enabled).toBe(false);
 });
 ```
+
+`getAgentDir` 隔离规则仍然适用于真正验证宿主目录发现的测试（例如 agent 目录扫描）以及 `pi-sandbox` 的 global settings 集成测试：这些用例继续使用上表的 mock / `PI_CODING_AGENT_DIR` 方式，临时目录来自 `mkdtemp(join(tmpdir(), ...))`。`pi-sandbox` 集成测试还必须保持 `projectTrusted: false`，不得让 project settings 影响结果。
 
 ---
 

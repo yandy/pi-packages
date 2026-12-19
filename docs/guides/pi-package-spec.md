@@ -480,7 +480,7 @@ pi-<name>/
   "files": ["src/"],
   "exports": {
     "./model": "./src/model.ts",
-    "./config": "./src/config.ts",
+    "./settings": "./src/settings.ts",
     "./notify-contract": "./src/notify-contract.ts",
     "./subagent-contract": "./src/subagent-contract.ts",
     "./path-exec": "./src/path-exec.ts",
@@ -541,7 +541,7 @@ pi-<name>/
 
 | 子路径 | 共享的机制 | 调用方仍负责 |
 |---|---|---|
-| `@yandy0725/pi-shared/config` | `loadLayeredConfig`：全局 + 项目两层 JSON 配置的读取骨架（缺失层 `{}`，读取 / 解析 / sanitize 失败该层按 `{}` 处理并走 `onInvalid`） | 宿主目录（`getAgentDir()` 与 `CONFIG_DIR_NAME`）、`sanitize` 字段校验、`merge` 合并语义（默认浅 spread，项目层覆盖）、`onInvalid` 告警出口、缓存生命周期 |
+| `@yandy0725/pi-shared/settings` | `EXTENSION_SETTINGS_ROOT`、`settingsSection`、`sanitizeFields` 与 `asRecord` / `asString` / `asNonEmptyString` / `asBoolean` / `asFiniteNumber` / `asInteger` / `asStringArray`：从宿主 settings 快照提取 `extensionSettings.<package-dir>` 并校验原始字段；无文件 I/O、宿主 import、层级合并或跨调用状态 | 命名空间名、默认值、嵌套结构与逐字段校验严格度、错误 / 告警文案、读取时机及确有必要的缓存 |
 | `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST` 通道名、`NotifyRequest` / `NotifyUrgency` 类型、`parseNotifyRequest` | 标题 / 正文 / urgency 文案与发射时机；渲染、实例装饰、后端投递 |
 | `@yandy0725/pi-shared/subagent-contract` | 四个 `SUBAGENT_CHILD_*` 事件、`SUBAGENT_RECORD_CUSTOM_TYPE`、事件与记录类型、`parseChild*` / `parseSubagentRecordData` guard | 事件的发布时机、fail-closed 路由、祖先链与报告族谱重建、记录回填与展示 |
 | `@yandy0725/pi-shared/path-exec` | `enumeratePathCandidates`：`PATH` / `PATHEXT` 展开、环境变量名大小写、相对与空条目解析、候选去重 | 候选验收谓词（`existsSync`、最小体积、`X_OK`）、是否回查平台包 |
@@ -551,7 +551,7 @@ pi-<name>/
 
 逐项约束：
 
-- **配置**：不得再在包内写一套 `<dir>/<name>.json` 的 `readFileSync` + `JSON.parse` 骨架。全局目录必须传宿主 `getAgentDir()`（从而尊重 `PI_CODING_AGENT_DIR`），项目目录名必须传宿主 `CONFIG_DIR_NAME`——这是配置路径与宿主对齐的唯一来源。缓存、section 级合并、告警去重与写回仍在调用方组合（参考 `pi-coding-tools` 的 `(cachedConfig, cachedCwd)` 与 `pi-web-tools` 的 section 浅合并）；只读单层或带校验 / 原子写回的策略不接入该双层 API。
+- **配置**：普通扩展只从 `pi.getSettings()` 获取宿主合并后的 settings 快照（global / project / overrides；项目未获信任时 project 层不进入），再用 `@yandy0725/pi-shared/settings` 提取 `extensionSettings.<package-dir>`（`<package-dir>` 即 `pi-<name>`）。不得自行定位或读取旧 `<dir>/<name>.json`，不得保存包级路径 / cwd 缓存或重做层级合并；`settings.json` 的 JSON 语法错误由宿主报告，扩展把缺失或畸形输入按默认值处理，不得二次解析后抛错。`pi.getSettings()` 在扩展 factory 阶段尚不可用，只能在 session / tool / command 等运行时回调中读取；注册时必须确定的描述按各包的延迟注册方案处理。唯一例外是 `pi-sandbox`：它使用宿主包根导出的 `SettingsManager.getGlobalSettings()`（创建时传 `projectTrusted: false`），即使项目已信任也不得读取 project 层。本次迁移不提供扩展设置写回路径：不得写 `settings.json` 或旧配置文件，也不得恢复旧环境变量回退；`PI_NOTIFY_TEST_SCRIPT`、`PI_SUBAGENTS_DEBUG` 等测试 / 开发诊断变量不受此限。
 - **事件与记录**：第一方扩展不得手写通道字符串、payload 结构，也不得把读到的东西直接当结构体断言。解析失败必须按 `undefined` 或文档化默认值处理，不得构造半有效对象再让下游去猜。对外仍是公开事件协议：第三方可以直接 emit，未知字段被忽略，协议演进遵守向后兼容；共享源码不提供跨版本 runtime 协商。
 - **PATH**：只共享候选枚举，不共享验收策略，也不得新增按平台复制 `PATH` / `PATHEXT` 规则的分支。默认基准是 `process.cwd()`，需要相对别的根解析时显式传 `cwd`。POSIX 未设置 `PATH` 时无候选，显式空 `PATH` 与空条目仍解析到 cwd；Windows 未设置或显式空 `PATH` 都保留 cwd 候选。
 - **dialog**：需要本地 deadline / abort 结算的对话框统一走 `createDialogSettlement`；它只做本地结算，仍必须遵守 [UI 能力与跨模式降级](#ui-能力与跨模式降级) 的「弹对话框必须给 `timeout`」。不得复活已退役的 `notify:non-blocking-prompt`，也不得用 prompt-start 推断通知。
