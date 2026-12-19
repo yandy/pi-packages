@@ -71,45 +71,48 @@ Requires pi >= 1.5.0.
 
 ## Configuration
 
-Configuration files control which of the five tools are enabled. All default to `true`.
+Tool switches and LSP server overrides live in `settings.json` under `extensionSettings.pi-coding-tools`:
 
-Full shape:
-
-```jsonc
-{
-  "ast_grep_search": true,
-  "ast_grep_replace": true,
-  "lsp_symbols": true,
-  "lsp_hover": true,
-  "lsp_navigate": true,
-  "lsp": { "disabled": false, "servers": { "clangd": { "disabled": true } } }
-}
-```
-
-Per-server overrides also accept `command` (string array, e.g. `["clangd", "--background-index"]`).
-Built-in server ids: `tsc` (native TypeScript ≥ 7), `typescript-language-server`, `pyright`, `jdtls`,
-`kotlin-language-server`, `clangd`.
-
-### Global config
-
-`~/.pi/agent/coding-tools.json`:
+- Global: `$PI_CODING_AGENT_DIR/settings.json` (`~/.pi/agent/settings.json` by default)
+- Project: `<cwd>/.pi/settings.json`
 
 ```json
 {
-  "ast_grep_search": true,
-  "lsp_hover": true
+  "extensionSettings": {
+    "pi-coding-tools": {
+      "ast_grep_search": true,
+      "ast_grep_replace": true,
+      "lsp_symbols": true,
+      "lsp_hover": true,
+      "lsp_navigate": true,
+      "lsp": {
+        "disabled": false,
+        "servers": {
+          "clangd": { "disabled": true },
+          "kotlin-language-server": { "command": ["kotlin-lsp.sh", "--stdio"] }
+        }
+      }
+    }
+  }
 }
 ```
 
-### Project config
+Per-server overrides accept `command` (string array, e.g. `["clangd", "--background-index"]`) and
+`disabled` (boolean). Built-in server ids: `tsc` (native TypeScript ≥ 7), `typescript-language-server`,
+`pyright`, `jdtls`, `kotlin-language-server`, `clangd`.
 
-`<project>/.pi/coding-tools.json` (overrides global):
+The host merges global and project settings before this extension reads them. Tool switches override per
+field. Nested `lsp` objects and individual `lsp.servers.<id>` entries also merge field by field: a project
+`command` for a server does not discard a global `disabled` flag for that same server, and overrides for
+other servers are inherited. Set `disabled: false` in the project to re-enable a server disabled globally.
+Arrays such as `command` replace the global array instead of being concatenated. This differs from the old
+`coding-tools.json` layering, where a project `lsp` block replaced the entire global `lsp` block. Run
+`/reload` after manually editing `settings.json` in an active session.
 
-```json
-{
-  "lsp_hover": false
-}
-```
+Only real JSON booleans enable or disable tools; `"false"`, `0`, `null` and other invalid values are ignored
+and fall back to `true`. `lsp.disabled` and server-level `disabled` are parsed the same way, and `command`
+must be an array containing only strings; invalid fields are ignored. JSON syntax errors in `settings.json`
+are reported by pi. A missing or malformed `pi-coding-tools` namespace produces the defaults.
 
 ### Fields
 
@@ -121,6 +124,22 @@ Built-in server ids: `tsc` (native TypeScript ≥ 7), `typescript-language-serve
 | `lsp_hover` | `true` | Enable the LSP hover (type/docs) tool |
 | `lsp_navigate` | `true` | Enable the LSP definition/references tool |
 | `lsp` | — | LSP configuration block (`disabled`, `servers` overrides) |
+
+### Migrating from `coding-tools.json`
+
+The old global `~/.pi/agent/coding-tools.json` and project `<cwd>/.pi/coding-tools.json` files are no longer
+read. Move their values into the corresponding settings fields:
+
+| Old `coding-tools.json` field | New settings field |
+|---|---|
+| `ast_grep_search` | `extensionSettings.pi-coding-tools.ast_grep_search` |
+| `ast_grep_replace` | `extensionSettings.pi-coding-tools.ast_grep_replace` |
+| `lsp_symbols` | `extensionSettings.pi-coding-tools.lsp_symbols` |
+| `lsp_hover` | `extensionSettings.pi-coding-tools.lsp_hover` |
+| `lsp_navigate` | `extensionSettings.pi-coding-tools.lsp_navigate` |
+| `lsp.disabled` | `extensionSettings.pi-coding-tools.lsp.disabled` |
+| `lsp.servers.<id>.command` | `extensionSettings.pi-coding-tools.lsp.servers.<id>.command` |
+| `lsp.servers.<id>.disabled` | `extensionSettings.pi-coding-tools.lsp.servers.<id>.disabled` |
 
 ## License
 

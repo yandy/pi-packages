@@ -198,7 +198,7 @@ describe("lsp tools", () => {
 	// The tools never read the path from disk (it is only forwarded to the mocked
 	// manager/client), so a plain path string suffices — no temp file, no cleanup.
 	const tsFile = "/proj/a.ts";
-	const tools = createLspTools(mockManager as never, (_cwd) => baseTrue);
+	const tools = createLspTools(mockManager as never, () => baseTrue);
 
 	it("lsp_symbols formats tree", async () => {
 		const res = await tools.lsp_symbols.execute("id", { path: tsFile }, undefined, undefined, { cwd: "/proj" } as never);
@@ -248,7 +248,7 @@ describe("lsp tools", () => {
 				throw new Error("not installed. Install: npm i -g pyright");
 			}),
 		};
-		const t = createLspTools(m as never, (_cwd) => baseTrue);
+		const t = createLspTools(m as never, () => baseTrue);
 		const res = await t.lsp_hover.execute("id", { path: tsFile, line: 1, character: 0 }, undefined, undefined, {
 			cwd: "/proj",
 		} as never);
@@ -268,9 +268,13 @@ describe("lsp tools", () => {
 			...baseTrue,
 			lsp: { disabled: true, servers: { clangd: { disabled: true } } },
 		};
-		const tools2 = createLspTools(configMgr as never, (_cwd) => cfg);
+		const getConfig = vi.fn(() => cfg);
+		const tools2 = createLspTools(configMgr as never, getConfig);
 
 		await tools2.lsp_symbols.execute("id", { path: tsFile }, undefined, undefined, { cwd: "/proj" } as never);
+		expect(getConfig).toHaveBeenCalledTimes(1);
+		expect(getConfig.mock.calls[0]).toEqual([]);
+		expect(configMgr.getClientForFile).toHaveBeenCalledWith(tsFile, "/proj", cfg);
 		expect(capturedConfigs.length).toBeGreaterThanOrEqual(1);
 		expect(capturedConfigs[0]?.lsp?.disabled).toBe(true);
 		expect(capturedConfigs[0]?.lsp?.servers?.clangd?.disabled).toBe(true);
