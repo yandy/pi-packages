@@ -12,6 +12,7 @@ function captureTools(): any[] {
 		on: noop,
 		getActiveTools: () => [],
 		setActiveTools: noop,
+		getSettings: () => ({}),
 		events: { emit: noop },
 	};
 	extension(pi as never);

@@ -1,15 +1,18 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-ai";
+import { asInteger, asNonEmptyString, asString, sanitizeFields, settingsSection } from "@yandy0725/pi-shared/settings";
 import type { VisionThinkLevel } from "./think-level.js";
+
+export interface VisionCompressionConfig {
+	maxDim?: number;
+	jpegQuality?: number;
+}
 
 export interface VisionConfig {
 	/** "provider/modelId" or a fuzzy model name (e.g. "haiku", "qwen vl"). */
 	model?: string;
 	defaultThinkLevel?: ThinkingLevel | "off";
+	compression?: VisionCompressionConfig;
 }
-
-export const DEFAULT_CONFIG: VisionConfig = {};
 
 export const THINK_LEVELS = [
 	"off",
@@ -20,50 +23,26 @@ export const THINK_LEVELS = [
 	"xhigh",
 ] as const satisfies readonly VisionThinkLevel[];
 
-export function configPath(agentDir: string): string {
-	return join(agentDir, "vision-tools.json");
+function parseThinkLevel(value: unknown): VisionConfig["defaultThinkLevel"] {
+	const level = asString(value);
+	if (level === undefined || !THINK_LEVELS.includes(level as (typeof THINK_LEVELS)[number])) return undefined;
+	return level as ThinkingLevel | "off";
 }
 
-export function parseConfig(raw: unknown): VisionConfig {
-	if (raw == null || typeof raw !== "object") return { ...DEFAULT_CONFIG };
-	const obj = raw as Record<string, unknown>;
-
-	const cfg: VisionConfig = {};
-
-	if (obj.model !== undefined) {
-		if (typeof obj.model !== "string" || obj.model.length === 0) {
-			throw new Error("vision-tools config: model must be a non-empty string");
-		}
-		cfg.model = obj.model;
-	}
-
-	if (obj.defaultThinkLevel !== undefined) {
-		if (
-			typeof obj.defaultThinkLevel !== "string" ||
-			!THINK_LEVELS.includes(obj.defaultThinkLevel as (typeof THINK_LEVELS)[number])
-		) {
-			throw new Error(`vision-tools config: defaultThinkLevel must be one of ${THINK_LEVELS.join(", ")}`);
-		}
-		cfg.defaultThinkLevel = obj.defaultThinkLevel as ThinkingLevel | "off";
-	}
-
-	return cfg;
+function parseCompression(value: unknown): VisionCompressionConfig | undefined {
+	const compression = sanitizeFields<VisionCompressionConfig>(value, {
+		maxDim: (entry) => asInteger(entry, { min: 1, max: 10_000 }),
+		jpegQuality: (entry) => asInteger(entry, { min: 1, max: 100 }),
+	});
+	if (compression.maxDim === undefined && compression.jpegQuality === undefined) return undefined;
+	return compression;
 }
 
-export async function loadConfig(agentDir: string): Promise<VisionConfig> {
-	try {
-		const text = await readFile(configPath(agentDir), "utf8");
-		return parseConfig(JSON.parse(text));
-	} catch {
-		return { ...DEFAULT_CONFIG };
-	}
-}
-
-export async function saveConfig(agentDir: string, config: VisionConfig): Promise<void> {
-	await mkdir(agentDir, { recursive: true });
-	const text = JSON.stringify(config);
-	const target = configPath(agentDir);
-	const tmp = `${target}.tmp`;
-	await writeFile(tmp, text, "utf8");
-	await rename(tmp, target);
+/** Extract this package's settings from the host-merged global/project snapshot. */
+export function resolveConfig(settings: unknown): VisionConfig {
+	return sanitizeFields<VisionConfig>(settingsSection(settings, "pi-vision-tools"), {
+		model: asNonEmptyString,
+		defaultThinkLevel: parseThinkLevel,
+		compression: parseCompression,
+	});
 }

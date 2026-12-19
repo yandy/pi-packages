@@ -1,3 +1,4 @@
+import type { VisionConfig } from "./config.js";
 import type { DecodedImage } from "./image.js";
 
 export interface CompressionSettings {
@@ -8,17 +9,10 @@ export interface CompressionSettings {
 const DEFAULT_MAX_DIM = 1568;
 const DEFAULT_JPEG_QUALITY = 85;
 
-function parseIntOrDefault(v: string | undefined, dflt: number, min: number, max: number): number {
-	if (v == null) return dflt;
-	const n = Number.parseInt(v, 10);
-	if (!Number.isFinite(n) || n < min || n > max) return dflt;
-	return n;
-}
-
-export function readCompressionSettings(env: NodeJS.ProcessEnv = process.env): CompressionSettings {
+export function readCompressionSettings(config?: VisionConfig): CompressionSettings {
 	return {
-		maxDim: parseIntOrDefault(env.PI_VISION_MAX_DIM, DEFAULT_MAX_DIM, 1, 10_000),
-		jpegQuality: parseIntOrDefault(env.PI_VISION_JPEG_QUALITY, DEFAULT_JPEG_QUALITY, 1, 100),
+		maxDim: config?.compression?.maxDim ?? DEFAULT_MAX_DIM,
+		jpegQuality: config?.compression?.jpegQuality ?? DEFAULT_JPEG_QUALITY,
 	};
 }
 

@@ -1,11 +1,11 @@
 import { StringEnum } from "@earendil-works/pi-ai";
 import { complete } from "@earendil-works/pi-ai/compat";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { formatModelRef } from "@yandy0725/pi-shared/model";
 import { Type } from "typebox";
 import { compressImage, readCompressionSettings } from "./src/compress.js";
-import { loadConfig, saveConfig, THINK_LEVELS, type VisionConfig } from "./src/config.js";
+import { resolveConfig, THINK_LEVELS, type VisionConfig } from "./src/config.js";
 import { type DecodedImage, decodeImage } from "./src/image.js";
 import { effectiveThinkLevel, thinkLevelToOptions, type VisionThinkLevel } from "./src/think-level.js";
 import { callingModelHasVision, footerLabel } from "./src/state.js";
@@ -33,7 +33,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
-		config = await loadConfig(getAgentDir());
+		config = resolveConfig(pi.getSettings());
 		refresh(ctx);
 	});
 	pi.on("model_select", async (_event, ctx) => {
@@ -61,7 +61,7 @@ export default function (pi: ExtensionAPI) {
 			),
 			thinkLevel: Type.Optional(
 				StringEnum(THINK_LEVELS, {
-					description: "Vision model thinking effort. Default: the /vision config default, else off.",
+					description: "Vision model thinking effort. Default: settings defaultThinkLevel, else off.",
 				}),
 			),
 		}),
@@ -128,7 +128,7 @@ export default function (pi: ExtensionAPI) {
 			let mimeType = image.mimeType;
 			if (doCompress) {
 				onUpdate?.({ content: [{ type: "text", text: "Compressing..." }], details: {} });
-				const out = await compressImage(image, readCompressionSettings());
+				const out = await compressImage(image, readCompressionSettings(config));
 				compressed = out !== image;
 				mimeType = out.mimeType;
 				image = out;
@@ -175,13 +175,11 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("vision", {
-		description:
-			"Configure the vision model for describe_image (/vision status | config model <m> | config default-think-level <level>)",
+		description: "Show the resolved vision model and describe_image status (/vision | /vision status)",
 		handler: async (args, ctx) => {
-			const parts = args.trim().split(/\s+/).filter(Boolean);
-			const sub = parts[0];
+			const sub = args.trim().split(/\s+/).filter(Boolean)[0];
 
-			const notifyConfig = () => {
+			if (!sub || sub === "status") {
 				const resolved = resolveVisionModel(ctx.modelRegistry, config);
 				const target = !config.model
 					? "(unconfigured)"
@@ -195,45 +193,13 @@ export default function (pi: ExtensionAPI) {
 				];
 				if (!resolved.ok) lines.push(resolved.error);
 				ctx.ui.notify(lines.join("\n"), "info");
-			};
-
-			if (!sub || sub === "status") {
-				notifyConfig();
 				return;
 			}
 
-			if (sub === "config") {
-				const key = parts[1];
-				const val = parts.slice(2).join(" ") || undefined;
-				if (key === "model" && val) {
-					config = { ...config, model: val };
-				} else if (key === "default-think-level" && val) {
-					if (!(THINK_LEVELS as readonly string[]).includes(val)) {
-						ctx.ui.notify(`Invalid think level "${val}". Valid: ${THINK_LEVELS.join(", ")}`, "warning");
-						return;
-					}
-					config = { ...config, defaultThinkLevel: val as VisionThinkLevel };
-				} else {
-					ctx.ui.notify("Usage: /vision config model <m> | default-think-level <level>", "warning");
-					return;
-				}
-				await saveConfig(getAgentDir(), config);
-				refresh(ctx);
-				if (key === "model") {
-					const resolved = resolveVisionModel(ctx.modelRegistry, config);
-					if (resolved.ok)
-						ctx.ui.notify(
-							`vision model = ${formatModelRef({ provider: resolved.model.provider, id: resolved.model.id })}`,
-							"info",
-						);
-					else ctx.ui.notify(resolved.error, "warning");
-				} else {
-					ctx.ui.notify(`vision default-think-level = ${val}`, "info");
-				}
-				return;
-			}
-
-			ctx.ui.notify("Usage: /vision [status | config model <m> | config default-think-level <level>]", "warning");
+			ctx.ui.notify(
+				"Usage: /vision [status]\nConfigure extensionSettings.pi-vision-tools in settings.json, then run /reload.",
+				"warning",
+			);
 		},
 	});
 }

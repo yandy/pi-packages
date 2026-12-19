@@ -39,7 +39,10 @@ describe("resolveVisionModel", () => {
 	it("errors when no model is configured", () => {
 		const r = resolveVisionModel(registry, {});
 		expect(r.ok).toBe(false);
-		expect((r as { error: string }).error).toMatch(/not configured/i);
+		const error = (r as { error: string }).error;
+		expect(error).toMatch(/not configured/i);
+		expect(error).toContain("extensionSettings.pi-vision-tools.model");
+		expect(error).toContain("/reload");
 	});
 
 	it("errors when the model cannot be resolved", () => {

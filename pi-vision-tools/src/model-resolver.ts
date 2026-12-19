@@ -32,7 +32,9 @@ function cannotAcceptImages(input: string, vision: Model<any>[]): string {
  */
 export function resolveModel(input: string, registry: VisionModelRegistry): Model<any> | string {
 	const query = input.trim().toLowerCase();
-	if (!query) return "Vision model not configured. Run: /vision config model <m>";
+	if (!query) {
+		return "Vision model not configured. Set extensionSettings.pi-vision-tools.model in settings.json, then run /reload.";
+	}
 
 	// Available models (those with auth configured)
 	const all = registry.getAvailable?.() ?? registry.getAll();

@@ -1,13 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const hoisted = vi.hoisted(() => ({ agentDir: "" }));
-
-vi.mock("@earendil-works/pi-coding-agent", () => ({
-	getAgentDir: () => hoisted.agentDir,
-}));
 
 vi.mock("../src/vision.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../src/vision.js")>();
@@ -18,8 +12,16 @@ vi.mock("../src/image.js", () => ({
 	decodeImage: async () => ({ data: Buffer.from("x"), mimeType: "image/png" }),
 }));
 
+vi.mock("../src/compress.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../src/compress.js")>();
+	return { ...actual, compressImage: vi.fn(async (image) => image) };
+});
+
 import visionExtension from "../index.js";
+import { compressImage } from "../src/compress.js";
 import { THINK_LEVELS } from "../src/config.js";
+
+const compressImageMock = vi.mocked(compressImage);
 
 // ---- fakes ---------------------------------------------------------------
 
@@ -48,14 +50,20 @@ function fakeRegistry(models: any[] = []) {
 	};
 }
 
-function createHarness() {
+function settingsWith(section: unknown): unknown {
+	return { extensionSettings: { "pi-vision-tools": section } };
+}
+
+function createHarness(initialSettings: unknown = {}) {
 	const commands: Record<string, { handler: (args: string, ctx: any) => Promise<void> }> = {};
 	const tools: any[] = [];
-	const handlers: Record<string, Array<(event: any, ctx: any) => Promise<void>>> = {};
+	const handlers: Record<string, Array<(event: any, ctx: any) => Promise<void> | void>> = {};
 	const activeTools: string[] = [];
 	const statuses: Record<string, string | undefined> = {};
 	const notifications: Array<{ text: string; level: string }> = [];
+	let settings = initialSettings;
 
+	const getSettings = vi.fn(() => settings);
 	const pi = {
 		registerCommand: (name: string, opts: any) => {
 			commands[name] = opts;
@@ -71,6 +79,7 @@ function createHarness() {
 			activeTools.length = 0;
 			activeTools.push(...next);
 		},
+		getSettings,
 	};
 
 	visionExtension(pi as any);
@@ -93,116 +102,178 @@ function createHarness() {
 		for (const handler of handlers.session_start ?? []) await handler({}, ctx(over));
 	};
 
-	return { commands, tools, handlers, activeTools, statuses, notifications, ctx, sessionStart };
+	return {
+		commands,
+		tools,
+		handlers,
+		activeTools,
+		statuses,
+		notifications,
+		getSettings,
+		setSettings: (next: unknown) => {
+			settings = next;
+		},
+		ctx,
+		sessionStart,
+	};
 }
+
+let agentDir = "";
+
+beforeEach(() => {
+	agentDir = mkdtempSync(join(tmpdir(), "vision-wiring-"));
+	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	compressImageMock.mockClear();
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	rmSync(agentDir, { recursive: true, force: true });
+});
 
 // ---- tests ---------------------------------------------------------------
 
-describe("/vision command — default think level", () => {
-	let dir: string;
-	let h: ReturnType<typeof createHarness>;
-	const configFile = () => join(dir, "vision-tools.json");
+describe("settings loading", () => {
+	it("does not read settings during extension factory, then reads them at session_start", async () => {
+		const h = createHarness(settingsWith({ model: "haiku" }));
+		expect(h.getSettings).not.toHaveBeenCalled();
 
-	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "vision-wiring-"));
-		hoisted.agentDir = dir;
-		h = createHarness();
-	});
-	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+		await h.sessionStart({ model: fakeModel({ input: ["text"] }) });
+		expect(h.getSettings).toHaveBeenCalledTimes(1);
 	});
 
-	it("writes defaultThinkLevel for /vision config default-think-level high", async () => {
-		await h.commands.vision.handler("config default-think-level high", h.ctx());
-		expect(JSON.parse(readFileSync(configFile(), "utf8"))).toEqual({ defaultThinkLevel: "high" });
-		expect(h.notifications.at(-1)?.text).toContain("default-think-level");
-	});
-
-	it("rejects an out-of-enum or mis-cased value without touching the file", async () => {
-		await h.commands.vision.handler("config default-think-level high", h.ctx());
-		await h.commands.vision.handler("config default-think-level ultra", h.ctx());
-		expect(h.notifications.at(-1)?.level).toBe("warning");
-		await h.commands.vision.handler("config default-think-level HIGH", h.ctx());
-		expect(h.notifications.at(-1)?.level).toBe("warning");
-		expect(JSON.parse(readFileSync(configFile(), "utf8"))).toEqual({ defaultThinkLevel: "high" });
-	});
-
-	it("no longer accepts /vision config default-reasoning", async () => {
-		await h.commands.vision.handler("config default-reasoning high", h.ctx());
-		expect(h.notifications.at(-1)?.level).toBe("warning");
-		expect(existsSync(configFile())).toBe(false);
-	});
-});
-
-describe("/vision command — auto-only activation", () => {
-	let dir: string;
-	let h: ReturnType<typeof createHarness>;
-	const configFile = () => join(dir, "vision-tools.json");
-
-	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "vision-wiring-"));
-		hoisted.agentDir = dir;
-		h = createHarness();
-	});
-	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
-	});
-
-	it("rejects the removed on/off/auto subcommands without writing", async () => {
-		for (const arg of ["on", "off", "auto"]) {
-			await h.commands.vision.handler(arg, h.ctx());
-			expect(h.notifications.at(-1)?.level).toBe("warning");
-		}
-		expect(existsSync(configFile())).toBe(false);
-	});
-
-	it("status shows the default think level and the activation state", async () => {
+	it("session_start applies the namespace model and defaultThinkLevel", async () => {
 		const registry = fakeRegistry([fakeModel()]);
-		await h.commands.vision.handler("config model haiku", h.ctx({ registry }));
-		await h.commands.vision.handler("status", h.ctx({ registry }));
+		const callingModel = fakeModel({ input: ["text"] });
+		const h = createHarness(settingsWith({ model: "haiku", defaultThinkLevel: "high" }));
+
+		await h.sessionStart({ model: callingModel, registry });
+		await h.commands.vision.handler("status", h.ctx({ model: callingModel, registry }));
+
 		const text = h.notifications.at(-1)?.text ?? "";
 		expect(text).toContain("anthropic/claude-haiku-4-5");
-		expect(text).toContain("default think level: off (built-in)");
-		expect(text).toContain("active: yes");
+		expect(text).toContain("default think level: high");
 	});
 
-	it("status degrades gracefully when unconfigured or unresolvable", async () => {
-		await h.commands.vision.handler("status", h.ctx());
-		const unconfigured = h.notifications.at(-1)?.text ?? "";
-		expect(unconfigured).toContain("(unconfigured)");
-		expect(unconfigured).toContain("Run: /vision config model");
-
+	it("uses compression values loaded at session_start during execute", async () => {
 		const registry = fakeRegistry([fakeModel()]);
-		await h.commands.vision.handler("config model nope", h.ctx({ registry }));
-		await h.commands.vision.handler("status", h.ctx({ registry }));
-		const text = h.notifications.at(-1)?.text ?? "";
-		expect(text).toContain("nope (unresolved)");
-		expect(text).toContain("Model not found");
+		const callingModel = fakeModel({ input: ["text"] });
+		const h = createHarness(
+			settingsWith({ model: "haiku", compression: { maxDim: 800, jpegQuality: 70 } }),
+		);
+		await h.sessionStart({ model: callingModel, registry });
+
+		const tool = h.tools.find((t) => t.name === "describe_image");
+		const result = await tool.execute(
+			"call-1",
+			{ image_path: "does-not-matter.png", prompt: "hi" },
+			undefined,
+			undefined,
+			h.ctx({ registry, model: callingModel }),
+		);
+
+		expect(result.isError).not.toBe(true);
+		expect(compressImageMock).toHaveBeenCalledWith(expect.anything(), { maxDim: 800, jpegQuality: 70 });
 	});
 
-	it("activates the tool purely from the calling model, even after a corrupt config load", async () => {
+	it("activates the tool purely from the calling model, even with malformed settings", async () => {
+		const h = createHarness(
+			settingsWith({ model: 42, defaultThinkLevel: "ultra", compression: { maxDim: 0 } }),
+		);
+
 		await h.sessionStart({ model: fakeModel({ input: ["text"] }) });
 		expect(h.activeTools).toContain("describe_image");
 
 		await h.sessionStart({ model: fakeModel({ input: ["text", "image"] }) });
 		expect(h.activeTools).not.toContain("describe_image");
 
-		writeFileSync(configFile(), "{ not json");
+		h.setSettings({ extensionSettings: null });
 		await h.sessionStart({ model: fakeModel({ input: ["text"] }) });
 		expect(h.activeTools).toContain("describe_image");
 	});
 
 	it("drives the footer indicator from the tool state and the resolved model", async () => {
 		const registry = fakeRegistry([fakeModel()]);
-		await h.commands.vision.handler("config model haiku", h.ctx({ registry }));
+		const h = createHarness(settingsWith({ model: "haiku" }));
+
 		await h.sessionStart({ model: fakeModel({ input: ["text"] }), registry });
 		expect(h.statuses["pi-vision"]).toBe("👁 anthropic/claude-haiku-4-5");
 
 		await h.sessionStart({ model: fakeModel({ input: ["text", "image"] }), registry });
 		expect(h.statuses["pi-vision"]).toBeUndefined();
 	});
+});
+
+describe("/vision command", () => {
+	it("keeps /vision and /vision status as read-only status views", async () => {
+		const registry = fakeRegistry([fakeModel()]);
+		const callingModel = fakeModel({ input: ["text"] });
+		const h = createHarness(settingsWith({ model: "haiku" }));
+		await h.sessionStart({ model: callingModel, registry });
+
+		await h.commands.vision.handler("", h.ctx({ model: callingModel, registry }));
+		expect(h.notifications.at(-1)?.text).toContain("anthropic/claude-haiku-4-5");
+
+		await h.commands.vision.handler("status", h.ctx({ model: callingModel, registry }));
+		const text = h.notifications.at(-1)?.text ?? "";
+		expect(text).toContain("anthropic/claude-haiku-4-5");
+		expect(text).toContain("default think level: off (built-in)");
+		expect(text).toContain("active: yes");
+	});
+
+	it("writes nothing for /vision config model x and returns settings.json + /reload usage", async () => {
+		const registry = fakeRegistry([fakeModel()]);
+		const callingModel = fakeModel({ input: ["text"] });
+		const h = createHarness(settingsWith({ model: "haiku" }));
+		await h.sessionStart({ model: callingModel, registry });
+
+		await h.commands.vision.handler("config model nope", h.ctx({ model: callingModel, registry }));
+		const usage = h.notifications.at(-1);
+		expect(usage?.level).toBe("warning");
+		expect(usage?.text).toContain("settings.json");
+		expect(usage?.text).toContain("/reload");
+		expect(readdirSync(agentDir)).toEqual([]);
+
+		await h.commands.vision.handler("status", h.ctx({ model: callingModel, registry }));
+		const status = h.notifications.at(-1)?.text ?? "";
+		expect(status).toContain("anthropic/claude-haiku-4-5");
+		expect(status).not.toContain("nope (unresolved)");
+	});
+
+	it.each(["config default-think-level high", "config default-reasoning high", "on", "off", "auto"])(
+		"rejects the removed write subcommand: /vision %s",
+		async (args) => {
+			const h = createHarness(settingsWith({ model: "haiku" }));
+			await h.sessionStart({ model: fakeModel({ input: ["text"] }) });
+
+			await h.commands.vision.handler(args, h.ctx());
+			expect(h.notifications.at(-1)?.level).toBe("warning");
+			expect(h.notifications.at(-1)?.text).toContain("settings.json");
+			expect(h.notifications.at(-1)?.text).toContain("/reload");
+		},
+	);
+
+	it("status degrades gracefully when unconfigured or unresolvable", async () => {
+		const registry = fakeRegistry([fakeModel()]);
+		const h = createHarness();
+		await h.sessionStart({ model: fakeModel({ input: ["text"] }), registry });
+
+		await h.commands.vision.handler("status", h.ctx({ registry }));
+		const unconfigured = h.notifications.at(-1)?.text ?? "";
+		expect(unconfigured).toContain("(unconfigured)");
+		expect(unconfigured).toContain("extensionSettings.pi-vision-tools.model");
+		expect(unconfigured).toContain("/reload");
+
+		h.setSettings(settingsWith({ model: "nope" }));
+		await h.sessionStart({ model: fakeModel({ input: ["text"] }), registry });
+		await h.commands.vision.handler("status", h.ctx({ registry }));
+		const text = h.notifications.at(-1)?.text ?? "";
+		expect(text).toContain("nope (unresolved)");
+		expect(text).toContain("Model not found");
+	});
 
 	it("guards describe_image with a message that matches the live calling model", async () => {
+		const h = createHarness();
 		await h.sessionStart({ model: fakeModel({ input: ["text", "image"] }) });
 		const tool = h.tools.find((t) => t.name === "describe_image");
 
@@ -246,54 +317,33 @@ describe("describe_image tool schema", () => {
 });
 
 describe("describe_image think level flow", () => {
-	let dir: string;
-	let h: ReturnType<typeof createHarness>;
-
-	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "vision-wiring-"));
-		hoisted.agentDir = dir;
-		h = createHarness();
-	});
-	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
-	});
-
-	/** 先通过命令落盘 model（必要时带 default-think-level），再 session_start 读回配置，然后返回可用 registry。 */
-	const prepare = async (configDefault?: string) => {
+	it.each([
+		{ configured: undefined, explicit: "high", expected: "high" },
+		{ configured: "medium", explicit: undefined, expected: "medium" },
+		{ configured: "high", explicit: "low", expected: "low" },
+	])("resolves think level (configured=$configured, explicit=$explicit)", async ({ configured, explicit, expected }) => {
 		const registry = fakeRegistry([fakeModel()]);
-		await h.commands.vision.handler("config model haiku", h.ctx({ registry }));
-		if (configDefault) await h.commands.vision.handler(`config default-think-level ${configDefault}`, h.ctx({ registry }));
-		await h.sessionStart({ model: fakeModel({ input: ["text"] }), registry });
-		return registry;
-	};
-
-	const runTool = async (registry: any, args: Record<string, unknown> = {}) => {
-		const tool = h.tools.find((t) => t.name === "describe_image");
-		return tool.execute(
-			"call-1",
-			{ image_path: "does-not-matter.png", prompt: "hi", compress: false, ...args },
-			undefined,
-			undefined,
-			h.ctx({ registry, model: fakeModel({ input: ["text"] }) }),
+		const callingModel = fakeModel({ input: ["text"] });
+		const h = createHarness(
+			settingsWith({ model: "haiku", ...(configured ? { defaultThinkLevel: configured } : {}) }),
 		);
-	};
+		await h.sessionStart({ model: callingModel, registry });
 
-	it("passes an explicit thinkLevel through to the result details", async () => {
-		const registry = await prepare();
-		const result = await runTool(registry, { thinkLevel: "high" });
+		const tool = h.tools.find((t) => t.name === "describe_image");
+		const result = await tool.execute(
+			"call-1",
+			{
+				image_path: "does-not-matter.png",
+				prompt: "hi",
+				compress: false,
+				...(explicit ? { thinkLevel: explicit } : {}),
+			},
+			undefined,
+			undefined,
+			h.ctx({ registry, model: callingModel }),
+		);
+
 		expect(result.isError).not.toBe(true);
-		expect(result.details.thinkLevel).toBe("high");
-	});
-
-	it("falls back to the configured default think level", async () => {
-		const registry = await prepare("medium");
-		const result = await runTool(registry);
-		expect(result.details.thinkLevel).toBe("medium");
-	});
-
-	it("lets an explicit thinkLevel win over the configured default", async () => {
-		const registry = await prepare("high");
-		const result = await runTool(registry, { thinkLevel: "low" });
-		expect(result.details.thinkLevel).toBe("low");
+		expect(result.details.thinkLevel).toBe(expected);
 	});
 });

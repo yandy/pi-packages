@@ -41,7 +41,11 @@ export type ResolveResult = { ok: true; model: Model<any> } | { ok: false; error
  */
 export function resolveVisionModel(registry: VisionModelRegistry, config: VisionConfig): ResolveResult {
 	if (!config.model?.trim()) {
-		return { ok: false, error: "Vision model not configured. Run: /vision config model <m>" };
+		return {
+			ok: false,
+			error:
+				"Vision model not configured. Set extensionSettings.pi-vision-tools.model in settings.json, then run /reload.",
+		};
 	}
 	const resolved = resolveModel(config.model, registry);
 	if (typeof resolved === "string") return { ok: false, error: resolved };

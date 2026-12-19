@@ -3,21 +3,27 @@ import { compressImage, readCompressionSettings } from "../src/compress.js";
 import type { DecodedImage } from "../src/image.js";
 
 describe("readCompressionSettings", () => {
-	it("uses defaults when env unset", () => {
+	it("uses defaults when config or compression is absent", () => {
+		expect(readCompressionSettings()).toEqual({ maxDim: 1568, jpegQuality: 85 });
 		expect(readCompressionSettings({})).toEqual({ maxDim: 1568, jpegQuality: 85 });
+		expect(readCompressionSettings({ compression: {} })).toEqual({ maxDim: 1568, jpegQuality: 85 });
 	});
 
-	it("reads custom values", () => {
-		expect(readCompressionSettings({ PI_VISION_MAX_DIM: "800", PI_VISION_JPEG_QUALITY: "70" })).toEqual({
+	it("reads validated compression values", () => {
+		expect(readCompressionSettings({ compression: { maxDim: 800, jpegQuality: 70 } })).toEqual({
 			maxDim: 800,
 			jpegQuality: 70,
 		});
 	});
 
-	it("clamps invalid values back to defaults", () => {
-		expect(readCompressionSettings({ PI_VISION_MAX_DIM: "0", PI_VISION_JPEG_QUALITY: "999" })).toEqual({
-			maxDim: 1568,
+	it("fills defaults for omitted fields individually", () => {
+		expect(readCompressionSettings({ compression: { maxDim: 800 } })).toEqual({
+			maxDim: 800,
 			jpegQuality: 85,
+		});
+		expect(readCompressionSettings({ compression: { jpegQuality: 70 } })).toEqual({
+			maxDim: 1568,
+			jpegQuality: 70,
 		});
 	});
 });
