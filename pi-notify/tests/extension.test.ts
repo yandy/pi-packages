@@ -7,8 +7,16 @@ const ASSISTANT_ENTRIES = [
 	{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "All done." }] } },
 ];
 
+const RUNTIME_NOT_INITIALIZED = new Error(
+	"Extension runtime not initialized. Action methods cannot be called during extension loading.",
+);
+
+const notifySettings = (notify: unknown) => ({ extensionSettings: { "pi-notify": notify } });
+
 function createHarness(opts?: {
-	env?: NodeJS.ProcessEnv;
+	settings?: unknown;
+	getSettings?: () => unknown;
+	getSessionName?: () => string | undefined;
 	sessionName?: string;
 	systemPrompt?: string;
 	entries?: unknown[];
@@ -30,7 +38,8 @@ function createHarness(opts?: {
 		registerCommand: (name: string, def: any) => {
 			commands[name] = def;
 		},
-		getSessionName: () => opts?.sessionName,
+		getSessionName: opts?.getSessionName ?? (() => opts?.sessionName),
+		getSettings: vi.fn(opts?.getSettings ?? (() => opts?.settings ?? {})),
 		events,
 	};
 	const ctx = {
@@ -40,7 +49,6 @@ function createHarness(opts?: {
 		ui: { notify: vi.fn() },
 	};
 	extension(pi as any, {
-		env: opts?.env ?? {},
 		createNotifier: ((o: any) => {
 			notifierOpts.push(o);
 			return fakeNotifier;
@@ -55,6 +63,7 @@ function createHarness(opts?: {
 	return {
 		handlers,
 		commands,
+		getSettings: pi.getSettings,
 		fakeNotifier,
 		notifierOpts,
 		ctx,
@@ -132,7 +141,7 @@ describe("notify:request", () => {
 	});
 
 	it("drops requests while disabled and after shutdown, then reopens on session start", async () => {
-		const h = createHarness({ env: { PI_NOTIFY: "0" } });
+		const h = createHarness({ settings: notifySettings({ enabled: false }) });
 		await h.fire("session_start", { reason: "startup" });
 		h.emitRequest({ title: "Disabled" });
 		expect(h.fakeNotifier.notify).not.toHaveBeenCalled();
@@ -160,6 +169,47 @@ describe("notify:request", () => {
 			body: "pid 4242",
 			urgency: "normal",
 		});
+	});
+
+	it("delivers an early request with defaults while runtime actions are unavailable, then applies session settings", async () => {
+		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+		const getSettings = vi.fn((): unknown => {
+			throw RUNTIME_NOT_INITIALIZED;
+		});
+		const getSessionName = vi.fn((): string | undefined => {
+			throw RUNTIME_NOT_INITIALIZED;
+		});
+		const h = createHarness({ getSettings, getSessionName });
+		try {
+			expect(getSettings).not.toHaveBeenCalled();
+
+			h.emitRequest({ title: "Startup" });
+			expect(h.fakeNotifier.notify).toHaveBeenCalledTimes(1);
+			expect(getSettings).toHaveBeenCalledTimes(1);
+
+			getSettings.mockReturnValue(notifySettings({ enabled: false }));
+			getSessionName.mockReturnValue(undefined);
+			await h.fire("session_start", { reason: "startup" });
+			h.emitRequest({ title: "Disabled after session start" });
+			expect(h.fakeNotifier.notify).toHaveBeenCalledTimes(1);
+		} finally {
+			consoleError.mockRestore();
+		}
+	});
+
+	it("retries deferred settings on the next early request", () => {
+		const getSettings = vi.fn((): unknown => {
+			throw RUNTIME_NOT_INITIALIZED;
+		});
+		const h = createHarness({ getSettings });
+
+		h.emitRequest({ title: "First" });
+		expect(h.fakeNotifier.notify).toHaveBeenCalledTimes(1);
+
+		getSettings.mockReturnValue(notifySettings({ enabled: false }));
+		h.emitRequest({ title: "Second" });
+		expect(h.fakeNotifier.notify).toHaveBeenCalledTimes(1);
+		expect(getSettings).toHaveBeenCalledTimes(2);
 	});
 
 	it("does not apply active-agent or custom-run suppression to explicit requests", async () => {
@@ -209,14 +259,28 @@ describe("agent_settled", () => {
 		expect(h.fakeNotifier.notify).not.toHaveBeenCalled();
 	});
 
+	it("does not swallow unexpected settings errors while loading early", async () => {
+		const h = createHarness({
+			getSettings: () => {
+				throw new Error("settings manager failed");
+			},
+		});
+		h.setNow(0);
+		await h.fire("agent_start");
+		h.setNow(20000);
+
+		await expect(h.fire("agent_settled", { aborted: false })).rejects.toThrow("settings manager failed");
+		expect(h.fakeNotifier.notify).not.toHaveBeenCalled();
+	});
+
 	it("notifies without agent_start when the threshold is 0", async () => {
-		const h = createHarness({ env: { PI_NOTIFY_MIN_DURATION_MS: "0" } });
+		const h = createHarness({ settings: notifySettings({ minDurationMs: 0 }) });
 		await h.fire("agent_settled", { aborted: false });
 		expect(h.fakeNotifier.notify).toHaveBeenCalledTimes(1);
 	});
 
 	it("uses context as the body when there is no assistant text", async () => {
-		const h = createHarness({ env: { PI_NOTIFY_MIN_DURATION_MS: "0" }, entries: [] });
+		const h = createHarness({ settings: notifySettings({ minDurationMs: 0 }), entries: [] });
 		await h.fire("agent_settled", { aborted: false });
 		expect(h.fakeNotifier.notify.mock.calls[0][0].body).toBe("pid 4242");
 	});
@@ -232,7 +296,7 @@ describe("active-agent completion suppression", () => {
 	] as const;
 
 	it.each(markedPrompts)("suppresses completion notifications for %s prompts", async (_kind, systemPrompt) => {
-		const h = createHarness({ env: { PI_NOTIFY_MIN_DURATION_MS: "0" }, systemPrompt });
+		const h = createHarness({ settings: notifySettings({ minDurationMs: 0 }), systemPrompt });
 		await h.fire("session_start", { reason: "startup" });
 		await h.fire("agent_settled", { aborted: false });
 		expect(h.fakeNotifier.notify).not.toHaveBeenCalled();
@@ -241,7 +305,7 @@ describe("active-agent completion suppression", () => {
 
 	it("does not suppress natural-language subagent text without the marker", async () => {
 		const h = createHarness({
-			env: { PI_NOTIFY_MIN_DURATION_MS: "0" },
+			settings: notifySettings({ minDurationMs: 0 }),
 			systemPrompt: "You are operating as a sub-agent invoked to handle a specific task.",
 		});
 		await h.fire("session_start", { reason: "startup" });
@@ -250,7 +314,10 @@ describe("active-agent completion suppression", () => {
 	});
 
 	it("recomputes suppression on session_start", async () => {
-		const h = createHarness({ env: { PI_NOTIFY_MIN_DURATION_MS: "0" }, systemPrompt: '<active_agent name="Explore"/>' });
+		const h = createHarness({
+			settings: notifySettings({ minDurationMs: 0 }),
+			systemPrompt: '<active_agent name="Explore"/>',
+		});
 		await h.fire("session_start", { reason: "startup" });
 		await h.fire("agent_settled", { aborted: false });
 		expect(h.fakeNotifier.notify).not.toHaveBeenCalled();
@@ -263,7 +330,7 @@ describe("active-agent completion suppression", () => {
 
 	it("does not let /notify override completion suppression", async () => {
 		const h = createHarness({
-			env: { PI_NOTIFY: "0", PI_NOTIFY_MIN_DURATION_MS: "0" },
+			settings: notifySettings({ enabled: false, minDurationMs: 0 }),
 			systemPrompt: '<active_agent name="Explore"/>',
 		});
 		await h.fire("session_start", { reason: "startup" });
@@ -276,7 +343,7 @@ describe("active-agent completion suppression", () => {
 
 describe("custom-message run suppression", () => {
 	it("suppresses completion for an idle custom-message run", async () => {
-		const h = createHarness({ env: { PI_NOTIFY_MIN_DURATION_MS: "0" } });
+		const h = createHarness({ settings: notifySettings({ minDurationMs: 0 }) });
 		await h.fire("session_start", { reason: "startup" });
 		await h.fire("before_agent_start", { messageType: "custom" });
 		await h.fire("agent_settled", { aborted: false });
@@ -325,8 +392,8 @@ describe("custom-message run suppression", () => {
 });
 
 describe("/notify command", () => {
-	it("stays silent when disabled by env, and the command overrides it", async () => {
-		const h = createHarness({ env: { PI_NOTIFY: "0", PI_NOTIFY_MIN_DURATION_MS: "0" } });
+	it("stays silent when disabled by settings, and the command overrides it", async () => {
+		const h = createHarness({ settings: notifySettings({ enabled: false, minDurationMs: 0 }) });
 		await h.fire("session_start", { reason: "startup" });
 		h.emitRequest({ title: "Q" });
 		await h.fire("agent_settled", { aborted: false });
@@ -343,7 +410,7 @@ describe("/notify command", () => {
 		expect(h.fakeNotifier.notify).toHaveBeenCalledTimes(1);
 	});
 
-	it("session_start resets the toggle to the env default", async () => {
+	it("session_start resets the toggle to the settings default", async () => {
 		const h = createHarness();
 		await h.fire("session_start", { reason: "startup" });
 		await h.commands.notify.handler("", h.ctx);

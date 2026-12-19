@@ -85,18 +85,50 @@ Producers should emit once when a logical interaction starts needing attention, 
 
 ## Configuration
 
-All configuration is via environment variables:
+Notification settings live under `extensionSettings.pi-notify` in pi's settings files:
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `PI_NOTIFY` | enabled | Set to `0` or `false` to start with notifications disabled |
-| `PI_NOTIFY_MIN_DURATION_MS` | `10000` | Minimum run duration for completion notifications; `0` notifies on every settled run. Invalid or negative values fall back to the default |
-| `PI_NOTIFY_URGENCY_DONE` | `normal` | Urgency for completion notifications |
-| `PI_NOTIFY_COMMAND` | `notify-send` on non-Windows; `powershell.exe` on Windows | Custom notifier executable; invoked as `<command> <title> <body>` without urgency |
+- Global: `$PI_CODING_AGENT_DIR/settings.json` (`~/.pi/agent/settings.json` by default)
+- Project: `<cwd>/.pi/settings.json`
+
+```json
+{
+  "extensionSettings": {
+    "pi-notify": {
+      "enabled": true,
+      "minDurationMs": 10000,
+      "urgencyDone": "normal"
+    }
+  }
+}
+```
+
+All fields are optional. The host merges global and project settings before pi-notify reads them; project values override global values for the same field. Run `/reload` after editing `settings.json` in an active session.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `true` | Start with notifications enabled. Only a real JSON boolean is accepted; string values such as `"0"` and `"false"` are ignored |
+| `minDurationMs` | `10000` | Minimum run duration for completion notifications; `0` notifies on every settled run. Finite non-negative numbers are accepted; invalid, non-numeric, or negative values fall back to the default |
+| `urgencyDone` | `normal` | Urgency for completion notifications. Must be a non-empty string; other values fall back to `normal` |
+| `command` | `notify-send` on non-Windows; `powershell.exe` on Windows | Custom notifier executable. Must be a non-empty string. Any explicit command, including a built-in name, uses the custom protocol `<command> <title> <body>` without urgency |
+
+A missing or malformed `pi-notify` section uses defaults; individual wrong-typed fields are ignored. The host reports JSON syntax errors in `settings.json`.
 
 Run duration is measured from the first `agent_start` of an idle period to `agent_settled`, and completion fires when it is **>=** the threshold. The timer resets on every settle and on session replacement. Explicit requests are not subject to this threshold.
 
-`/notify` toggles the current instance on/off and reports the new state in the pi UI. The toggle is in-memory only: `PI_NOTIFY` sets the initial state, and `session_start` (startup / reload / new / resume / fork) resets it.
+`/notify` toggles the current instance on/off and reports the new state in the pi UI. The toggle is in-memory only: `enabled` from `extensionSettings.pi-notify` sets the initial state, and `session_start` (startup / reload / new / resume / fork) reapplies settings and resets it.
+
+### Migrating from environment variables
+
+The old user-facing `PI_NOTIFY`, `PI_NOTIFY_MIN_DURATION_MS`, `PI_NOTIFY_URGENCY_DONE`, and `PI_NOTIFY_COMMAND` variables are no longer read. Move their values into `extensionSettings.pi-notify`:
+
+| Old variable | New settings field |
+|--------------|--------------------|
+| `PI_NOTIFY` | `enabled` (boolean) |
+| `PI_NOTIFY_MIN_DURATION_MS` | `minDurationMs` (number) |
+| `PI_NOTIFY_URGENCY_DONE` | `urgencyDone` (string) |
+| `PI_NOTIFY_COMMAND` | `command` (string) |
+
+For example, `PI_NOTIFY=0` becomes `"enabled": false`; do not use the string `"0"`. `PI_NOTIFY_TEST_SCRIPT` remains a Windows test-fixture variable, not a user setting.
 
 ### Platform delivery
 
@@ -104,13 +136,13 @@ Run duration is measured from the first `agent_start` of an idle period to `agen
 - On native Windows, the default command runs the packaged `src/windows-toast.ps1` through Windows PowerShell 5.1 with a process-scoped execution-policy bypass. The script builds a Toast XML document and passes text through XML text nodes rather than interpolating it into markup.
 - Windows reuses the built-in Windows PowerShell AppUserModelID, so notifications may be attributed to **Windows PowerShell** in the banner, Action Center, and Windows notification settings. No Start-menu shortcut or independent pi AppUserModelID is installed. Banners must be enabled for that source.
 - On Windows, `critical` maps to a long Toast duration (about 25 seconds); other urgency values use the short duration. This is an approximation, not a guarantee of the sticky behavior that a Linux notification daemon may give `critical`.
-- A custom `PI_NOTIFY_COMMAND` replaces the platform default and keeps the original two-argument protocol on every platform.
+- A custom `command` setting replaces the platform default and keeps the original two-argument protocol on every platform.
 - Delivery is fire-and-forget: no notification blocks pi or keeps it alive. A helper that cannot be started at all disables notifications for the rest of the session with one warning when a UI context is available; a helper that starts and then exits non-zero is reported once with its stderr, and the next notification gets its own attempt.
 
 ## Behavior notes
 
 - Works identically in all pi modes (tui / rpc / print / json); desktop delivery does not depend on the terminal UI.
-- An explicit request before the first `session_start` uses `process.cwd()` for project metadata. A backend failure at that stage cannot surface through `ctx.ui.notify` because no extension context is available yet.
+- An explicit request before the first `session_start` uses `process.cwd()` for project metadata. If the host settings action is not bound yet, the request is delivered with defaults and settings are retried on the next event or applied at `session_start`. A backend failure at that stage cannot surface through `ctx.ui.notify` because no extension context is available yet.
 - Notification bodies appear on your desktop (and possibly the lock screen, depending on desktop settings) and may contain session content.
 - Out of scope: clicking a notification to focus its terminal, suppressing notifications while the window is focused, independent Windows branding, and WSL delivery. Window focus detection is not reliably available on Wayland. The minimum-duration threshold approximates focus-based suppression for completion notifications.
 
