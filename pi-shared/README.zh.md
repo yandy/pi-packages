@@ -39,7 +39,7 @@ Pi 通过 jiti 直接加载，本包没有构建、bundler 或 `dist` 阶段。�
 | 导出 | 内容 |
 |------|------|
 | `@yandy0725/pi-shared/model` | `ModelDescriptor`、`formatModelRef()`、`formatModelList()`、`findBestModelMatch()` |
-| `@yandy0725/pi-shared/config` | `LayeredConfigSource<T>`、`loadLayeredConfig()` |
+| `@yandy0725/pi-shared/settings` | `EXTENSION_SETTINGS_ROOT`、`asRecord()`、`settingsSection()`、`SettingParser<T>`、`sanitizeFields()`、`asString()`、`asNonEmptyString()`、`asBoolean()`、`asFiniteNumber()`、`asInteger()`、`asStringArray()` |
 | `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST`、`NotifyUrgency`、`NotifyRequest`、`parseNotifyRequest()` |
 | `@yandy0725/pi-shared/subagent-contract` | `SUBAGENT_CHILD_SPAWNING`、`SUBAGENT_CHILD_SESSION_CREATED`、`SUBAGENT_CHILD_COMPLETED`、`SUBAGENT_CHILD_DISPOSED`、`SUBAGENT_RECORD_CUSTOM_TYPE`、事件与记录类型、`parseChildSessionCreatedEvent()`、`parseChildDisposedEvent()`、`parseSubagentRecordData()` |
 | `@yandy0725/pi-shared/path-exec` | `PathCandidateOptions`、`enumeratePathCandidates()` |
@@ -61,24 +61,25 @@ Pi 通过 jiti 直接加载，本包没有构建、bundler 或 `dist` 阶段。�
 provider / registry 相关策略留在调用方：可用模型过滤、图片输入过滤、精确 `provider/id` 回查、
 错误文案都不在本模块内。
 
-### `config`
+### `settings`
 
-两层 JSON 配置的读取骨架：全局文件在 `<agentDir>/<filename>`，项目文件在
-`<cwd>/<configDirName>/<filename>`。
+面向宿主管理的 `settings.json` 快照：命名空间提取与字段校验。快照由消费方从 pi 取得后传入；
+本模块不读文件、不 import 宿主包、不合并层级，也不缓存或保存跨调用状态。
 
-- `loadLayeredConfig(source)` → 合并后的 `Partial<T>`
-- `LayeredConfigSource<T>`：`agentDir`、`cwd`、`configDirName`（必填，无默认值）、`filename`、
-  `sanitize(raw)`、可选 `merge(global, project)`、可选 `onInvalid({ layer, path, error })`
+- `EXTENSION_SETTINGS_ROOT` → `"extensionSettings"`
+- `settingsSection(settings, namespace)` → 命名空间的原始值；settings 或根不是对象、或命名空间
+  缺失时返回 `undefined`。命名空间存在但形状畸形时原样返回，由消费方自行校验。
+- `asRecord(value)` → 非 `null` 且非数组的对象原样返回，否则返回 `undefined`。
+- `sanitizeFields(raw, parsers)` → `Partial<T>`，只包含 parsers 中声明且 parser 返回了值的字段。
+  原始值不是普通对象时返回 `{}`；未知来源字段被忽略；parser 返回 `undefined` 的字段省略，而
+  `""`、`0`、`false` 等合法 falsy 值会保留。
+- 校验函数：`asString`（接受空字符串）、`asNonEmptyString`（拒绝空白字符串，返回值不 trim）、
+  `asBoolean`、`asFiniteNumber(value, { min })`、`asInteger(value, { min, max })`（边界含端点）、
+  `asStringArray`（每一项都必须是字符串）。
 
-行为：
-
-- 缺失的层贡献 `{}`，不调用 `onInvalid`；
-- 存在但读不出、解析不了或 `sanitize` 抛错时，该层贡献 `{}`，并在提供 `onInvalid` 时上报；
-- 默认合并是浅 spread，项目层覆盖全局层；需要嵌套 / 逐字段 / 逐字段回落语义时传 `merge`；
-- 文件与解析失败从不抛出，调用之间不留状态。
-
-边界：宿主目录（`getAgentDir()`、`CONFIG_DIR_NAME`）、字段校验、合并策略、告警出口与缓存都留在
-调用方。本模块不读环境变量、不写文件、不 import 宿主包。
+这些函数只校验、不强制转换：类型错误、非有限数字、超出范围的数字以及含非字符串项的数组都返回
+`undefined`。默认值、命名空间选择、嵌套结构解析、错误文案、告警以及何时重新读取 settings，
+均留在消费方。
 
 ### `notify-contract`
 

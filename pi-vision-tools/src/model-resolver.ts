@@ -23,6 +23,10 @@ function cannotAcceptImages(input: string, vision: Model<any>[]): string {
 	return `Model "${input}" does not support image input.\n\nAvailable vision models:\n${visionList(vision)}`;
 }
 
+/** Error returned when no vision model is configured at all. */
+export const VISION_MODEL_NOT_CONFIGURED_MESSAGE =
+	"Vision model not configured. Set extensionSettings.pi-vision-tools.model in settings.json, then run /reload.";
+
 /**
  * Resolve a configured model string to a Model instance.
  *
@@ -32,7 +36,9 @@ function cannotAcceptImages(input: string, vision: Model<any>[]): string {
  */
 export function resolveModel(input: string, registry: VisionModelRegistry): Model<any> | string {
 	const query = input.trim().toLowerCase();
-	if (!query) return "Vision model not configured. Run: /vision config model <m>";
+	if (!query) {
+		return VISION_MODEL_NOT_CONFIGURED_MESSAGE;
+	}
 
 	// Available models (those with auth configured)
 	const all = registry.getAvailable?.() ?? registry.getAll();

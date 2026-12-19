@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 // ---------------------------------------------------------------------------
 // Mocks — layout-faithful versions of the pi-tui primitives.
@@ -12,14 +12,6 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 	// Undefined → AskComponent falls back to plain Text rendering for the
 	// context block, so assertions can work on plain strings.
 	getMarkdownTheme: () => undefined,
-	getAgentDir: () => "/home/testuser/.pi/agent",
-	CONFIG_DIR_NAME: ".pi",
-}));
-
-let fakeFiles: Record<string, string> = {};
-vi.mock("node:fs", () => ({
-	existsSync: (path: string) => path in fakeFiles,
-	readFileSync: (path: string) => fakeFiles[path] ?? "",
 }));
 
 vi.mock("typebox", () => ({
@@ -226,6 +218,7 @@ async function buildAskComponent(params: Record<string, unknown>, rows = 24): Pr
 			tool = definition;
 		},
 		events: { emit: () => {} },
+		getSettings: () => ({}),
 	} as any);
 
 	let component: any;
@@ -251,10 +244,6 @@ const LONG_CONTEXT = Array.from({ length: 40 }, (_, i) => `ctx line ${String(i +
 function overlayMaxHeight(rows: number): number {
 	return Math.min(Math.floor(rows * 0.85), rows - 2);
 }
-
-afterEach(() => {
-	fakeFiles = {};
-});
 
 // ---------------------------------------------------------------------------
 // Tests

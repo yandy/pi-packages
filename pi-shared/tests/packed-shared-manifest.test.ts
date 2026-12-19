@@ -5,7 +5,7 @@ import { validatePackedShared } from "../../scripts/lib/packed-shared.ts";
 const SHARED_PACKAGE = "@yandy0725/pi-shared";
 const SHARED_MANIFEST_PATH = `node_modules/${SHARED_PACKAGE}/package.json`;
 const SHARED_MODEL_PATH = `node_modules/${SHARED_PACKAGE}/src/model.ts`;
-const SHARED_CONFIG_PATH = `node_modules/${SHARED_PACKAGE}/src/config.ts`;
+const SHARED_SETTINGS_PATH = `node_modules/${SHARED_PACKAGE}/src/settings.ts`;
 
 /**
  * 共享包源 manifest。必需的 tarball 文件由 `exports` 的字符串目标派生，不再由 checker 硬编码；
@@ -20,7 +20,7 @@ function sharedManifest(): Record<string, unknown> {
 		files: ["src/"],
 		exports: {
 			"./model": "./src/model.ts",
-			"./config": "./src/config.ts",
+			"./settings": "./src/settings.ts",
 		},
 	};
 }
@@ -63,7 +63,7 @@ function packResult(
 		"src/model-resolver.ts",
 		SHARED_MANIFEST_PATH,
 		SHARED_MODEL_PATH,
-		SHARED_CONFIG_PATH,
+		SHARED_SETTINGS_PATH,
 	];
 	return {
 		name: "@yandy0725/pi-vision-tools",
@@ -85,18 +85,18 @@ describe("validatePackedShared", () => {
 	});
 
 	it("requires every string target exported by the shared manifest", () => {
-		// 共享包新增 ./config 导出：只钉死 ./model 时，漏打包的 src/config.ts 不会被发现。
+		// 共享包新增 ./settings 导出：只钉死 ./model 时，漏打包的 src/settings.ts 不会被发现。
 		const files = replaceFile(
 			packResult().files.map((entry) => (entry as { path: string }).path),
-			SHARED_CONFIG_PATH,
+			SHARED_SETTINGS_PATH,
 			undefined,
 		);
 
 		const problems = validatePackedShared(packResult({ files }), sourceManifest(), sharedManifest());
 
 		expect(problems).toHaveLength(1);
-		expect(problems[0]).toContain(SHARED_CONFIG_PATH);
-		expect(problems[0]).toContain('exports["./config"]');
+		expect(problems[0]).toContain(SHARED_SETTINGS_PATH);
+		expect(problems[0]).toContain('exports["./settings"]');
 	});
 
 	it("rejects unsupported non-string export targets", () => {
@@ -104,13 +104,13 @@ describe("validatePackedShared", () => {
 		const manifest = sharedManifest();
 		manifest.exports = {
 			"./model": "./src/model.ts",
-			"./config": { import: "./src/config.ts" },
+			"./settings": { import: "./src/settings.ts" },
 		};
 
 		const problems = validatePackedShared(packResult(), sourceManifest(), manifest);
 
 		expect(problems).toHaveLength(1);
-		expect(problems[0]).toContain('exports["./config"]');
+		expect(problems[0]).toContain('exports["./settings"]');
 		expect(problems[0]).toContain("不是字符串");
 	});
 
@@ -193,7 +193,7 @@ describe("validatePackedShared", () => {
 			"package.json",
 			"src/model-resolver.ts",
 			SHARED_MODEL_PATH,
-			SHARED_CONFIG_PATH,
+			SHARED_SETTINGS_PATH,
 		];
 
 		const problems = validatePackedShared(packResult({ files }), sourceManifest(), sharedManifest());
@@ -209,7 +209,7 @@ describe("validatePackedShared", () => {
 			"package.json",
 			"src/model-resolver.ts",
 			SHARED_MANIFEST_PATH,
-			SHARED_CONFIG_PATH,
+			SHARED_SETTINGS_PATH,
 		];
 
 		const problems = validatePackedShared(packResult({ files }), sourceManifest(), sharedManifest());

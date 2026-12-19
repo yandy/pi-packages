@@ -7,7 +7,7 @@
 
 import { createRequire } from "node:module";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import { CONFIG_DIR_NAME, getAgentDir, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
+import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
 	Container,
@@ -29,9 +29,9 @@ import {
 	truncateToWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { loadLayeredConfig } from "@yandy0725/pi-shared/config";
 import { createDialogSettlement, type DialogCallOptions, type DialogCancelReason } from "@yandy0725/pi-shared/dialog";
 import { NOTIFY_REQUEST, type NotifyRequest } from "@yandy0725/pi-shared/notify-contract";
+import { asString, sanitizeFields, settingsSection } from "@yandy0725/pi-shared/settings";
 import { Type } from "typebox";
 import {
 	type QuestionOption,
@@ -314,38 +314,26 @@ function buildShortcut(spec: string): ResolvedShortcut {
 	};
 }
 
-interface AskUserConfig {
+export interface AskUserConfig {
 	displayMode?: string;
 	overlayToggleKey?: string;
 	commentToggleKey?: string;
 }
 
-function filterConfigFields(raw: Record<string, unknown>): Partial<AskUserConfig> {
-	const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-	return {
-		displayMode: typeof raw.displayMode === "string" ? raw.displayMode : undefined,
-		overlayToggleKey: str(raw.overlayToggleKey),
-		commentToggleKey: str(raw.commentToggleKey),
-	};
-}
-
-function loadAskUserConfig(cwd: string): Partial<AskUserConfig> {
-	return loadLayeredConfig<AskUserConfig>({
-		agentDir: getAgentDir(),
-		cwd,
-		configDirName: CONFIG_DIR_NAME,
-		filename: "ask-user.json",
-		sanitize: (raw) => (raw && typeof raw === "object" ? filterConfigFields(raw as Record<string, unknown>) : {}),
+export function loadAskUserConfig(settings: unknown): Partial<AskUserConfig> {
+	return sanitizeFields<AskUserConfig>(settingsSection(settings, "pi-ask-user"), {
+		displayMode: asString,
+		overlayToggleKey: asString,
+		commentToggleKey: asString,
 	});
 }
 
-function resolveShortcut(
+export function resolveShortcut(
 	paramValue: string | null | undefined,
-	envValue: string | undefined,
 	configValue: string | null | undefined,
 	defaultSpec: string,
 ): ResolvedShortcut {
-	const candidates: Array<string | null | undefined> = [paramValue, envValue, configValue, defaultSpec];
+	const candidates: Array<string | null | undefined> = [paramValue, configValue, defaultSpec];
 	for (const raw of candidates) {
 		const normalized = normalizeShortcutSpec(raw);
 		if (normalized === undefined) continue; // not provided, fall through
@@ -1794,9 +1782,9 @@ export default function (pi: ExtensionAPI) {
 				Type.Boolean({ description: "Collect an optional comment after selecting one or more options. Default: true" }),
 			),
 			// 外观类选项（displayMode / overlayToggleKey / commentToggleKey）不再暴露给模型：
-			// 它们是**用户偏好**，优先级为 模型参数 > env > ask-user.json > 默认值，模型能直接
-			// 盖掉用户的设置，且占了 782 字符的 schema。取值改由 env（PI_ASK_USER_DISPLAY_MODE 等）
-			// 与 ask-user.json 提供，内部解析链与 `AskParams` 类型保留（SDK/内部调用仍可传）。
+			// 它们是**用户偏好**，优先级为 模型参数 > settings > 默认值，模型能直接盖掉用户的
+			// 设置，且占了 782 字符的 schema。取值由 `extensionSettings.pi-ask-user` 提供，
+			// 内部解析链与 `AskParams` 类型保留（SDK/内部调用仍可传）。
 			timeout: Type.Optional(
 				Type.Number({
 					description: "Auto-dismiss after N ms; returns null when expired. Defaults to 300000 ms in non-TUI (RPC) modes.",
@@ -1830,26 +1818,13 @@ export default function (pi: ExtensionAPI) {
 				commentToggleKey,
 				timeout,
 			} = params as AskParams;
-			const config = loadAskUserConfig(ctx.cwd);
+			const config = loadAskUserConfig(pi.getSettings());
 			const configDisplayMode: AskDisplayMode | undefined =
 				config.displayMode === "overlay" || config.displayMode === "inline" ? config.displayMode : undefined;
-			const envMode = process.env.PI_ASK_USER_DISPLAY_MODE;
-			const envDisplayMode: AskDisplayMode | undefined =
-				envMode === "overlay" || envMode === "inline" ? envMode : undefined;
-			const effectiveDisplayMode: AskDisplayMode = displayMode ?? envDisplayMode ?? configDisplayMode ?? "overlay";
+			const effectiveDisplayMode: AskDisplayMode = displayMode ?? configDisplayMode ?? "overlay";
 			const shortcuts: ResolvedAskShortcuts = {
-				overlayToggle: resolveShortcut(
-					overlayToggleKey,
-					process.env.PI_ASK_USER_OVERLAY_TOGGLE_KEY,
-					config.overlayToggleKey,
-					DEFAULT_OVERLAY_TOGGLE_KEY,
-				),
-				commentToggle: resolveShortcut(
-					commentToggleKey,
-					process.env.PI_ASK_USER_COMMENT_TOGGLE_KEY,
-					config.commentToggleKey,
-					DEFAULT_COMMENT_TOGGLE_KEY,
-				),
+				overlayToggle: resolveShortcut(overlayToggleKey, config.overlayToggleKey, DEFAULT_OVERLAY_TOGGLE_KEY),
+				commentToggle: resolveShortcut(commentToggleKey, config.commentToggleKey, DEFAULT_COMMENT_TOGGLE_KEY),
 			};
 			const options = normalizeOptions(rawOptions);
 			const normalizedContext = context?.trim() || undefined;

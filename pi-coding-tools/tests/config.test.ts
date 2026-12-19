@@ -1,6 +1,17 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { type CodingToolsConfig, resolveConfig } from "../src/config";
 
-const baseTrue = {
+const NAMESPACE = "pi-coding-tools";
+
+const BOOLEAN_KEYS = [
+	"ast_grep_search",
+	"ast_grep_replace",
+	"lsp_symbols",
+	"lsp_hover",
+	"lsp_navigate",
+] as const;
+
+const baseTrue: CodingToolsConfig = {
 	ast_grep_search: true,
 	ast_grep_replace: true,
 	lsp_symbols: true,
@@ -8,100 +19,126 @@ const baseTrue = {
 	lsp_navigate: true,
 };
 
-const GLOBAL_SUFFIX = "agent/coding-tools.json";
-const PROJECT_SUFFIX = ".pi/coding-tools.json";
-
-/**
- * 按路径后缀给两层配置文件提供内容：`existsSync` 与 `readFileSync` 共用同一张表，
- * 这样共享 loader 的「缺失」与「读得到」两条分支都走真实形状。
- */
-function mockConfigFiles(files: Partial<Record<"global" | "project", unknown>>): void {
-	const contents: Record<string, string> = {};
-	if (files.global !== undefined) contents[GLOBAL_SUFFIX] = JSON.stringify(files.global);
-	if (files.project !== undefined) contents[PROJECT_SUFFIX] = JSON.stringify(files.project);
-	const lookup = (path: string): string | undefined => {
-		const normalized = path.replaceAll("\\", "/");
-		for (const [suffix, content] of Object.entries(contents)) {
-			if (normalized.endsWith(suffix)) return content;
-		}
-		return undefined;
-	};
-	vi.doMock("node:fs", () => ({
-		existsSync: (path: string) => lookup(path) !== undefined,
-		readFileSync: (path: string) => {
-			const content = lookup(path);
-			if (content === undefined) throw new Error("ENOENT");
-			return content;
-		},
-	}));
+function settingsWith(namespaceValue: unknown): unknown {
+	return { extensionSettings: { [NAMESPACE]: namespaceValue } };
 }
 
-describe("loadConfig", () => {
-	afterEach(() => {
-		vi.resetModules();
+function resolve(namespaceValue: unknown): CodingToolsConfig {
+	return resolveConfig(settingsWith(namespaceValue));
+}
+
+describe("resolveConfig", () => {
+	it("returns all-true defaults when settings or the namespace are absent", () => {
+		expect(resolveConfig({})).toEqual(baseTrue);
+		expect(resolveConfig({ extensionSettings: {} })).toEqual(baseTrue);
+		expect(resolveConfig(undefined)).toEqual(baseTrue);
+		expect(resolveConfig(null)).toEqual(baseTrue);
 	});
 
-	function mockHost(): void {
-		vi.doMock("@earendil-works/pi-coding-agent", () => ({
-			getAgentDir: () => "/nonexistent-agent-dir/agent",
-			CONFIG_DIR_NAME: ".pi",
-		}));
-	}
-
-	it("returns all-true defaults when no config files", async () => {
-		mockHost();
-		const { loadConfig } = await import("../src/config");
-		const cfg = loadConfig("/nonexistent-cwd");
-		expect(cfg).toEqual(baseTrue);
+	it("returns defaults when the namespace is not an object", () => {
+		for (const value of [null, [], "lsp_hover", 1, true]) {
+			expect(resolve(value)).toEqual(baseTrue);
+		}
 	});
 
-	it("ignores legacy ls/find/grep keys", async () => {
-		mockHost();
-		mockConfigFiles({ project: { ls: false, find: false, grep: false } });
-		const { loadConfig } = await import("../src/config");
-		const cfg = loadConfig("/proj");
-		expect(cfg).toEqual(baseTrue);
+	it("preserves an explicit false for each tool switch", () => {
+		for (const key of BOOLEAN_KEYS) {
+			const cfg = resolve({ [key]: false });
+			expect(cfg[key]).toBe(false);
+		}
 	});
 
-	it("merges global then project (project wins)", async () => {
-		mockHost();
-		mockConfigFiles({
-			global: { lsp_hover: false, lsp_symbols: false },
-			project: { lsp_hover: true },
+	it("ignores non-boolean tool values and falls back to true", () => {
+		for (const invalid of ["false", 0, null, 1, {}, []]) {
+			for (const key of BOOLEAN_KEYS) {
+				const cfg = resolve({ [key]: invalid });
+				expect(cfg[key]).toBe(true);
+			}
+		}
+	});
+
+	it("parses lsp.disabled only as a boolean", () => {
+		expect(resolve({ lsp: { disabled: true } }).lsp?.disabled).toBe(true);
+		expect(resolve({ lsp: { disabled: false } }).lsp?.disabled).toBe(false);
+
+		for (const invalid of ["true", 1, 0, null, {}, []]) {
+			expect(resolve({ lsp: { disabled: invalid } }).lsp?.disabled).toBeUndefined();
+		}
+	});
+
+	it("ignores a malformed lsp section", () => {
+		for (const invalid of [null, "lsp", 1, true, []]) {
+			expect(resolve({ lsp: invalid }).lsp).toBeUndefined();
+		}
+	});
+
+	it("keeps a valid command array and disabled override for a built-in server", () => {
+		const cfg = resolve({
+			lsp: {
+				servers: {
+					clangd: {
+						command: ["clangd-18", "--background-index"],
+						disabled: true,
+					},
+				},
+			},
 		});
-		const { loadConfig } = await import("../src/config");
-		const cfg = loadConfig("/proj");
-		expect(cfg.lsp_hover).toBe(true); // project overrides global
-		expect(cfg.lsp_symbols).toBe(false); // global only, not overridden by project
+		expect(cfg.lsp?.servers?.clangd).toEqual({
+			command: ["clangd-18", "--background-index"],
+			disabled: true,
+		});
 	});
 
-	it("parses lsp block with disabled + servers", async () => {
-		mockHost();
-		mockConfigFiles({ project: { lsp: { disabled: true, servers: { clangd: { disabled: true } } } } });
-		const { loadConfig } = await import("../src/config");
-		const cfg = loadConfig("/proj");
-		expect(cfg.lsp?.disabled).toBe(true);
+	it("drops invalid command values while preserving a valid sibling disabled flag", () => {
+		for (const command of ["clangd", ["clangd", 1], 42, null]) {
+			const override = resolve({ lsp: { servers: { clangd: { command, disabled: true } } } }).lsp
+				?.servers?.clangd;
+			expect(override?.command).toBeUndefined();
+			expect(override?.disabled).toBe(true);
+		}
+	});
+
+	it("drops a non-boolean disabled value while preserving a valid command", () => {
+		const override = resolve({
+			lsp: { servers: { pyright: { command: ["pyright-langserver", "--stdio"], disabled: "true" } } },
+		}).lsp?.servers?.pyright;
+		expect(override?.command).toEqual(["pyright-langserver", "--stdio"]);
+		expect(override?.disabled).toBeUndefined();
+	});
+
+	it("drops unknown server ids and malformed overrides while keeping valid built-in overrides", () => {
+		const cfg = resolve({
+			lsp: {
+				servers: {
+					"not-a-builtin": { disabled: true },
+					"malformed-unknown": null,
+					jdtls: { command: "jdtls" },
+					clangd: { disabled: true },
+					pyright: { command: ["pyright-langserver", "--stdio"] },
+				},
+			},
+		});
+
+		expect(Object.keys(cfg.lsp?.servers ?? {})).toEqual(["clangd", "pyright"]);
 		expect(cfg.lsp?.servers?.clangd?.disabled).toBe(true);
+		expect(cfg.lsp?.servers?.pyright?.command).toEqual(["pyright-langserver", "--stdio"]);
 	});
 
-	it("keeps global values when a project field is null (per-field ?? merge)", async () => {
-		mockHost();
-		mockConfigFiles({ global: { lsp_hover: false }, project: { lsp_hover: null } });
-		const { loadConfig } = await import("../src/config");
-		const cfg = loadConfig("/proj");
+	it("ignores unknown fields and other extension namespaces", () => {
+		const cfg = resolveConfig({
+			extensionSettings: {
+				"pi-coding-tools": { lsp_hover: false, unknown: { nested: true } },
+				"pi-web-tools": { lsp_hover: false, websearch: { provider: "exa" } },
+			},
+		});
 		expect(cfg.lsp_hover).toBe(false);
+		expect(cfg.lsp_symbols).toBe(true);
+		expect(cfg).not.toHaveProperty("unknown");
 	});
 
-	it("caches config per cwd", async () => {
-		mockHost();
-		mockConfigFiles({ global: { lsp_hover: false } });
-		const nodeFs = await import("node:fs");
-		const readSpy = vi.spyOn(nodeFs, "readFileSync");
-		const { loadConfig } = await import("../src/config");
-		loadConfig("/proj");
-		const readsAfterFirst = readSpy.mock.calls.length;
-		loadConfig("/proj");
-		expect(readSpy.mock.calls.length).toBe(readsAfterFirst);
-		readSpy.mockRestore();
+	it("keeps no cache between snapshots", () => {
+		expect(resolve({ lsp_hover: false }).lsp_hover).toBe(false);
+		expect(resolve({ lsp_hover: true }).lsp_hover).toBe(true);
+		expect(resolve({}).lsp_hover).toBe(true);
 	});
 });

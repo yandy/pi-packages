@@ -1,5 +1,4 @@
-import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { loadLayeredConfig } from "@yandy0725/pi-shared/config";
+import { asRecord, asString, sanitizeFields, settingsSection } from "@yandy0725/pi-shared/settings";
 
 export interface WebToolsConfig {
 	websearch?: {
@@ -10,40 +9,26 @@ export interface WebToolsConfig {
 	};
 }
 
-let cachedConfig: WebToolsConfig | null = null;
-let cachedCwd: string | null = null;
-
-/** 只接受对象形状；段内合并交给 mergeConfigs。 */
-function sanitize(raw: unknown): WebToolsConfig {
-	return raw && typeof raw === "object" ? (raw as WebToolsConfig) : {};
+interface ProviderSection {
+	provider?: string;
 }
 
-function mergeConfigs(base: WebToolsConfig, override: WebToolsConfig): WebToolsConfig {
-	const merged: WebToolsConfig = {};
-	for (const section of ["websearch", "webfetch"] as const) {
-		if (base[section] || override[section]) {
-			merged[section] = {
-				...base[section],
-				...override[section],
-			};
-		}
-	}
-	return merged;
+function readProviderSection(raw: unknown): ProviderSection {
+	return sanitizeFields<ProviderSection>(asRecord(raw), { provider: asString });
 }
 
-export function loadConfig(cwd: string): WebToolsConfig {
-	if (cachedConfig && cachedCwd === cwd) return cachedConfig;
+/** Extract this package's settings from the host-merged global/project snapshot. */
+export function loadConfig(settings: unknown): WebToolsConfig {
+	const namespace = asRecord(settingsSection(settings, "pi-web-tools"));
+	if (!namespace) return {};
 
-	cachedConfig = loadLayeredConfig<WebToolsConfig>({
-		agentDir: getAgentDir(),
-		cwd,
-		configDirName: CONFIG_DIR_NAME,
-		filename: "web-tools.json",
-		sanitize,
-		merge: mergeConfigs,
-	});
-	cachedCwd = cwd;
-	return cachedConfig;
+	const websearch = readProviderSection(namespace.websearch);
+	const webfetch = readProviderSection(namespace.webfetch);
+
+	return {
+		...(websearch.provider !== undefined ? { websearch } : {}),
+		...(webfetch.provider !== undefined ? { webfetch } : {}),
+	};
 }
 
 const VALID_PROVIDERS: Record<"websearch" | "webfetch", readonly string[]> = {
@@ -62,7 +47,7 @@ export function resolveProvider(
 	const valid = VALID_PROVIDERS[tool];
 	if (!valid.includes(configured)) {
 		return {
-			error: `Invalid provider "${configured}" for ${tool} in web-tools.json. Expected one of: ${valid.join(", ")}`,
+			error: `Invalid provider "${configured}" for ${tool} in extensionSettings.pi-web-tools.${tool}.provider. Expected one of: ${valid.join(", ")}`,
 		};
 	}
 	return { provider: configured };

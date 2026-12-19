@@ -1,13 +1,16 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SANDBOX_CONFIG, getSandboxConfig, loadSandboxConfig, resetSandboxConfigCache, validateSandboxConfig } from "../../src/config";
+import { DEFAULT_SANDBOX_CONFIG, getSandboxConfig, loadSandboxConfig, loadSandboxConfigParts, resetSandboxConfigCache, validateSandboxConfig } from "../../src/config";
 import { resetConfigWarningStateForTests, setConfigWarningSink, takeConfigWarnings } from "../../src/config-warnings";
 
 let dir: string;
 let agentDir: string;
 let projectDir: string;
+/** 每个测试的 global `extensionSettings.pi-sandbox` 内存快照；writeWritable 只改其中一个字段。 */
+let sandboxSettings: Record<string, unknown> = {};
 
 /**
  * 配置告警不再直写 console.warn，而是先入缓冲、由 index.ts 在 session_start 安装出口后补发
@@ -20,21 +23,36 @@ function warned(): string {
 	return warnings.join(" ");
 }
 
-function writeGlobal(obj: unknown) {
+function settingsPath(): string {
+	return join(agentDir, "settings.json");
+}
+
+function writeSettingsRoot(root: unknown) {
 	mkdirSync(agentDir, { recursive: true });
-	writeFileSync(join(agentDir, "sandbox.json"), JSON.stringify(obj));
+	writeFileSync(settingsPath(), typeof root === "string" ? root : JSON.stringify(root));
 }
-function writeProject(obj: unknown) {
+
+function writeGlobal(obj: Record<string, unknown>) {
+	sandboxSettings = { ...obj };
+	writeSettingsRoot({ extensionSettings: { "pi-sandbox": sandboxSettings } });
+}
+
+/** 绕过对象包装，直接写原始 settings.json 文本（整文件 JSON 语法/根类型测试用）。 */
+function writeRawSettings(content: string) {
+	writeSettingsRoot(content);
+}
+
+function writeProject(obj: Record<string, unknown>) {
 	mkdirSync(join(projectDir, ".pi"), { recursive: true });
-	writeFileSync(join(projectDir, ".pi", "sandbox.json"), JSON.stringify(obj));
+	writeFileSync(
+		join(projectDir, ".pi", "settings.json"),
+		JSON.stringify({ extensionSettings: { "pi-sandbox": obj } }),
+	);
 }
+
 function writeWritable(content: unknown) {
-	mkdirSync(agentDir, { recursive: true });
-	writeFileSync(join(agentDir, "sandbox-writable.json"), typeof content === "string" ? content : JSON.stringify(content));
-}
-function writeProjectWritable(content: unknown) {
-	mkdirSync(join(projectDir, ".pi"), { recursive: true });
-	writeFileSync(join(projectDir, ".pi", "sandbox-writable.json"), JSON.stringify(content));
+	sandboxSettings.extraWritableDirs = content;
+	writeSettingsRoot({ extensionSettings: { "pi-sandbox": sandboxSettings } });
 }
 
 beforeEach(() => {
@@ -42,6 +60,7 @@ beforeEach(() => {
 	agentDir = join(dir, "agent");
 	projectDir = join(dir, "project");
 	mkdirSync(projectDir, { recursive: true });
+	sandboxSettings = {};
 	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 	resetConfigWarningStateForTests();
 	// 配置按模块实例缓存：不清掉的话每条用例都会命中上一条的缓存，读不到自己写的文件
@@ -59,49 +78,94 @@ describe("loadSandboxConfig", () => {
 	it("falls back to defaults when no files exist", () => {
 		expect(loadSandboxConfig()).toEqual(DEFAULT_SANDBOX_CONFIG);
 	});
-	it("reads the global file", () => {
-		writeGlobal({ mode: "read-only", probeTimeoutMs: 1000 });
+	it("reads every global field from extensionSettings.pi-sandbox", () => {
+		writeGlobal({
+			mode: "read-only",
+			runnerCommand: ["myrunner"],
+			runnerFailureSignatures: ["myrunner: "],
+			probeTimeoutMs: 1000,
+			toolStorage: false,
+		});
 		const cfg = loadSandboxConfig();
-		expect(cfg.mode).toBe("read-only");
-		expect(cfg.probeTimeoutMs).toBe(1000);
-		expect(cfg.runnerCommand).toBeNull();
+		expect(cfg).toMatchObject({
+			mode: "read-only",
+			runnerCommand: ["myrunner"],
+			runnerFailureSignatures: ["myrunner: "],
+			probeTimeoutMs: 1000,
+			toolStorage: false,
+		});
 	});
-	it("project-level sandbox.json is ignored silently: no field merges, no warning", () => {
-		writeGlobal({ probeTimeoutMs: 1000 });
+	it("project settings are ignored even with an explicit cwd: no field merges, no warning", () => {
+		writeGlobal({ mode: "read-only", probeTimeoutMs: 1000 });
 		// 项目文件刻意写最宽松/最危险的组合：一个字段都不得参与解析，也不得告警。
-		writeProject({ mode: "danger-full-access", runnerCommand: ["r"], runnerFailureSignatures: ["r:"], probeTimeoutMs: 0 });
-		const cfg = loadSandboxConfig();
-		expect(cfg.mode).toBe(DEFAULT_SANDBOX_CONFIG.mode); // 项目 mode 不生效
+		writeProject({
+			mode: "danger-full-access",
+			runnerCommand: ["r"],
+			runnerFailureSignatures: ["r:"],
+			probeTimeoutMs: 0,
+			toolStorage: false,
+			extraWritableDirs: [projectDir],
+		});
+		const cfg = loadSandboxConfig({ cwd: projectDir });
+		expect(cfg.mode).toBe("read-only"); // 项目 mode 不生效，全局值胜出
 		expect(cfg.probeTimeoutMs).toBe(1000); // 全局字段不被项目覆盖
 		expect(cfg.runnerCommand).toBeNull(); // 项目 runnerCommand 完全不进入解析
+		expect(cfg.toolStorage).toBe(true);
+		expect(cfg.extraWritableDirs).toEqual([]); // 项目可写根同样不读
 		expect(warnings).toEqual([]);
 	});
-	it("a project file alone (no global file) leaves defaults in place", () => {
-		writeProject({ mode: "read-only", probeTimeoutMs: 1000 });
-		expect(loadSandboxConfig()).toEqual(DEFAULT_SANDBOX_CONFIG);
+	it("creates the settings manager for the explicit project cwd with project loading disabled", () => {
+		const createSpy = vi.spyOn(SettingsManager, "create");
+		try {
+			loadSandboxConfig({ cwd: projectDir });
+			expect(createSpy).toHaveBeenCalledExactlyOnceWith(projectDir, agentDir, { projectTrusted: false });
+		} finally {
+			createSpy.mockRestore();
+		}
 	});
-	it("invalid global mode warns and falls back to default", () => {
+	it("a project settings file alone (no global settings) leaves defaults in place", () => {
+		writeProject({ mode: "danger-full-access", probeTimeoutMs: 1000, runnerCommand: ["r"] });
+		expect(loadSandboxConfig({ cwd: projectDir })).toEqual(DEFAULT_SANDBOX_CONFIG);
+		expect(warnings).toEqual([]);
+	});
+	it("invalid global mode warns with the settings path and namespace, then falls back to default", () => {
 		writeGlobal({ mode: "yolo" });
 		expect(loadSandboxConfig().mode).toBe("workspace-write");
-		expect(warned()).toMatch(/invalid mode/u);
+		const text = warned();
+		expect(text).toMatch(/invalid mode/u);
+		expect(text).toContain(settingsPath());
+		expect(text).toContain("extensionSettings.pi-sandbox");
 	});
-	it("legacy 1.x groups are ignored with a warning", () => {
+	it("legacy image/runtime/host keys in the namespace are ignored silently", () => {
 		writeGlobal({ image: { name: "x" }, runtime: { engine: "docker" }, host: { commands: [] }, mode: "read-only" });
 		expect(loadSandboxConfig().mode).toBe("read-only");
-		expect(warned()).toMatch(/legacy/);
+		expect(warnings).toEqual([]);
 	});
-	it("corrupt global JSON is ignored (defaults)", () => {
-		mkdirSync(agentDir, { recursive: true });
-		writeFileSync(join(agentDir, "sandbox.json"), "{broken");
+	it("corrupt settings.json is owned by the host: extension receives defaults without a second parse or throw", () => {
+		writeRawSettings("{broken");
 		expect(loadSandboxConfig()).toEqual(DEFAULT_SANDBOX_CONFIG);
+		expect(warnings).toEqual([]);
 	});
-	it("non-object JSON (array/number/string/boolean) counts as corrupt (I2)", () => {
-		mkdirSync(agentDir, { recursive: true });
-		const path = join(agentDir, "sandbox.json");
+	it("non-object settings roots (array/number/string/boolean/null) yield defaults without throwing", () => {
 		for (const content of ["5", "[1,2]", '"workspace-write"', "true", "null"]) {
-			writeFileSync(path, content);
+			writeRawSettings(content);
 			expect(loadSandboxConfig(), content).toEqual(DEFAULT_SANDBOX_CONFIG); // 不抛
 		}
+	});
+	it("a non-object pi-sandbox namespace yields defaults", () => {
+		for (const namespace of ["5", "[1,2]", '"read-only"', "true", "null"]) {
+			writeSettingsRoot(`{"extensionSettings":{"pi-sandbox":${namespace}}}`);
+			expect(loadSandboxConfig(), namespace).toEqual(DEFAULT_SANDBOX_CONFIG);
+		}
+	});
+	it("legacy sandbox.json and sandbox-writable.json are ignored without compatibility warnings", () => {
+		const extra = join(dir, "old-extra");
+		mkdirSync(extra);
+		mkdirSync(agentDir, { recursive: true });
+		writeFileSync(join(agentDir, "sandbox.json"), JSON.stringify({ mode: "danger-full-access", probeTimeoutMs: 1 }));
+		writeFileSync(join(agentDir, "sandbox-writable.json"), JSON.stringify([extra]));
+		expect(loadSandboxConfig({ cwd: projectDir })).toEqual(DEFAULT_SANDBOX_CONFIG);
+		expect(warnings).toEqual([]);
 	});
 });
 
@@ -120,14 +184,14 @@ describe("toolStorage", () => {
 	});
 	it("ignores the project-level field silently", () => {
 		writeProject({ toolStorage: false });
-		expect(loadSandboxConfig().toolStorage).toBe(true);
+		expect(loadSandboxConfig({ cwd: projectDir }).toolStorage).toBe(true);
 		expect(warnings).toEqual([]);
 	});
-	it("keeps the field independent from a corrupt sandbox-writable.json", () => {
+	it("keeps the field independent from a malformed extraWritableDirs value", () => {
 		writeGlobal({ toolStorage: false });
 		writeWritable("{broken");
 		expect(loadSandboxConfig().toolStorage).toBe(false);
-		expect(warned()).toMatch(/not valid JSON/u);
+		expect(warned()).toMatch(/extraWritableDirs must be an array of path strings/u);
 	});
 });
 
@@ -161,15 +225,21 @@ describe("getSandboxConfig (fail-safe + cache)", () => {
 		expect(getSandboxConfig()).toEqual(DEFAULT_SANDBOX_CONFIG);
 		expect(warned()).toMatch(/falling back to defaults/u);
 	});
-	it("sandbox.json 校验失败回落默认时仍保留新文件的授权（失败隔离是双向的）", () => {
+	it.each([
+		["runner pair violation", { runnerCommand: ["myrunner"] }],
+		["invalid probeTimeoutMs", { probeTimeoutMs: 0 }],
+	])("core validation failure (%s) keeps valid extraWritableDirs from the same namespace", (_label, invalidCore) => {
 		const extra = join(dir, "isolated-extra");
 		mkdirSync(extra);
-		writeGlobal({ runnerCommand: ["myrunner"] }); // 缺配对 → validate throw → fail-safe
+		writeGlobal(invalidCore);
 		writeWritable([extra]);
 		resetSandboxConfigCache();
 		const cfg = getSandboxConfig();
 		expect(cfg.mode).toBe(DEFAULT_SANDBOX_CONFIG.mode);
+		expect(cfg.probeTimeoutMs).toBe(DEFAULT_SANDBOX_CONFIG.probeTimeoutMs);
 		expect(cfg.extraWritableDirs).toEqual([realpathSync.native(extra)]);
+		expect(warned()).toMatch(/falling back to defaults/u);
+		expect(warned()).toMatch(/valid extra writable roots from the same namespace were kept/u);
 	});
 	it("caches: second call does not re-warn", () => {
 		writeGlobal({ probeTimeoutMs: 0 }); // 非法 → throw → fail-safe
@@ -177,10 +247,42 @@ describe("getSandboxConfig (fail-safe + cache)", () => {
 		expect(getSandboxConfig()).toEqual(DEFAULT_SANDBOX_CONFIG);
 		expect(warnings).toHaveLength(1);
 	});
-	it("a project-level file never enters the fail-safe path", () => {
-		writeProject({ runnerCommand: ["myrunner"] }); // 旧行为下这会 throw → fail-safe warn
-		expect(getSandboxConfig()).toEqual(DEFAULT_SANDBOX_CONFIG);
+	it("a project settings file never enters the fail-safe path", () => {
+		writeProject({ runnerCommand: ["myrunner"] }); // 若误读 project 层会 throw → fail-safe warn
+		expect(getSandboxConfig({ cwd: projectDir })).toEqual(DEFAULT_SANDBOX_CONFIG);
 		expect(warnings).toEqual([]);
+	});
+});
+
+describe("loadSandboxConfigParts", () => {
+	it("returns the validated core and writable roots on success", () => {
+		const extra = join(dir, "parts-success");
+		mkdirSync(extra);
+		writeGlobal({ mode: "read-only", probeTimeoutMs: 1234 });
+		writeWritable([extra]);
+
+		const parts = loadSandboxConfigParts();
+
+		expect(parts.ok).toBe(true);
+		if (!parts.ok) return;
+		expect(parts.core.mode).toBe("read-only");
+		expect(parts.core.probeTimeoutMs).toBe(1234);
+		expect(parts.extraWritableDirs).toEqual([realpathSync.native(extra)]);
+	});
+
+	it("keeps writable roots separate from a core validation error", () => {
+		const extra = join(dir, "parts-extra");
+		mkdirSync(extra);
+		writeGlobal({ probeTimeoutMs: 0 });
+		writeWritable([extra]);
+
+		const parts = loadSandboxConfigParts();
+
+		expect(parts.ok).toBe(false);
+		if (parts.ok) return;
+		expect(parts.error).toBeInstanceOf(Error);
+		expect(parts.error).toMatchObject({ message: expect.stringMatching(/probeTimeoutMs must be a positive finite number/u) });
+		expect(parts.extraWritableDirs).toEqual([realpathSync.native(extra)]);
 	});
 });
 
@@ -202,14 +304,14 @@ describe("validateSandboxConfig", () => {
 		expect(() => validateSandboxConfig({ probeTimeoutMs: Number.NaN }, "t")).toThrow(/probeTimeoutMs/);
 		expect(validateSandboxConfig({ probeTimeoutMs: 100 }, "t").probeTimeoutMs).toBe(100);
 	});
-	it("不再校验 extraWritableDirs（该字段已迁出 sandbox.json），返回空列表", () => {
+	it("does not resolve extraWritableDirs itself; loadWritableDirs merges them later", () => {
 		const cfg = validateSandboxConfig({ extraWritableDirs: "nope" }, "t");
 		expect(cfg.extraWritableDirs).toEqual([]);
 	});
 });
 
-describe("extraWritableDirs（独立文件 sandbox-writable.json）", () => {
-	it("文件缺失时为空数组且不告警（与空数组等价，Review Focus #5）", () => {
+describe("extraWritableDirs（extensionSettings.pi-sandbox）", () => {
+	it("缺省/空数组时为空且不告警", () => {
 		expect(loadSandboxConfig().extraWritableDirs).toEqual([]);
 		expect(DEFAULT_SANDBOX_CONFIG.extraWritableDirs).toEqual([]);
 		expect(warnings).toEqual([]);
@@ -238,23 +340,23 @@ describe("extraWritableDirs（独立文件 sandbox-writable.json）", () => {
 		writeWritable(["relative/cache", "~someone/cache", join(dir, "missing"), file, ok]);
 		expect(loadSandboxConfig().extraWritableDirs).toEqual([realpathSync.native(ok)]);
 		const text = warned();
-		expect(text).toMatch(/extraWritableDirs/);
+		expect(text).toMatch(/extensionSettings\.pi-sandbox\.extraWritableDirs/u);
 		// 逐条语义各有自己的告警：relative/cache 与 ~someone/cache 不是绝对路径，
 		// missing 与 not-a-dir 不是已存在目录。
 		expect(text.match(/not an absolute path/gu)).toHaveLength(2);
 		expect(text.match(/not an existing directory/gu)).toHaveLength(2);
 	});
-	it("顶层不是数组 / 含非字符串元素：告警 + 空列表，且不连坐 sandbox.json（Review Focus #1 #2）", () => {
+	it("不是字符串数组：告警 + 空列表，且不连坐核心字段", () => {
 		writeGlobal({ mode: "read-only", probeTimeoutMs: 1234 });
 		const cases = [
-			// writeWritable 对字符串是原样写入，所以裸文本/裸路径属于“JSON 非法”分支
-			{ content: "{broken", expected: /is not valid JSON/u },
-			{ content: "nope", expected: /is not valid JSON/u },
-			{ content: "/abs/path", expected: /is not valid JSON/u },
-			{ content: 5, expected: /must be a JSON array of path strings/u },
-			{ content: { dirs: ["/tmp"] }, expected: /must be a JSON array of path strings/u },
-			{ content: [1, 2], expected: /must be a JSON array of path strings/u },
-			{ content: ["/tmp", null], expected: /must be a JSON array of path strings/u },
+			{ content: "{broken", expected: /extraWritableDirs must be an array of path strings/u },
+			{ content: "nope", expected: /extraWritableDirs must be an array of path strings/u },
+			{ content: "/abs/path", expected: /extraWritableDirs must be an array of path strings/u },
+			{ content: 5, expected: /extraWritableDirs must be an array of path strings/u },
+			{ content: null, expected: /extraWritableDirs must be an array of path strings/u },
+			{ content: { dirs: ["/tmp"] }, expected: /extraWritableDirs must be an array of path strings/u },
+			{ content: [1, 2], expected: /extraWritableDirs must be an array of path strings/u },
+			{ content: ["/tmp", null], expected: /extraWritableDirs must be an array of path strings/u },
 		] as const;
 		for (const { content, expected } of cases) {
 			// 逐轮清告警：否则解析分支的告警会喂饱循环外的断言，另两个分支就没被钉住。
@@ -267,14 +369,10 @@ describe("extraWritableDirs（独立文件 sandbox-writable.json）", () => {
 			expect(cfg.mode, label).toBe("read-only");
 			expect(cfg.probeTimeoutMs, label).toBe(1234);
 			expect(warned(), label).toMatch(expected);
+			expect(warned(), label).toContain(settingsPath());
 		}
 	});
-	it("新文件不可读（非 ENOENT，例如同名目录）：告警 + 空列表，不静默", () => {
-		mkdirSync(join(agentDir, "sandbox-writable.json"), { recursive: true }); // 同名目录 → EISDIR
-		expect(loadSandboxConfig().extraWritableDirs).toEqual([]);
-		expect(warned()).toMatch(/sandbox-writable\.json/u);
-	});
-	it("只写 sandbox-writable.json 时其余字段仍是默认（sandbox.json 缺失）", () => {
+	it("只写 extraWritableDirs 时其余字段仍是默认", () => {
 		const extra = join(dir, "only-writable");
 		mkdirSync(extra);
 		writeWritable([extra]);
@@ -284,35 +382,21 @@ describe("extraWritableDirs（独立文件 sandbox-writable.json）", () => {
 		expect(cfg.probeTimeoutMs).toBe(DEFAULT_SANDBOX_CONFIG.probeTimeoutMs);
 		expect(cfg.runnerCommand).toBeNull();
 	});
-	it("空数组与文件缺失等价：空列表且不告警", () => {
+	it("空数组等价于缺省：空列表且不告警", () => {
 		writeWritable([]);
 		expect(loadSandboxConfig().extraWritableDirs).toEqual([]);
 		expect(warnings).toEqual([]);
 	});
-	it("sandbox.json 里的旧字段告警并忽略，新文件的值仍生效（Review Focus #3）", () => {
-		const legacyDir = join(dir, "legacy-extra");
-		const newDir = join(dir, "new-extra");
-		mkdirSync(legacyDir);
-		mkdirSync(newDir);
-		writeGlobal({ mode: "read-only", extraWritableDirs: [legacyDir] });
-		writeWritable([newDir]);
-		const cfg = loadSandboxConfig();
-		expect(cfg.mode).toBe("read-only");
-		expect(cfg.extraWritableDirs).toEqual([realpathSync.native(newDir)]);
-		const text = warned();
-		expect(text).toMatch(/ignoring/);
-		expect(text).toMatch(/moved to/);
-	});
-	it("项目级 sandbox-writable.json 静默忽略，即使全局文件缺失（Review Focus #4）", () => {
+	it("项目 settings 里的 extraWritableDirs 静默忽略，即使全局没有该字段", () => {
 		const projectExtra = join(dir, "project-extra");
 		mkdirSync(projectExtra);
-		writeProjectWritable([projectExtra]);
-		// 被测代码唯一可能读到项目层的路径是 process.cwd()：把 cwd 真的放到项目目录，
-		// 否则夹具与 cwd 永不相交，这条断言会变成装饰性的（变异不敏感）。
+		writeProject({ extraWritableDirs: [projectExtra] });
+		// 被测代码唯一可能读到项目层的另一条路径是 process.cwd()：把 cwd 真的放到项目目录，
+		// 同时显式注入 cwd，否则夹具与 cwd 永不相交，这条断言会变成装饰性的（变异不敏感）。
 		const prev = process.cwd();
 		try {
 			process.chdir(projectDir);
-			expect(loadSandboxConfig().extraWritableDirs).toEqual([]);
+			expect(loadSandboxConfig({ cwd: projectDir }).extraWritableDirs).toEqual([]);
 			expect(warnings).toEqual([]);
 		} finally {
 			process.chdir(prev);
@@ -322,7 +406,7 @@ describe("extraWritableDirs（独立文件 sandbox-writable.json）", () => {
 		writeWritable([agentDir]);
 		const cfg = loadSandboxConfig();
 		expect(cfg.extraWritableDirs).toEqual([realpathSync.native(agentDir)]);
-		expect(warned()).toMatch(/agent dir/);
+		expect(warned()).toMatch(/agent dir/u);
 	});
 });
 

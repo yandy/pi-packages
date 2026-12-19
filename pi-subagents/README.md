@@ -168,8 +168,8 @@ Send a steering message to a running agent.
 
 ## Model Tiers
 
-You can map capability tiers to concrete models in `subagents.json` and pass a configured
-tier name directly through the `subagent` tool's per-call `model` parameter. The parameter
+You can map capability tiers to concrete models under `extensionSettings.pi-subagents.modelTiers`
+and pass a configured tier name directly through the `subagent` tool's per-call `model` parameter. The parameter
 description lists the configured aliases alongside exact `provider/modelId` and fuzzy-name
 selection, and when at least one tier is configured the tool's guidelines add one line per
 configured tier — its intent, when to reach for it, and the exact value to pass — plus a rule to
@@ -182,16 +182,21 @@ model behind each tier stays in the parameter description only.
 | `standard` | Balanced default (sonnet class) | Everyday work that does not need the strongest model |
 | `advanced` | Most capable, most expensive (opus class) | Hard reasoning, large refactors, or work where a weaker model would fail |
 
-The mapping lives in `subagents.json` — `$PI_CODING_AGENT_DIR/subagents.json` (global, default `~/.pi/agent/subagents.json`) and
-`<cwd>/.pi/subagents.json` (project). The two layers merge **per tier**, so a project can
-override one tier without restating the others:
+The mapping lives in pi's `settings.json`: `$PI_CODING_AGENT_DIR/settings.json` (global, default
+`~/.pi/agent/settings.json`) and `<cwd>/.pi/settings.json` (project). The host merges the two
+layers recursively, so a project tier entry overrides only that tier without restating the others.
+Run `/reload` after editing `settings.json` in an active session:
 
 ```json
 {
-  "modelTiers": {
-    "fast": "deepseek-flash",
-    "standard": "deepseek-flash",
-    "advanced": "qwen3.8-max"
+  "extensionSettings": {
+    "pi-subagents": {
+      "modelTiers": {
+        "fast": "deepseek-flash",
+        "standard": "deepseek-flash",
+        "advanced": "qwen3.8-max"
+      }
+    }
   }
 }
 ```
@@ -216,7 +221,7 @@ model always wins over the call.
 
 | Command | Description |
 |---------|-------------|
-| `/subagents:settings` | Configure concurrency, turn limits, timeouts |
+| `/subagents:settings` | Show effective concurrency, turn, timeout, grace and tier settings (read-only) |
 | `/subagents:sessions` | View a subagent's session transcript |
 
 The session viewer renders the transcript read-only with Pi's own per-entry
@@ -237,20 +242,46 @@ value would snap a viewport you just left back down. A downward key that lands o
 
 Background agents are subject to a configurable concurrency limit (default: 4). Excess agents queue automatically. Foreground agents bypass the queue.
 
-## Persistent Settings
+## Settings
 
-Settings set via `/subagents:settings` persist in `<cwd>/.pi/subagents.json` (project) and can be overridden globally in `$PI_CODING_AGENT_DIR/subagents.json` (default `~/.pi/agent/subagents.json`). The same files also hold the [`modelTiers`](#model-tiers) mapping; saving other settings preserves it.
+Subagent settings live under `extensionSettings.pi-subagents` in pi's `settings.json`:
 
-| Setting | Meaning |
-|---------|---------|
-| `maxConcurrent` | Background agents allowed to run at once |
-| `defaultMaxTurns` | Default max agentic turns (`0` = unlimited) |
-| `defaultTimeoutSeconds` | Default hard wall-clock timeout in seconds (`0` = unlimited; the settings file requires an integer in `0`–`86400`, out-of-range values are dropped) |
-| `graceTurns` | Turns allowed after the wrap-up steer |
+- Global: `$PI_CODING_AGENT_DIR/settings.json` (`~/.pi/agent/settings.json` by default)
+- Project: `<cwd>/.pi/settings.json`
+
+The host merges global and project settings before this extension reads them; project values
+override global values for the same field. Run `/reload` after editing `settings.json` in an active
+session. The `/subagents:settings` command only displays the effective values and configured
+[`modelTiers`](#model-tiers); it never writes files.
+
+```json
+{
+  "extensionSettings": {
+    "pi-subagents": {
+      "maxConcurrent": 4,
+      "defaultMaxTurns": 0,
+      "defaultTimeoutSeconds": 0,
+      "graceTurns": 5
+    }
+  }
+}
+```
+
+| Setting | Meaning | Validation |
+|---------|---------|------------|
+| `maxConcurrent` | Background agents allowed to run at once | Integer `1`–`1024`; default `4` |
+| `defaultMaxTurns` | Default max agentic turns (`0` = unlimited) | Integer `0`–`10000`; unset = unlimited |
+| `defaultTimeoutSeconds` | Default hard wall-clock timeout in seconds (`0` = unlimited) | Integer `0`–`86400`; unset = unlimited |
+| `graceTurns` | Turns allowed after the wrap-up steer | Integer `1`–`1000`; default `5` |
+
+Invalid fields are ignored individually, so one bad value does not discard valid settings. A missing
+or non-object `pi-subagents` section uses defaults; the host reports JSON syntax errors in
+`settings.json`. The old `subagents.json` files are no longer read; move their values into
+`extensionSettings.pi-subagents`.
 
 `defaultMaxTurns` / `defaultTimeoutSeconds` sit at the bottom of the precedence chain: agent frontmatter wins over the per-call parameter, which wins over these defaults.
 
-The `86400` ceiling only constrains the **settings file** (`sanitize` drops non-integers or values outside `0`–`86400`). The per-call `timeout` parameter only requires ≥ 1 and frontmatter only a non-negative integer; neither is capped.
+The ceilings above constrain only these extension settings. The per-call `timeout` parameter only requires ≥ 1 and frontmatter only a non-negative integer; neither is capped.
 
 ## Events
 
@@ -266,8 +297,7 @@ Agent-level events (state changes of one agent run):
 | `subagents:failed` | Agent errored, stopped, or aborted (also when aborting a queued agent) | **Background only** |
 | `subagents:steered` | Steering message sent | Running agents, foreground or background |
 | `subagents:compacted` | Agent session compacted | Background and foreground |
-| `subagents:settings_loaded` | Persisted settings applied | Once at extension load |
-| `subagents:settings_changed` | Settings mutation applied | Every settings write |
+| `subagents:settings_loaded` | Host settings snapshot applied | Once on the first `session_start` of each extension instance |
 
 Foreground runs never emit `completed` / `failed`: the `subagent` tool returns their result directly.
 Use a background agent when you need completion events.
@@ -346,13 +376,13 @@ This project is a friendly fork of [@gotgenes/pi-subagents](https://github.com/g
 
 ## UI surface
 
-Both slash commands and the running-agents widget call host UI primitives directly. The widget registers a **component factory**, which only TUI mode accepts; the commands use dialogs, which RPC forwards but the client may ignore:
+Both slash commands and the running-agents widget call host UI primitives directly. The widget registers a **component factory**, which only TUI mode accepts; the session viewer uses dialogs and overlays, which RPC forwards but the client may ignore; the settings command only sends a notification:
 
 | Method | Guard | Outside TUI (RPC / headless) |
 |---|---|---|
 | `setWidget(factory)` (running / finished agents widget) | none | RPC drops component factories silently, so the widget never appears. print / json have no UI at all |
 | `setStatus` (agents summary line) | none | Forwarded fire-and-forget; may be dropped |
-| `select` / `input` / `notify` (`/subagents:settings`) | none | Forwarded; no `timeout` is passed, so an unresponsive client keeps the command pending. print / json get no-op dialogs, so the menu exits silently |
+| `notify` (`/subagents:settings`) | none | RPC: best-effort / fire-and-forget; no client response is awaited. print / json: notify is a no-op, so `/subagents:settings` displays nothing |
 | `select` (`/subagents:sessions`) | none | Forwarded; no timeout |
 | `custom` (transcript overlay) | none | RPC returns `undefined` immediately: picking a session shows nothing. Same in print / json |
 

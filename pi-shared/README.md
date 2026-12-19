@@ -43,7 +43,7 @@ apart from the host adapter's per-platform memoization, none keeps cross-call st
 | Export | Contents |
 |--------|----------|
 | `@yandy0725/pi-shared/model` | `ModelDescriptor`, `formatModelRef()`, `formatModelList()`, `findBestModelMatch()` |
-| `@yandy0725/pi-shared/config` | `LayeredConfigSource<T>`, `loadLayeredConfig()` |
+| `@yandy0725/pi-shared/settings` | `EXTENSION_SETTINGS_ROOT`, `asRecord()`, `settingsSection()`, `SettingParser<T>`, `sanitizeFields()`, `asString()`, `asNonEmptyString()`, `asBoolean()`, `asFiniteNumber()`, `asInteger()`, `asStringArray()` |
 | `@yandy0725/pi-shared/notify-contract` | `NOTIFY_REQUEST`, `NotifyUrgency`, `NotifyRequest`, `parseNotifyRequest()` |
 | `@yandy0725/pi-shared/subagent-contract` | `SUBAGENT_CHILD_SPAWNING`, `SUBAGENT_CHILD_SESSION_CREATED`, `SUBAGENT_CHILD_COMPLETED`, `SUBAGENT_CHILD_DISPOSED`, `SUBAGENT_RECORD_CUSTOM_TYPE`, the event and record types, `parseChildSessionCreatedEvent()`, `parseChildDisposedEvent()`, `parseSubagentRecordData()` |
 | `@yandy0725/pi-shared/path-exec` | `PathCandidateOptions`, `enumeratePathCandidates()` |
@@ -65,27 +65,28 @@ Pure model-matching helpers with no host runtime imports and no cross-call state
 Provider/registry policy stays with the caller: available-model filtering, image-input
 filtering, exact `provider/id` lookups, and error wording are not part of this module.
 
-### `config`
+### `settings`
 
-Read skeleton for the two-layer JSON config every extension keeps: a global file at
-`<agentDir>/<filename>` and a project file at `<cwd>/<configDirName>/<filename>`.
+Extraction and field guards for the host-managed `settings.json` snapshot. The consumer obtains the
+snapshot from pi and passes it in; this module reads no files, imports no host package, merges no
+layers and keeps no cache or other cross-call state.
 
-- `loadLayeredConfig(source)` → merged `Partial<T>`
-- `LayeredConfigSource<T>`: `agentDir`, `cwd`, `configDirName` (required, no default), `filename`,
-  `sanitize(raw)`, optional `merge(global, project)`, optional `onInvalid({ layer, path, error })`
+- `EXTENSION_SETTINGS_ROOT` → `"extensionSettings"`
+- `settingsSection(settings, namespace)` → the raw namespace value, or `undefined` when the
+  settings/root is not an object or the namespace is absent. A present but malformed namespace is
+  returned as-is for package-specific validation.
+- `asRecord(value)` → the object itself for non-null, non-array objects, otherwise `undefined`.
+- `sanitizeFields(raw, parsers)` → `Partial<T>` with only the declared fields whose parser returned
+  a value. Non-record input yields `{}`; unknown source keys are ignored; `undefined` results are
+  omitted while valid falsy values such as `""`, `0` and `false` are retained.
+- guards: `asString` (empty string accepted), `asNonEmptyString` (blank strings rejected, input
+  returned untrimmed), `asBoolean`, `asFiniteNumber(value, { min })`,
+  `asInteger(value, { min, max })` (inclusive bounds), and `asStringArray` (every entry must be a
+  string).
 
-Behaviour:
-
-- a missing layer contributes `{}` and does not call `onInvalid`;
-- a layer that exists but cannot be read, parsed or sanitized contributes `{}` and reports through
-  `onInvalid` when provided;
-- the default merge is a shallow spread with project keys winning; supply `merge` for nested,
-  field-by-field or per-field-fallback semantics;
-- never throws for file/parse/sanitize failures, and keeps no state between calls.
-
-Boundary: the host directories (`getAgentDir()`, `CONFIG_DIR_NAME`), field validation, merge
-policy, warning output and caching stay with the caller. This module does not read environment
-variables, does not write files, and does not import host packages.
+The guards validate rather than coerce: wrong types, non-finite numbers, out-of-range numbers and
+arrays with a non-string entry return `undefined`. Defaults, namespace selection, nested parsing,
+error wording, warnings and when to re-read settings stay with the consumer.
 
 ### `notify-contract`
 

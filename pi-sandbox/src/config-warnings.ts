@@ -1,7 +1,7 @@
 /**
  * 配置加载告警的出口（2026-11-18 决策）。
  *
- * `sandbox.json` / `sandbox-writable.json` 在扩展 factory 顶部就被读取，那一刻还没有 `ctx`：
+ * global `settings.json` 的 `extensionSettings.pi-sandbox` 在扩展 factory 顶部就被读取，那一刻还没有 `ctx`：
  * 直接 `console.warn` 会把文字写到终端上，随后被 TUI 绘制覆盖——用户既看不到告警、界面也被
  * 弄脏（实测：`extraWritableDirs entry is not an existing directory: …` 一闪而过）。
  *

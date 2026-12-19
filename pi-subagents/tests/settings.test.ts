@@ -1,736 +1,241 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadSettings, persistToastFor, SettingsManager, saveSettings } from "../src/settings";
-import { captureWarn } from "./helpers/capture-warn";
-import { createSettingsDirs, type SettingsDirs } from "./helpers/tmp-settings-dirs";
+import { describe, expect, it, vi } from "vitest";
+import { loadSettings, SettingsManager } from "../src/settings";
 
-/**
- * Tests for persistent settings. Uses two tmp directories:
- * - `globalDir`: passed directly as agentDir. Simulates `~/.pi/agent/` — the global scope.
- * - `projectDir`: passed explicitly as cwd to load/save.
- *   Simulates the user's project root. Settings live at `<projectDir>/.pi/subagents.json`.
- */
-describe("settings persistence", () => {
-	let dirs: SettingsDirs;
-	let globalDir: string;
-	let projectDir: string;
-	let globalFile: () => string;
-	let projectFile: () => string;
-	let writeGlobal: (obj: unknown) => void;
-	let writeProject: (obj: unknown) => void;
+/** Wrap a raw `pi-subagents` namespace value in the host settings snapshot shape. */
+function snapshot(raw: unknown): unknown {
+	return { extensionSettings: { "pi-subagents": raw } };
+}
 
-	beforeEach(() => {
-		dirs = createSettingsDirs("subagents.json");
-		({ globalDir, projectDir, globalFile, projectFile, writeGlobal, writeProject } = dirs);
+describe("loadSettings", () => {
+	it("returns defaults when the namespace is absent", () => {
+		expect(loadSettings({})).toEqual({});
+		expect(loadSettings({ extensionSettings: {} })).toEqual({});
+		expect(loadSettings(snapshot(undefined))).toEqual({});
 	});
 
-	afterEach(() => {
-		dirs.dispose();
+	it("returns defaults when the settings root or namespace is not an object", () => {
+		expect(loadSettings(undefined)).toEqual({});
+		expect(loadSettings(null)).toEqual({});
+		expect(loadSettings([])).toEqual({});
+		expect(loadSettings("settings")).toEqual({});
+		expect(loadSettings({ extensionSettings: [] })).toEqual({});
+		expect(loadSettings(snapshot(null))).toEqual({});
+		expect(loadSettings(snapshot([]))).toEqual({});
+		expect(loadSettings(snapshot("settings"))).toEqual({});
+		expect(loadSettings(snapshot(42))).toEqual({});
 	});
 
-	it("loads from global when no project file", () => {
-		writeGlobal({ maxConcurrent: 16, graceTurns: 10 });
-		expect(loadSettings(globalDir, projectDir)).toEqual({ maxConcurrent: 16, graceTurns: 10 });
-	});
-
-	it("loads from project when no global file", () => {
-		writeProject({ maxConcurrent: 8 });
-		expect(loadSettings(globalDir, projectDir)).toEqual({ maxConcurrent: 8 });
-	});
-
-	it("merges global + project with project winning on conflicts", () => {
-		writeGlobal({ maxConcurrent: 16, graceTurns: 10 });
-		writeProject({ maxConcurrent: 4, defaultMaxTurns: 50 });
-		expect(loadSettings(globalDir, projectDir)).toEqual({
-			maxConcurrent: 4, // project wins
-			graceTurns: 10, // from global
-			defaultMaxTurns: 50, // from project only
-		});
-	});
-
-	it("round-trips values: saveSettings then loadSettings", () => {
-		const settings = {
-			maxConcurrent: 7,
-			defaultMaxTurns: 30,
-			graceTurns: 3,
+	it("accepts all numeric fields and modelTiers together", () => {
+		const raw = {
+			maxConcurrent: 16,
+			defaultMaxTurns: 50,
+			defaultTimeoutSeconds: 300,
+			graceTurns: 10,
+			modelTiers: { fast: "deepseek-flash", standard: "haiku", advanced: "qwen3.8-max" },
 		};
-		saveSettings(settings, projectDir);
-		expect(loadSettings(globalDir, projectDir)).toEqual(settings);
+		expect(loadSettings(snapshot(raw))).toEqual(raw);
 	});
 
-	it("saveSettings writes only to the project file; global is untouched", () => {
-		writeGlobal({ maxConcurrent: 16 });
-		saveSettings({ maxConcurrent: 2 }, projectDir);
-
-		// Project file contains the new value
-		expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual({ maxConcurrent: 2 });
-		// Global file unchanged
-		expect(JSON.parse(readFileSync(globalFile(), "utf-8"))).toEqual({ maxConcurrent: 16 });
-	});
-
-	it("saveSettings creates <cwd>/.pi/ when missing", () => {
-		expect(existsSync(join(projectDir, ".pi"))).toBe(false);
-		saveSettings({ maxConcurrent: 4 }, projectDir);
-		expect(existsSync(projectFile())).toBe(true);
-	});
-
-	it("round-trips defaultMaxTurns: 0 (unlimited marker)", () => {
-		saveSettings({ defaultMaxTurns: 0 }, projectDir);
-		expect(loadSettings(globalDir, projectDir)).toEqual({ defaultMaxTurns: 0 });
-	});
-
-	it("round-trips defaultTimeoutSeconds: 0 (unlimited marker)", () => {
-		saveSettings({ defaultTimeoutSeconds: 0 }, projectDir);
-		expect(loadSettings(globalDir, projectDir)).toEqual({ defaultTimeoutSeconds: 0 });
-	});
-
-	it("ignores unknown extra fields on load (forward-compat)", () => {
-		writeProject({ maxConcurrent: 2, futureField: "ignored" });
-		const loaded = loadSettings(globalDir, projectDir);
-		expect(loaded.maxConcurrent).toBe(2);
-		// Unknown fields are stripped by the sanitizer — old versions won't persist garbage
-		expect((loaded as Record<string, unknown>).futureField).toBeUndefined();
-	});
-
-	describe("malformed config warnings", () => {
-		it("warns with the original pi-subagents wording and keeps the other layer", () => {
-			writeGlobal({ maxConcurrent: 16 });
-			mkdirSync(join(projectDir, ".pi"), { recursive: true });
-			writeFileSync(projectFile(), "not json {{{{");
-			const warnings = captureWarn(() => {
-				expect(loadSettings(globalDir, projectDir)).toEqual({ maxConcurrent: 16 });
-			});
-			expect(warnings).toHaveLength(1);
-			expect(warnings[0]).toMatch(/^\[pi-subagents\] Ignoring malformed settings at /);
-			expect(warnings[0]).toContain(projectFile());
-		});
-
-		it("stays silent when both config files are missing", () => {
-			const warnings = captureWarn(() => {
-				expect(loadSettings(globalDir, projectDir)).toEqual({});
-			});
-			expect(warnings).toEqual([]);
+	it("ignores unknown fields", () => {
+		expect(loadSettings(snapshot({ maxConcurrent: 2, futureField: "ignored" }))).toEqual({
+			maxConcurrent: 2,
 		});
 	});
 
-	describe("sanitizer", () => {
-		it("drops maxConcurrent < 1", () => {
-			writeProject({ maxConcurrent: 0, graceTurns: 5 });
-			expect(loadSettings(globalDir, projectDir)).toEqual({ graceTurns: 5 });
+	it("keeps valid siblings when one field is invalid", () => {
+		expect(
+			loadSettings(
+				snapshot({
+					maxConcurrent: 4,
+					defaultMaxTurns: -5,
+					defaultTimeoutSeconds: 1.5,
+					graceTurns: 3,
+				}),
+			),
+		).toEqual({ maxConcurrent: 4, graceTurns: 3 });
+	});
+
+	describe("numeric ceilings and integer validation", () => {
+		it.each([1, 1024])("accepts maxConcurrent=%i", (value) => {
+			expect(loadSettings(snapshot({ maxConcurrent: value })).maxConcurrent).toBe(value);
 		});
 
-		it("accepts defaultTimeoutSeconds at the ceiling (86400) and drops 86401 / -1 / non-integer", () => {
-			writeProject({ defaultTimeoutSeconds: 86400 });
-			expect(loadSettings(globalDir, projectDir).defaultTimeoutSeconds).toBe(86400);
-			writeProject({ defaultTimeoutSeconds: 86401 });
-			expect(loadSettings(globalDir, projectDir).defaultTimeoutSeconds).toBeUndefined();
-			writeProject({ defaultTimeoutSeconds: -1 });
-			expect(loadSettings(globalDir, projectDir).defaultTimeoutSeconds).toBeUndefined();
-			writeProject({ defaultTimeoutSeconds: 1.5 });
-			expect(loadSettings(globalDir, projectDir).defaultTimeoutSeconds).toBeUndefined();
+		it.each([0, 1025, 3.5, "4", null, Number.NaN])("drops invalid maxConcurrent=%j", (value) => {
+			expect(loadSettings(snapshot({ maxConcurrent: value })).maxConcurrent).toBeUndefined();
 		});
 
-		it("drops non-integer maxConcurrent (floats, NaN, strings)", () => {
-			writeProject({ maxConcurrent: 3.5 });
-			expect(loadSettings(globalDir, projectDir).maxConcurrent).toBeUndefined();
-			writeProject({ maxConcurrent: "four" });
-			expect(loadSettings(globalDir, projectDir).maxConcurrent).toBeUndefined();
-			writeProject({ maxConcurrent: null });
-			expect(loadSettings(globalDir, projectDir).maxConcurrent).toBeUndefined();
+		it.each([0, 10_000])("accepts defaultMaxTurns=%i", (value) => {
+			expect(loadSettings(snapshot({ defaultMaxTurns: value })).defaultMaxTurns).toBe(value);
 		});
 
-		it("accepts defaultMaxTurns: 0 (explicit unlimited)", () => {
-			writeProject({ defaultMaxTurns: 0 });
-			expect(loadSettings(globalDir, projectDir)).toEqual({ defaultMaxTurns: 0 });
+		it.each([-1, 10_001, 20.5, "20", null])("drops invalid defaultMaxTurns=%j", (value) => {
+			expect(loadSettings(snapshot({ defaultMaxTurns: value })).defaultMaxTurns).toBeUndefined();
 		});
 
-		it("drops negative defaultMaxTurns", () => {
-			writeProject({ defaultMaxTurns: -1 });
-			expect(loadSettings(globalDir, projectDir)).toEqual({});
+		it.each([0, 86_400])("accepts defaultTimeoutSeconds=%i", (value) => {
+			expect(loadSettings(snapshot({ defaultTimeoutSeconds: value })).defaultTimeoutSeconds).toBe(value);
 		});
 
-		it("drops graceTurns < 1", () => {
-			writeProject({ graceTurns: 0 });
-			expect(loadSettings(globalDir, projectDir)).toEqual({});
+		it.each([-1, 86_401, 300.5, "300", null])("drops invalid defaultTimeoutSeconds=%j", (value) => {
+			expect(loadSettings(snapshot({ defaultTimeoutSeconds: value })).defaultTimeoutSeconds).toBeUndefined();
 		});
 
-		it("returns {} when the JSON root is not an object (array, string, null)", () => {
-			mkdirSync(join(projectDir, ".pi"), { recursive: true });
-			writeFileSync(projectFile(), '["not", "an", "object"]');
-			expect(loadSettings(globalDir, projectDir)).toEqual({});
-			writeFileSync(projectFile(), '"just a string"');
-			expect(loadSettings(globalDir, projectDir)).toEqual({});
-			writeFileSync(projectFile(), "null");
-			expect(loadSettings(globalDir, projectDir)).toEqual({});
+		it.each([1, 1_000])("accepts graceTurns=%i", (value) => {
+			expect(loadSettings(snapshot({ graceTurns: value })).graceTurns).toBe(value);
 		});
 
-		it("keeps valid fields while dropping invalid siblings", () => {
-			writeProject({
-				maxConcurrent: 4, // ok
-				defaultMaxTurns: -5, // dropped
-				graceTurns: 3, // ok
-			});
-			expect(loadSettings(globalDir, projectDir)).toEqual({ maxConcurrent: 4, graceTurns: 3 });
+		it.each([0, 1_001, 3.5, "3", null])("drops invalid graceTurns=%j", (value) => {
+			expect(loadSettings(snapshot({ graceTurns: value })).graceTurns).toBeUndefined();
 		});
-
-		it("accepts values at the ceiling (maxConcurrent=1024, defaultMaxTurns=10000, graceTurns=1000)", () => {
-			writeProject({ maxConcurrent: 1024, defaultMaxTurns: 10_000, graceTurns: 1_000 });
-			expect(loadSettings(globalDir, projectDir)).toEqual({
-				maxConcurrent: 1024,
-				defaultMaxTurns: 10_000,
-				graceTurns: 1_000,
-			});
-		});
-
-		it("drops values above the ceiling", () => {
-			writeProject({ maxConcurrent: 1025 });
-			expect(loadSettings(globalDir, projectDir).maxConcurrent).toBeUndefined();
-			writeProject({ defaultMaxTurns: 10_001 });
-			expect(loadSettings(globalDir, projectDir).defaultMaxTurns).toBeUndefined();
-			writeProject({ graceTurns: 1_001 });
-			expect(loadSettings(globalDir, projectDir).graceTurns).toBeUndefined();
-		});
-
 	});
 
 	describe("modelTiers", () => {
-		it("loads the tier map from the project file", () => {
-			writeProject({ modelTiers: { fast: "deepseek-flash", advanced: "qwen3.8-max" } });
-			expect(loadSettings(globalDir, projectDir).modelTiers).toEqual({
-				fast: "deepseek-flash",
-				advanced: "qwen3.8-max",
-			});
+		it("keeps only known tiers with non-empty trimmed strings", () => {
+			expect(
+				loadSettings(
+					snapshot({
+						modelTiers: {
+							fast: "  deepseek-flash  ",
+							standard: 42,
+							advanced: "   ",
+							turbo: "nonexistent",
+						},
+					}),
+				).modelTiers,
+			).toEqual({ fast: "deepseek-flash" });
 		});
 
-		it("merges tiers per tier — project overrides only the tiers it defines", () => {
-			writeGlobal({ modelTiers: { fast: "g-flash", standard: "g-sonnet", advanced: "g-opus" } });
-			writeProject({ modelTiers: { advanced: "p-opus" } });
-			expect(loadSettings(globalDir, projectDir).modelTiers).toEqual({
-				fast: "g-flash",
-				standard: "g-sonnet",
-				advanced: "p-opus",
-			});
-		});
-
-		it("keeps global tiers when the project file does not define any", () => {
-			writeGlobal({ modelTiers: { fast: "g-flash" }, maxConcurrent: 9 });
-			writeProject({ maxConcurrent: 2 });
-			expect(loadSettings(globalDir, projectDir).modelTiers).toEqual({ fast: "g-flash" });
-		});
-
-		it("ignores unknown tier names", () => {
-			writeProject({ modelTiers: { fast: "deepseek-flash", turbo: "nonexistent" } });
-			expect(loadSettings(globalDir, projectDir).modelTiers).toEqual({ fast: "deepseek-flash" });
-		});
-
-		it("drops non-string and blank model values", () => {
-			writeProject({ modelTiers: { fast: 42, standard: "   ", advanced: "ok-model" } });
-			expect(loadSettings(globalDir, projectDir).modelTiers).toEqual({ advanced: "ok-model" });
-		});
-
-		it("trims configured model values", () => {
-			writeProject({ modelTiers: { fast: "  deepseek-flash  " } });
-			expect(loadSettings(globalDir, projectDir).modelTiers).toEqual({ fast: "deepseek-flash" });
+		it("accepts all three known tiers", () => {
+			const modelTiers = { fast: "flash", standard: "sonnet", advanced: "opus" };
+			expect(loadSettings(snapshot({ modelTiers })).modelTiers).toEqual(modelTiers);
 		});
 
 		it("drops modelTiers that is not a plain object", () => {
-			writeProject({ modelTiers: ["fast"] });
-			expect(loadSettings(globalDir, projectDir).modelTiers).toBeUndefined();
-			writeProject({ modelTiers: "fast" });
-			expect(loadSettings(globalDir, projectDir).modelTiers).toBeUndefined();
+			expect(loadSettings(snapshot({ modelTiers: ["fast"] })).modelTiers).toBeUndefined();
+			expect(loadSettings(snapshot({ modelTiers: "fast" })).modelTiers).toBeUndefined();
+			expect(loadSettings(snapshot({ modelTiers: null })).modelTiers).toBeUndefined();
 		});
 
 		it("omits an empty tier map", () => {
-			writeProject({ modelTiers: {} });
-			expect(loadSettings(globalDir, projectDir).modelTiers).toBeUndefined();
-		});
-	});
-
-	describe("save result + corrupt-file warning", () => {
-		it("saveSettings returns true on success", () => {
-			expect(saveSettings({ maxConcurrent: 2 }, projectDir)).toBe(true);
-			expect(JSON.parse(readFileSync(projectFile(), "utf-8"))).toEqual({ maxConcurrent: 2 });
-		});
-
-		it("saveSettings returns false when the target dir cannot be created", () => {
-			// Place a regular file inside a unique tmp directory where the parent of the
-			// settings file would go — mkdirSync + writeFileSync both fail with ENOTDIR / EEXIST.
-			const parent = mkdtempSync(join(tmpdir(), "pi-settings-notdir-"));
-			const filePosingAsCwd = join(parent, "blocker");
-			writeFileSync(filePosingAsCwd, "");
-			try {
-				expect(saveSettings({ maxConcurrent: 1 }, filePosingAsCwd)).toBe(false);
-			} finally {
-				rmSync(parent, { recursive: true, force: true });
-			}
-		});
-	});
-
-	describe("persistToastFor", () => {
-		it("returns info-level toast with the plain message on success", () => {
-			expect(persistToastFor("Max concurrency set to 7", true)).toEqual({
-				message: "Max concurrency set to 7",
-				level: "info",
-			});
-		});
-
-		it("returns warning-level toast with session-only suffix on failure", () => {
-			expect(persistToastFor("Max concurrency set to 7", false)).toEqual({
-				message: "Max concurrency set to 7 (session only; failed to persist)",
-				level: "warning",
-			});
+			expect(loadSettings(snapshot({ modelTiers: {} })).modelTiers).toBeUndefined();
+			expect(loadSettings(snapshot({ modelTiers: { fast: "   " } })).modelTiers).toBeUndefined();
 		});
 	});
 });
 
 describe("SettingsManager", () => {
-	describe("constructor defaults", () => {
-		it("defaults to defaultMaxTurns: undefined (unlimited)", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			expect(sm.defaultMaxTurns).toBeUndefined();
-		});
+	function makeManager(onMaxConcurrentChanged?: () => void) {
+		const emit = vi.fn();
+		const manager = new SettingsManager({ emit, onMaxConcurrentChanged });
+		return { emit, manager };
+	}
 
-		it("defaults to graceTurns: 5", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			expect(sm.graceTurns).toBe(5);
-		});
-
-		it("defaults to maxConcurrent: 4", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			expect(sm.maxConcurrent).toBe(4);
-		});
+	it("starts with operational defaults and no tiers", () => {
+		const { manager } = makeManager();
+		expect(manager.maxConcurrent).toBe(4);
+		expect(manager.defaultMaxTurns).toBeUndefined();
+		expect(manager.defaultTimeoutSeconds).toBeUndefined();
+		expect(manager.graceTurns).toBe(5);
+		expect(manager.modelTiers).toEqual({});
 	});
 
-	describe("defaultMaxTurns setter normalization", () => {
-		it("stores a positive value as-is", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.defaultMaxTurns = 10;
-			expect(sm.defaultMaxTurns).toBe(10);
+	describe("normalization", () => {
+		it("maps 0 and undefined defaultMaxTurns to unlimited and clamps negative values to 1", () => {
+			const { manager } = makeManager();
+			manager.defaultMaxTurns = 10;
+			expect(manager.defaultMaxTurns).toBe(10);
+			manager.defaultMaxTurns = 0;
+			expect(manager.defaultMaxTurns).toBeUndefined();
+			manager.defaultMaxTurns = 10;
+			manager.defaultMaxTurns = undefined;
+			expect(manager.defaultMaxTurns).toBeUndefined();
+			manager.defaultMaxTurns = -5;
+			expect(manager.defaultMaxTurns).toBe(1);
 		});
 
-		it("maps 0 to undefined (unlimited)", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.defaultMaxTurns = 10;
-			sm.defaultMaxTurns = 0;
-			expect(sm.defaultMaxTurns).toBeUndefined();
+		it("maps 0 and undefined defaultTimeoutSeconds to unlimited and clamps negative values to 1", () => {
+			const { manager } = makeManager();
+			manager.defaultTimeoutSeconds = 300;
+			expect(manager.defaultTimeoutSeconds).toBe(300);
+			manager.defaultTimeoutSeconds = 0;
+			expect(manager.defaultTimeoutSeconds).toBeUndefined();
+			manager.defaultTimeoutSeconds = 300;
+			manager.defaultTimeoutSeconds = undefined;
+			expect(manager.defaultTimeoutSeconds).toBeUndefined();
+			manager.defaultTimeoutSeconds = -5;
+			expect(manager.defaultTimeoutSeconds).toBe(1);
 		});
 
-		it("maps undefined to undefined", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.defaultMaxTurns = 10;
-			sm.defaultMaxTurns = undefined;
-			expect(sm.defaultMaxTurns).toBeUndefined();
+		it("clamps graceTurns and maxConcurrent to at least 1", () => {
+			const { manager } = makeManager();
+			manager.graceTurns = 0;
+			manager.maxConcurrent = 0;
+			expect(manager.graceTurns).toBe(1);
+			expect(manager.maxConcurrent).toBe(1);
 		});
-
-		it("clamps values below 1 (but not 0) to 1", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.defaultMaxTurns = -5;
-			expect(sm.defaultMaxTurns).toBe(1);
-		});
-	});
-
-	describe("graceTurns setter normalization", () => {
-		it("stores a positive value as-is", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.graceTurns = 10;
-			expect(sm.graceTurns).toBe(10);
-		});
-
-		it("clamps 0 to 1", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.graceTurns = 0;
-			expect(sm.graceTurns).toBe(1);
-		});
-
-	});
-
-	describe("maxConcurrent setter normalization", () => {
-		it("stores a positive value as-is", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.maxConcurrent = 8;
-			expect(sm.maxConcurrent).toBe(8);
-		});
-
-		it("clamps 0 to 1", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.maxConcurrent = 0;
-			expect(sm.maxConcurrent).toBe(1);
-		});
-
 	});
 
 	describe("load()", () => {
-		let globalDir: string;
-		let projectDir: string;
+		it("applies numeric settings and tier mappings", () => {
+			const { manager } = makeManager();
+			const loaded = manager.load(
+				snapshot({
+					maxConcurrent: 8,
+					defaultMaxTurns: 50,
+					defaultTimeoutSeconds: 300,
+					graceTurns: 7,
+					modelTiers: { fast: "flash", advanced: "opus" },
+				}),
+			);
 
-		beforeEach(() => {
-			globalDir = mkdtempSync(join(tmpdir(), "pi-sm-global-"));
-			projectDir = mkdtempSync(join(tmpdir(), "pi-sm-project-"));
+			expect(loaded).toEqual({
+				maxConcurrent: 8,
+				defaultMaxTurns: 50,
+				defaultTimeoutSeconds: 300,
+				graceTurns: 7,
+				modelTiers: { fast: "flash", advanced: "opus" },
+			});
+			expect(manager.maxConcurrent).toBe(8);
+			expect(manager.defaultMaxTurns).toBe(50);
+			expect(manager.defaultTimeoutSeconds).toBe(300);
+			expect(manager.graceTurns).toBe(7);
+			expect(manager.modelTiers).toEqual({ fast: "flash", advanced: "opus" });
 		});
 
-		afterEach(() => {
-			rmSync(globalDir, { recursive: true, force: true });
-			rmSync(projectDir, { recursive: true, force: true });
+		it("invokes onMaxConcurrentChanged once when maxConcurrent is present", () => {
+			const onMaxConcurrentChanged = vi.fn();
+			const { manager } = makeManager(onMaxConcurrentChanged);
+
+			manager.load(snapshot({ maxConcurrent: 8 }));
+
+			expect(onMaxConcurrentChanged).toHaveBeenCalledTimes(1);
 		});
 
-		it("applies merged settings from disk to in-memory values", () => {
-			mkdirSync(join(projectDir, ".pi"), { recursive: true });
-			writeFileSync(join(projectDir, ".pi", "subagents.json"), JSON.stringify({ graceTurns: 7, maxConcurrent: 8 }));
-			const emit = vi.fn();
-			const sm = new SettingsManager({ emit, cwd: projectDir, agentDir: globalDir });
-			sm.load();
-			expect(sm.graceTurns).toBe(7);
-			expect(sm.maxConcurrent).toBe(8);
-			expect(sm.defaultMaxTurns).toBeUndefined();
+		it("applies 0 turn and timeout values as unlimited", () => {
+			const { manager } = makeManager();
+			manager.load(snapshot({ defaultMaxTurns: 0, defaultTimeoutSeconds: 0 }));
+			expect(manager.defaultMaxTurns).toBeUndefined();
+			expect(manager.defaultTimeoutSeconds).toBeUndefined();
 		});
 
-		it("applies defaultMaxTurns from disk (0 → unlimited)", () => {
-			mkdirSync(join(projectDir, ".pi"), { recursive: true });
-			writeFileSync(join(projectDir, ".pi", "subagents.json"), JSON.stringify({ defaultMaxTurns: 0 }));
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: globalDir });
-			sm.load();
-			expect(sm.defaultMaxTurns).toBeUndefined();
+		it("emits subagents:settings_loaded once per call with the parsed settings", () => {
+			const { emit, manager } = makeManager();
+			const first = { graceTurns: 7 };
+			const second = { graceTurns: 9 };
+
+			expect(manager.load(snapshot(first))).toEqual(first);
+			expect(manager.load(snapshot(second))).toEqual(second);
+
+			expect(emit).toHaveBeenCalledTimes(2);
+			expect(emit).toHaveBeenNthCalledWith(1, "subagents:settings_loaded", { settings: first });
+			expect(emit).toHaveBeenNthCalledWith(2, "subagents:settings_loaded", { settings: second });
 		});
 
-		it("applies defaultMaxTurns: 50 from disk", () => {
-			mkdirSync(join(projectDir, ".pi"), { recursive: true });
-			writeFileSync(join(projectDir, ".pi", "subagents.json"), JSON.stringify({ defaultMaxTurns: 50 }));
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: globalDir });
-			sm.load();
-			expect(sm.defaultMaxTurns).toBe(50);
-		});
-
-		it("emits subagents:settings_loaded with merged settings", () => {
-			mkdirSync(join(projectDir, ".pi"), { recursive: true });
-			writeFileSync(join(projectDir, ".pi", "subagents.json"), JSON.stringify({ graceTurns: 7 }));
-			const emit = vi.fn();
-			const sm = new SettingsManager({ emit, cwd: projectDir, agentDir: globalDir });
-			sm.load();
-			expect(emit).toHaveBeenCalledTimes(1);
-			expect(emit).toHaveBeenCalledWith("subagents:settings_loaded", { settings: { graceTurns: 7 } });
-		});
-
-		it("returns the loaded settings object", () => {
-			mkdirSync(join(projectDir, ".pi"), { recursive: true });
-			writeFileSync(join(projectDir, ".pi", "subagents.json"), JSON.stringify({ maxConcurrent: 6 }));
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: globalDir });
-			const result = sm.load();
-			expect(result).toEqual({ maxConcurrent: 6 });
-		});
-
-		it("emits with empty settings when no files exist", () => {
-			const emit = vi.fn();
-			const sm = new SettingsManager({ emit, cwd: projectDir, agentDir: globalDir });
-			sm.load();
+		it("emits empty parsed settings when the namespace is absent", () => {
+			const { emit, manager } = makeManager();
+			expect(manager.load({})).toEqual({});
+			expect(emit).toHaveBeenCalledOnce();
 			expect(emit).toHaveBeenCalledWith("subagents:settings_loaded", { settings: {} });
 		});
 	});
-
-	describe("modelTiers", () => {
-		let dirs: SettingsDirs;
-
-		beforeEach(() => {
-			dirs = createSettingsDirs("subagents.json");
-		});
-
-		afterEach(() => {
-			dirs.dispose();
-		});
-
-		it("defaults to an empty map", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			expect(sm.modelTiers).toEqual({});
-		});
-
-		it("applies the merged tier map on load()", () => {
-			dirs.writeGlobal({ modelTiers: { fast: "g-flash", advanced: "g-opus" } });
-			dirs.writeProject({ modelTiers: { advanced: "p-opus" } });
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: dirs.projectDir, agentDir: dirs.globalDir });
-			sm.load();
-			expect(sm.modelTiers).toEqual({ fast: "g-flash", advanced: "p-opus" });
-		});
-
-		it("omits modelTiers from snapshot() when none are configured", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			expect(sm.snapshot()).toEqual({ maxConcurrent: 4, defaultMaxTurns: 0, defaultTimeoutSeconds: 0, graceTurns: 5 });
-		});
-
-		it("includes configured modelTiers in snapshot()", () => {
-			dirs.writeProject({ modelTiers: { fast: "deepseek-flash" }, maxConcurrent: 3 });
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: dirs.projectDir, agentDir: dirs.globalDir });
-			sm.load();
-			expect(sm.snapshot()).toEqual({
-				maxConcurrent: 3,
-				defaultMaxTurns: 0,
-				defaultTimeoutSeconds: 0,
-				graceTurns: 5,
-				modelTiers: { fast: "deepseek-flash" },
-			});
-		});
-
-		it("preserves hand-edited modelTiers when saving other settings", () => {
-			dirs.writeProject({ modelTiers: { fast: "deepseek-flash", advanced: "qwen3.8-max" }, maxConcurrent: 3 });
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: dirs.projectDir, agentDir: dirs.globalDir });
-			sm.load();
-			sm.applyDefaultMaxTurns(10);
-			const written = JSON.parse(readFileSync(dirs.projectFile(), "utf-8"));
-			expect(written.modelTiers).toEqual({ fast: "deepseek-flash", advanced: "qwen3.8-max" });
-			expect(written.defaultMaxTurns).toBe(10);
-		});
-	});
-
-	describe("snapshot()", () => {
-		it("returns default values before any changes", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			expect(sm.snapshot()).toEqual({ maxConcurrent: 4, defaultMaxTurns: 0, defaultTimeoutSeconds: 0, graceTurns: 5 });
-		});
-
-		it("reflects mutations: defaultMaxTurns undefined maps to 0 in snapshot", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.defaultMaxTurns = undefined;
-			sm.graceTurns = 3;
-			sm.maxConcurrent = 8;
-			expect(sm.snapshot()).toEqual({ maxConcurrent: 8, defaultMaxTurns: 0, defaultTimeoutSeconds: 0, graceTurns: 3 });
-		});
-
-		it("reflects a concrete defaultMaxTurns value", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.defaultMaxTurns = 20;
-			expect(sm.snapshot()).toEqual({ maxConcurrent: 4, defaultMaxTurns: 20, defaultTimeoutSeconds: 0, graceTurns: 5 });
-		});
-	});
-
-	describe("saveAndNotify()", () => {
-		let projectDir: string;
-
-		beforeEach(() => {
-			projectDir = mkdtempSync(join(tmpdir(), "pi-sm-save-"));
-		});
-
-		afterEach(() => {
-			rmSync(projectDir, { recursive: true, force: true });
-		});
-
-		it("persists snapshot to disk and returns info toast on success", () => {
-			const emit = vi.fn();
-			const sm = new SettingsManager({ emit, cwd: projectDir, agentDir: "/nonexistent" });
-			sm.maxConcurrent = 5;
-			const toast = sm.saveAndNotify("Max concurrency set to 5");
-			expect(toast).toEqual({ message: "Max concurrency set to 5", level: "info" });
-			const written = JSON.parse(readFileSync(join(projectDir, ".pi", "subagents.json"), "utf-8"));
-			expect(written).toEqual({ maxConcurrent: 5, defaultMaxTurns: 0, defaultTimeoutSeconds: 0, graceTurns: 5 });
-		});
-
-		it("emits subagents:settings_changed with persisted:true on success", () => {
-			const emit = vi.fn();
-			const sm = new SettingsManager({ emit, cwd: projectDir, agentDir: "/nonexistent" });
-			sm.graceTurns = 3;
-			sm.saveAndNotify("Grace turns set to 3");
-			expect(emit).toHaveBeenCalledWith("subagents:settings_changed", {
-				settings: { maxConcurrent: 4, defaultMaxTurns: 0, defaultTimeoutSeconds: 0, graceTurns: 3 },
-				persisted: true,
-			});
-		});
-
-		it("returns warning toast when persist fails", () => {
-			const parent = mkdtempSync(join(tmpdir(), "pi-sm-notdir-"));
-			const filePosingAsCwd = join(parent, "blocker");
-			writeFileSync(filePosingAsCwd, "");
-			try {
-				const sm = new SettingsManager({ emit: vi.fn(), cwd: filePosingAsCwd, agentDir: "/nonexistent" });
-				const toast = sm.saveAndNotify("Max concurrency set to 5");
-				expect(toast).toEqual({
-					message: "Max concurrency set to 5 (session only; failed to persist)",
-					level: "warning",
-				});
-			} finally {
-				rmSync(parent, { recursive: true, force: true });
-			}
-		});
-
-		it("emits subagents:settings_changed with persisted:false on failure", () => {
-			const parent = mkdtempSync(join(tmpdir(), "pi-sm-notdir2-"));
-			const filePosingAsCwd = join(parent, "blocker");
-			writeFileSync(filePosingAsCwd, "");
-			const emit = vi.fn();
-			try {
-				const sm = new SettingsManager({ emit, cwd: filePosingAsCwd, agentDir: "/nonexistent" });
-				sm.saveAndNotify("something");
-				expect(emit).toHaveBeenCalledWith("subagents:settings_changed", {
-					settings: { maxConcurrent: 4, defaultMaxTurns: 0, defaultTimeoutSeconds: 0, graceTurns: 5 },
-					persisted: false,
-				});
-			} finally {
-				rmSync(parent, { recursive: true, force: true });
-			}
-		});
-	});
-
-	describe("applyMaxConcurrent()", () => {
-		let projectDir: string;
-
-		beforeEach(() => {
-			projectDir = mkdtempSync(join(tmpdir(), "pi-sm-apply-"));
-		});
-
-		afterEach(() => {
-			rmSync(projectDir, { recursive: true, force: true });
-		});
-
-		it("sets maxConcurrent, calls callback, persists, and returns info toast", () => {
-			const onChanged = vi.fn();
-			const sm = new SettingsManager({
-				emit: vi.fn(),
-				cwd: projectDir,
-				agentDir: "/nonexistent",
-				onMaxConcurrentChanged: onChanged,
-			});
-			const toast = sm.applyMaxConcurrent(8);
-			expect(sm.maxConcurrent).toBe(8);
-			expect(onChanged).toHaveBeenCalledOnce();
-			expect(toast).toEqual({ message: "Max concurrency set to 8", level: "info" });
-			const written = JSON.parse(readFileSync(join(projectDir, ".pi", "subagents.json"), "utf-8"));
-			expect(written.maxConcurrent).toBe(8);
-		});
-
-		it("normalizes 0 to 1 and reports the post-normalization value in the toast", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: "/nonexistent" });
-			const toast = sm.applyMaxConcurrent(0);
-			expect(sm.maxConcurrent).toBe(1);
-			expect(toast.message).toBe("Max concurrency set to 1");
-		});
-
-		it("works without a callback — no throw, still persists and returns toast", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: "/nonexistent" });
-			expect(() => sm.applyMaxConcurrent(6)).not.toThrow();
-			expect(sm.maxConcurrent).toBe(6);
-		});
-	});
-
-		describe("applyDefaultMaxTurns()", () => {
-		let projectDir: string;
-
-		beforeEach(() => {
-			projectDir = mkdtempSync(join(tmpdir(), "pi-sm-apply-dmt-"));
-		});
-
-		afterEach(() => {
-			rmSync(projectDir, { recursive: true, force: true });
-		});
-
-		it("sets to unlimited when 0 is passed and reports 'unlimited' in toast", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: "/nonexistent" });
-			const toast = sm.applyDefaultMaxTurns(0);
-			expect(sm.defaultMaxTurns).toBeUndefined();
-			expect(toast).toEqual({ message: "Default max turns set to unlimited", level: "info" });
-		});
-
-		it("sets to the given value and includes it in the toast", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: "/nonexistent" });
-			const toast = sm.applyDefaultMaxTurns(10);
-			expect(sm.defaultMaxTurns).toBe(10);
-			expect(toast.message).toBe("Default max turns set to 10");
-		});
-
-		it("does not call onMaxConcurrentChanged", () => {
-			const onChanged = vi.fn();
-			const sm = new SettingsManager({
-				emit: vi.fn(),
-				cwd: projectDir,
-				agentDir: "/nonexistent",
-				onMaxConcurrentChanged: onChanged,
-			});
-			sm.applyDefaultMaxTurns(5);
-			expect(onChanged).not.toHaveBeenCalled();
-		});
-	});
-
-	describe("defaultTimeoutSeconds setter normalization", () => {
-		it("stores a positive value as-is", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.defaultTimeoutSeconds = 300;
-			expect(sm.defaultTimeoutSeconds).toBe(300);
-		});
-
-		it("maps 0 to undefined (unlimited)", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.defaultTimeoutSeconds = 0;
-			expect(sm.defaultTimeoutSeconds).toBeUndefined();
-		});
-
-		it("clamps below 1 up to 1", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: "/tmp", agentDir: "/nonexistent" });
-			sm.defaultTimeoutSeconds = -5;
-			expect(sm.defaultTimeoutSeconds).toBe(1);
-		});
-	});
-
-	describe("applyDefaultTimeoutSeconds()", () => {
-		let projectDir: string;
-
-		beforeEach(() => {
-			projectDir = mkdtempSync(join(tmpdir(), "pi-sm-apply-dts-"));
-		});
-
-		afterEach(() => {
-			rmSync(projectDir, { recursive: true, force: true });
-		});
-
-		it("sets to unlimited when 0 is passed and reports 'unlimited' in toast", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: "/nonexistent" });
-			const toast = sm.applyDefaultTimeoutSeconds(0);
-			expect(sm.defaultTimeoutSeconds).toBeUndefined();
-			expect(toast).toEqual({ message: "Default timeout set to unlimited", level: "info" });
-			expect(sm.snapshot().defaultTimeoutSeconds).toBe(0);
-		});
-
-		it("sets to the given value, includes it in the toast, and snapshots it", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: "/nonexistent" });
-			const toast = sm.applyDefaultTimeoutSeconds(300);
-			expect(sm.defaultTimeoutSeconds).toBe(300);
-			expect(toast).toEqual({ message: "Default timeout set to 300s", level: "info" });
-			expect(sm.snapshot().defaultTimeoutSeconds).toBe(300);
-		});
-	});
-
-	describe("applyGraceTurns()", () => {
-		let projectDir: string;
-
-		beforeEach(() => {
-			projectDir = mkdtempSync(join(tmpdir(), "pi-sm-apply-gt-"));
-		});
-
-		afterEach(() => {
-			rmSync(projectDir, { recursive: true, force: true });
-		});
-
-		it("sets graceTurns and reports the post-normalization value in toast", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: "/nonexistent" });
-			const toast = sm.applyGraceTurns(3);
-			expect(sm.graceTurns).toBe(3);
-			expect(toast).toEqual({ message: "Grace turns set to 3", level: "info" });
-		});
-
-		it("normalizes 0 to 1 and reports the post-normalization value in toast", () => {
-			const sm = new SettingsManager({ emit: vi.fn(), cwd: projectDir, agentDir: "/nonexistent" });
-			const toast = sm.applyGraceTurns(0);
-			expect(sm.graceTurns).toBe(1);
-			expect(toast.message).toBe("Grace turns set to 1");
-		});
-
-		it("does not call onMaxConcurrentChanged", () => {
-			const onChanged = vi.fn();
-			const sm = new SettingsManager({
-				emit: vi.fn(),
-				cwd: projectDir,
-				agentDir: "/nonexistent",
-				onMaxConcurrentChanged: onChanged,
-			});
-			sm.applyGraceTurns(5);
-			expect(onChanged).not.toHaveBeenCalled();
-		});
-	});
-
 });

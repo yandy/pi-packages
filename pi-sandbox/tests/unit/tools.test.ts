@@ -1407,7 +1407,7 @@ describe("windows tool wiring", () => {
 		);
 	});
 
-	it("windows-acl: write/edit keep sandbox-writable.json dirs but are fenced out of built-in storage", async () => {
+	it("windows-acl: write/edit keep extraWritableDirs but are fenced out of built-in storage", async () => {
 		const manual = join(dir, "manual");
 		const builtin = join(dir, "builtin");
 		mkdirSync(manual);

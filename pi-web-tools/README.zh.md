@@ -40,21 +40,54 @@ pi -e ./index.ts
 | `DEEPSEEK_API_KEY` | DeepSeek API key，用于 websearch/webfetch 的 deepseek provider。也会自动从 pi 的 deepseek provider 配置解析 | — |
 | `ALIYUN_API_KEY` | 阿里云百炼 API key，用于 websearch 回退。也会自动从 pi 的 aliyun provider 配置解析 | — |
 
-### 配置文件（`web-tools.json`）
+### 在 `settings.json` 中配置默认 provider
 
-可选：为每个工具固定默认 provider。全局：`<agent-dir>/web-tools.json`；项目：`<cwd>/.pi/web-tools.json`（项目按段覆盖全局）。
+可选：在 `extensionSettings.pi-web-tools` 下为每个工具固定默认 provider：
+
+- 全局：`$PI_CODING_AGENT_DIR/settings.json`（默认 `~/.pi/agent/settings.json`）
+- 项目：`<cwd>/.pi/settings.json`
+
+全局示例：
 
 ```json
 {
-	"websearch": { "provider": "deepseek" },
-	"webfetch": { "provider": "deepseek" }
+	"extensionSettings": {
+		"pi-web-tools": {
+			"websearch": { "provider": "exa" },
+			"webfetch": { "provider": "local" }
+		}
+	}
 }
 ```
 
+项目示例：
+
+```json
+{
+	"extensionSettings": {
+		"pi-web-tools": {
+			"websearch": { "provider": "aliyun" }
+		}
+	}
+}
+```
+
+宿主会先合并全局与项目设置，再交给扩展读取。按上面两个示例，生效的默认值是项目中的 `websearch.provider = "aliyun"`，以及从全局继承的 `webfetch.provider = "local"`。项目值覆盖同名字段，其他段和嵌套字段继续继承。在活动会话中手动修改 `settings.json` 后，运行 `/reload` 使其生效。
+
 - 合法值：`websearch` → `"exa" | "deepseek" | "aliyun"`；`webfetch` → `"local" | "deepseek"`。
-- 优先级：工具调用 `provider` 参数 > 配置文件 > 内置回退链。
-- 通过参数或配置指定的 provider 独占使用——失败不回退其他 provider。
-- 配置值非法会得到明确报错（指明文件与期望值列表）。
+- 优先级：工具调用 `provider` 参数 > 宿主合并后的 settings > 内置回退链。
+- 通过参数或 settings 指定的 provider 独占使用——失败不回退其他 provider。
+- 非法 provider 字符串会在对应工具执行时产生明确报错，指出 `extensionSettings.pi-web-tools.<tool>.provider` 与期望值列表。非字符串 provider 和结构畸形的段会被忽略。
+- `settings.json` 的 JSON 语法错误由宿主统一报告。设置快照或 `pi-web-tools` 命名空间缺失、结构畸形时，使用内置回退链。
+
+### 从 `web-tools.json` 迁移
+
+旧的全局/项目 `web-tools.json` 不再被读取。请把其中的 provider 值迁移到对应的 settings 字段：
+
+| 旧 `web-tools.json` 字段 | 新 settings 字段 |
+|---|---|
+| `websearch.provider` | `extensionSettings.pi-web-tools.websearch.provider` |
+| `webfetch.provider` | `extensionSettings.pi-web-tools.webfetch.provider` |
 
 ## 工具参考
 
@@ -100,7 +133,7 @@ pi -e ./index.ts
 - **Local**（默认首选）— 直接 HTTP GET，按上节所述做抽取与转换。
 - **DeepSeek**（回退）— [DeepSeek Fetch API](https://api-docs.deepseek.com/zh-cn/guides/search)，服务端抓取并返回 Markdown。能处理 local 搞不定的 JS 渲染页。需要 `DEEPSEEK_API_KEY` 环境变量或在 pi 中配置 `deepseek` provider。按成功请求计费（5元/1000次；失败不计费）。
 
-回落触发条件（仅链式模式）：local 硬失败（网络错误/超时/非 2xx），或 local 内容薄（有效文本 < 200 字符）；若 DeepSeek 也失败，则返回 local 原结果。DeepSeek 这一腿需要 key，且只对 `format: "markdown"` 生效。二进制响应与未知 `format` 值永不回落——换 provider 也拿不到文本。显式指定 `provider`（参数或配置）时独占使用——唯一例外：`provider: "deepseek"` + `format: "origin"` 自动走 local。
+回落触发条件（仅链式模式）：local 硬失败（网络错误/超时/非 2xx），或 local 内容薄（有效文本 < 200 字符）；若 DeepSeek 也失败，则返回 local 原结果。DeepSeek 这一腿需要 key，且只对 `format: "markdown"` 生效。二进制响应与未知 `format` 值永不回落——换 provider 也拿不到文本。显式指定 `provider`（参数或 settings）时独占使用——唯一例外：`provider: "deepseek"` + `format: "origin"` 自动走 local。
 
 ## 开发
 

@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { VisionConfig } from "./config.js";
 import type { DecodedImage } from "./image.js";
-import { resolveModel, type VisionModelRegistry } from "./model-resolver.js";
+import { resolveModel, VISION_MODEL_NOT_CONFIGURED_MESSAGE, type VisionModelRegistry } from "./model-resolver.js";
 import type { ThinkLevelOptions } from "./think-level.js";
 
 export type CompleteFn = (
@@ -41,7 +41,10 @@ export type ResolveResult = { ok: true; model: Model<any> } | { ok: false; error
  */
 export function resolveVisionModel(registry: VisionModelRegistry, config: VisionConfig): ResolveResult {
 	if (!config.model?.trim()) {
-		return { ok: false, error: "Vision model not configured. Run: /vision config model <m>" };
+		return {
+			ok: false,
+			error: VISION_MODEL_NOT_CONFIGURED_MESSAGE,
+		};
 	}
 	const resolved = resolveModel(config.model, registry);
 	if (typeof resolved === "string") return { ok: false, error: resolved };

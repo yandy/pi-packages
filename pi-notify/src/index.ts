@@ -14,12 +14,19 @@ const ACTIVE_AGENT_RE = /<active_agent\s+name="[^"]+"\s*\/>/;
  */
 const AUTOMATIC_TURN = "custom";
 
+const RUNTIME_NOT_INITIALIZED_PREFIX = "Extension runtime not initialized";
+
+/** The host exposes action methods during loading, but calls to them throw until runtime binding. */
+function isRuntimeNotInitialized(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
+	return message?.startsWith(RUNTIME_NOT_INITIALIZED_PREFIX) ?? false;
+}
+
 type DeliveryRequest = Omit<NotifyRequest, "urgency"> & { urgency?: string };
 
 export default function (
 	pi: ExtensionAPI,
 	deps?: {
-		env?: NodeJS.ProcessEnv;
 		createNotifier?: typeof createNotifier;
 		now?: () => number;
 		pid?: number;
@@ -30,7 +37,10 @@ export default function (
 	const pid = deps?.pid ?? process.pid;
 	const platform = deps?.platform ?? detectHost().platform;
 	const makeNotifier = deps?.createNotifier ?? createNotifier;
-	let config: NotifyConfig = loadConfig(deps?.env, platform);
+	// Factory execution predates runtime binding, so start from defaults and load the host
+	// snapshot on session_start or the first event that can read it.
+	let config: NotifyConfig = loadConfig(undefined, platform);
+	let settingsLoaded = false;
 	let notifier: Notifier | undefined;
 	let enabled = config.enabled;
 	let runStartedAt: number | undefined;
@@ -38,6 +48,37 @@ export default function (
 	let runOrigin: "user" | "custom" | undefined;
 	let currentCtx: ExtensionContext | undefined;
 	let sessionClosed = false;
+
+	const applyConfig = (next: NotifyConfig): void => {
+		config = next;
+		notifier = undefined;
+		enabled = next.enabled;
+	};
+
+	/** Retry once per early event until the host settings action becomes available. */
+	const loadAvailableSettings = (): void => {
+		if (settingsLoaded) return;
+		let settings: unknown;
+		try {
+			settings = pi.getSettings();
+		} catch (error) {
+			if (isRuntimeNotInitialized(error)) return;
+			throw error;
+		}
+		// Keep parsing outside the try: malformed settings fall back field-by-field and must not
+		// be mistaken for the unavailable-runtime error.
+		applyConfig(loadConfig(settings, platform));
+		settingsLoaded = true;
+	};
+
+	const getSessionName = (): string | undefined => {
+		try {
+			return pi.getSessionName?.();
+		} catch (error) {
+			if (isRuntimeNotInitialized(error)) return undefined;
+			throw error;
+		}
+	};
 
 	const isActiveAgentSession = (ctx: ExtensionContext): boolean => {
 		activeAgentSession ??= ACTIVE_AGENT_RE.test(ctx.getSystemPrompt());
@@ -54,10 +95,11 @@ export default function (
 	};
 
 	const deliver = (request: DeliveryRequest, eventCtx?: ExtensionContext): void => {
-		if (sessionClosed || !enabled) return;
+		if (sessionClosed) return;
+		if (!enabled) return;
 		const ctx = eventCtx ?? currentCtx;
 		ensure(ctx);
-		const sessionName = pi.getSessionName?.();
+		const sessionName = getSessionName();
 		const cwd = ctx?.cwd ?? process.cwd();
 		notifier?.notify({
 			title: `${instanceName(sessionName, cwd)} · ${request.title}`,
@@ -68,7 +110,9 @@ export default function (
 
 	pi.events.on(NOTIFY_REQUEST, (data) => {
 		const request = parseNotifyRequest(data);
-		if (request) deliver(request);
+		if (!request || sessionClosed) return;
+		loadAvailableSettings();
+		deliver(request);
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -76,9 +120,8 @@ export default function (
 		currentCtx = ctx;
 		activeAgentSession = ACTIVE_AGENT_RE.test(ctx.getSystemPrompt());
 		runOrigin = undefined;
-		config = loadConfig(deps?.env, platform);
-		notifier = undefined;
-		enabled = config.enabled;
+		applyConfig(loadConfig(pi.getSettings(), platform));
+		settingsLoaded = true;
 		runStartedAt = undefined;
 	});
 
@@ -101,7 +144,9 @@ export default function (
 		runStartedAt = undefined;
 		runOrigin = undefined;
 		if (automaticRun || isActiveAgentSession(ctx)) return;
-		if (event.aborted || duration < config.minDurationMs) return;
+		if (event.aborted) return;
+		loadAvailableSettings();
+		if (duration < config.minDurationMs) return;
 		deliver(
 			{
 				title: `Finished · ${formatDuration(duration)}`,
@@ -115,6 +160,7 @@ export default function (
 	pi.registerCommand("notify", {
 		description: "Toggle desktop notifications for this pi instance",
 		handler: async (_args, ctx) => {
+			loadAvailableSettings();
 			ensure(ctx);
 			enabled = !enabled;
 			ctx.ui.notify(`Notifications ${enabled ? "enabled" : "disabled"}`, "info");

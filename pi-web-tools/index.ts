@@ -68,7 +68,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const deepseekApiKey = await ctx.modelRegistry.getApiKeyForProvider("deepseek").catch(() => undefined);
 				const aliyunApiKey = await ctx.modelRegistry.getApiKeyForProvider("aliyun").catch(() => undefined);
-				const { provider, error } = resolveProvider("websearch", p.provider, loadConfig(ctx.cwd));
+				const { provider, error } = resolveProvider("websearch", p.provider, loadConfig(pi.getSettings()));
 				if (error) {
 					return { content: [{ type: "text", text: `Search failed: ${error}` }], details: {}, isError: true };
 				}
@@ -152,7 +152,7 @@ export default function (pi: ExtensionAPI) {
 
 			try {
 				const deepseekApiKey = await ctx.modelRegistry.getApiKeyForProvider("deepseek").catch(() => undefined);
-				const { provider, error } = resolveProvider("webfetch", p.provider, loadConfig(ctx.cwd));
+				const { provider, error } = resolveProvider("webfetch", p.provider, loadConfig(pi.getSettings()));
 				if (error) {
 					return { content: [{ type: "text", text: `Fetch failed: ${error}` }], details: {}, isError: true };
 				}

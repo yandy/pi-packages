@@ -9,7 +9,7 @@
 - **模糊模型选择**：按名称（`"haiku"`、`"qwen vl"`）或精确 `provider/id` 配置视觉模型；只考虑支持图像输入的模型
 - **始终按调用方模型模态自动开关**：如果当前模型已支持图像输入，工具自动禁用；否则启用
 - **页脚指示器**（`👁 provider/model`），在工具激活且视觉模型已配置时可见
-- **无需 `/reload`**：配置更改即时生效
+- **配置位于 `settings.json`** 的 `extensionSettings.pi-vision-tools` 下；修改后执行 `/reload`
 
 ## 工作原理
 
@@ -46,30 +46,74 @@ pi install npm:@yandy0725/pi-vision-tools
 
 ## 配置
 
+### 设置项
+
+视觉配置位于 pi 的 settings 文件中的 `extensionSettings.pi-vision-tools`：
+
+- 全局：`$PI_CODING_AGENT_DIR/settings.json`（默认 `~/.pi/agent/settings.json`）
+- 项目：`<cwd>/.pi/settings.json`
+
+```json
+{
+  "extensionSettings": {
+    "pi-vision-tools": {
+      "model": "anthropic/claude-haiku-4-5",
+      "defaultThinkLevel": "high",
+      "compression": { "maxDim": 1568, "jpegQuality": 85 }
+    }
+  }
+}
+```
+
+所有字段均可选。宿主会先合并全局与项目设置，再交给 pi-vision-tools 读取；同名字段由项目值覆盖全局值。在活动会话中修改 `settings.json` 后，请执行 `/reload`。
+
+| 字段 | 默认值 | 说明 |
+|-------|---------|-------------|
+| `model` | 未设置 | 视觉模型：精确 `provider/id`（如 `openai/gpt-4o`）或模糊名（如 `haiku`、`qwen vl`）。必须是非空字符串 |
+| `defaultThinkLevel` | `off`（内置默认） | 默认 think level：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`。工具参数 `thinkLevel` 优先于它 |
+| `compression.maxDim` | `1568` | 最长边像素上限；1–10000 的整数 |
+| `compression.jpegQuality` | `85` | JPEG 质量；1–100 的整数 |
+
+非法字段会逐个忽略，单个错误值不会丢弃其余合法配置。`pi-vision-tools` 段缺失或形状错误时使用默认值；`settings.json` 的 JSON 语法错误由宿主报告。
+
 ### `/vision` 命令
 
 | 命令 | 功能 |
 |---------|------|
-| `/vision` 或 `/vision status` | 显示当前配置：解析后的 provider/model、默认 think level、工具是否激活、调用方模型是否支持视觉 |
-| `/vision config model <m>` | 设置视觉模型：精确 `provider/id`（如 `openai/gpt-4o`）或模糊名（如 `haiku`、`qwen vl`） |
-| `/vision config default-think-level <level>` | 设置默认 think level：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`。工具参数 `thinkLevel` 优先于它；非法值会被拒绝且不写盘 |
+| `/vision` 或 `/vision status` | 显示解析后的 provider/model、默认 think level、工具是否激活、调用方模型是否支持视觉 |
 
-配置持久化到 `~/.pi/agent/vision-tools.json`，即时生效——无需 `/reload`。
+`/vision config model ...` 与 `/vision config default-think-level ...` 已移除。该命令不再写入配置；已移除的子命令会返回用法提示，引导修改 `settings.json` 并执行 `/reload`。
 
 工具启停是自动的：调用方模型自带图像输入时 `describe_image` 会从工具列表中移除，否则启用——没有任何强制开关。
-老配置键（`enabled`、`defaultReasoning`）在加载时被忽略；升级后如需固定 think level，请重新设置一次。
+
+### 从 `vision-tools.json` 与 `PI_VISION_*` 迁移
+
+旧的 `~/.pi/agent/vision-tools.json` 文件以及 `PI_VISION_MAX_DIM` / `PI_VISION_JPEG_QUALITY` 环境变量不再读取。请把其中的值迁移到 `extensionSettings.pi-vision-tools`：
+
+| 旧来源 | 新字段 |
+|------------|-----------|
+| `vision-tools.json` 的 `model` | `model` |
+| `vision-tools.json` 的 `defaultThinkLevel` | `defaultThinkLevel` |
+| `PI_VISION_MAX_DIM` | `compression.maxDim`（JSON 数字） |
+| `PI_VISION_JPEG_QUALITY` | `compression.jpegQuality`（JSON 数字） |
+
+旧键 `enabled`、`defaultReasoning` 属于未知字段，会被忽略；启停始终自动，think level 配置键为 `defaultThinkLevel`。
 
 ### 模型选择
 
 `model` 可以填精确的 `provider/id`，也可以填模糊名。模糊匹配会对所有**可用且支持图像输入**的模型打分：精确 id > id/完整名包含 > 展示名包含 > 所有分词都出现。因此 `haiku`、`qwen vl`、`anthropic haiku` 都能解析到具体模型（前提是它已配置鉴权）。不支持图像输入的模型永远不会被选中；没有任何匹配时，报错会列出所有可用的视觉模型。
 
-`/vision status`、`/vision config model` 的确认信息和页脚指示器都显示**解析后**的 `provider/id`，所以用模糊名时你始终能看到它实际选了什么：
+`/vision status` 和页脚指示器都显示**解析后**的 `provider/id`，所以用模糊名时你始终能看到它实际选了什么：
 
 ```json
-{ "model": "haiku" }
+{
+  "extensionSettings": {
+    "pi-vision-tools": { "model": "haiku" }
+  }
+}
 ```
 
-配置只读取 `model` 与 `defaultThinkLevel` 两个字段——没有单独的 `provider` 配置。想锁定某个 provider 时把它写进值里：`"model": "anthropic/claude-haiku-4-5"`。
+没有单独的 `provider` 配置。想锁定某个 provider 时把它写进 `model` 值里：`"model": "anthropic/claude-haiku-4-5"`。
 
 ### 可选：sharp
 
@@ -79,14 +123,7 @@ pi install npm:@yandy0725/pi-vision-tools
 npm install sharp
 ```
 
-sharp 是可选的。没有它，图像将原样发送（不报错）。压缩会将最长边降采样至 ≤1568px，去除 alpha 通道，并转换为 JPEG 格式。
-
-#### 环境变量
-
-| 变量 | 默认值 | 说明 |
-|----------|---------|------|
-| `PI_VISION_MAX_DIM` | `1568` | 最长边像素上限（1–10000） |
-| `PI_VISION_JPEG_QUALITY` | `85` | JPEG 质量（1–100） |
+sharp 是可选的。没有它，图像将原样发送（不报错）。安装后，压缩会将最长边降采样至 `compression.maxDim`（默认 1568px）以内，去除 alpha 通道，并按 `compression.jpegQuality`（默认 85）转换为 JPEG。
 
 在任何调用中设置 `compress: false` 可跳过压缩，用于需要像素级精度的场景（读取坐标、检查微小 UI 元素）。
 
@@ -101,7 +138,7 @@ describe_image(image_path: string, prompt: string, compress?: boolean, thinkLeve
 | `image_path` | 是 | — | 文件路径、`data:` URL 或原始 base64（>100 字符） |
 | `prompt` | 是 | — | 给视觉模型的指令 |
 | `compress` | 否 | `true` | 发送前是否压缩；设为 `false` 以获取像素级精度 |
-| `thinkLevel` | 否 | `off` | think level：`off`、`minimal`、`low`、`medium`、`high`、`xhigh` |
+| `thinkLevel` | 否 | `defaultThinkLevel`，否则 `off` | think level：`off`、`minimal`、`low`、`medium`、`high`、`xhigh` |
 
 ### 示例工具调用
 
@@ -150,7 +187,7 @@ describe_image(image_path: string, prompt: string, compress?: boolean, thinkLeve
 | 方法 | 守卫 | 非 TUI（RPC / headless） |
 |---|---|---|
 | `setStatus`（底栏显示当前路由到的视觉模型） | `hasUI` | fire-and-forget 转发；客户端不处理状态更新就看不到标签 |
-| `notify`（`/vision` 命令反馈、用法错误） | 无 | fire-and-forget 转发，可能被丢弃；print / json 不产生输出 |
+| `notify`（`/vision` 状态与用法反馈） | 无 | fire-and-forget 转发，可能被丢弃；print / json 不产生输出 |
 
 ## 许可证
 

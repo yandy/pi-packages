@@ -32,7 +32,7 @@ bash 命令被包装进平台沙箱 runner 后在本地 spawn（**路径透明**
 
 ### Windows
 
-`windows-acl` runner 以 `WRITE_RESTRICTED` 受限令牌启动每条受限命令，并把令牌完整性级别降到 Low。`workspace-write` 下令牌还携带能力 SID，获得工作区与会话 temp 目录的写授权，两个根各自带可继承的 `NO_WRITE_UP` 标签。这两个目录是仅有的会获得授权与标签的目录：Windows 上内置工具存储不授予，sandbox-writable.json 中的目录只对 write/edit 工具可写。`read-only` 不授予任何写能力。强制是 **`partial`** 的——与参考实现相同，存在三处结构性缺口：
+`windows-acl` runner 以 `WRITE_RESTRICTED` 受限令牌启动每条受限命令，并把令牌完整性级别降到 Low。`workspace-write` 下令牌还携带能力 SID，获得工作区与会话 temp 目录的写授权，两个根各自带可继承的 `NO_WRITE_UP` 标签。这两个目录是仅有的会获得授权与标签的目录：Windows 上内置工具存储不授予，`extraWritableDirs` 中的目录只对 write/edit 工具可写。`read-only` 不授予任何写能力。强制是 **`partial`** 的——与参考实现相同，存在三处结构性缺口：
 
 - **NTFS 硬链接是文件对象别名**：工作区内被授权文件的硬链接在外部同样可写。可执行文件是例外：授权前，拥有多个硬链接且扩展名为 .exe、.com、.scr 或 .pif 的文件会获得 Medium 完整性标签，传播后立即再做一次修复遍历，因此在沙箱外以 Medium 运行，对受限命令只读（写入或替换需要提权）。受限命令删除这类文件在 Windows 10（19045）上被拒，在较新的构建（26xxx）上可以成功：删除经父目录（Low）的 `DELETE_CHILD` 权利放行。传播期间新建的硬链接只会在该次修复遍历前短暂为 Low；若暂时性豁免失败使它保持 Low，下一条受限命令会重试修复。具有多个硬链接的非可执行文件仍可通过外部别名写入
 - **读不受限**：与其他 runner 一致，受约束进程能读调用者可读的一切
@@ -48,7 +48,7 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 
 **`NUL` 在两种模式下都可写**——这是**设备自身的环境属性**（设备 DACL 授予 Everyone 读/写/执行），不是沙箱的能力授予，因此与令牌拿到哪些授权根无关。它只能通过设备拼法到达：`cmd` 的 `> NUL`，以及 Node 的 `\\.\NUL`。**相对路径** `NUL` 不是设备：libuv 构造 NT 路径时不做 Win32 设备名映射，因此 `writeFileSync('NUL', …)` 是子进程 cwd 下一个名为 `NUL` 的**普通文件**——在工作区内允许、在工作区外被拒，与其他文件名完全同等。
 
-**常驻的安全描述符改动。** 授权幂等，但不会自动撤销。Windows 上只有工作区与会话 temp 目录会获得授权与标签：`~/.pi/agent/sandbox-writable.json` 里列出的目录与检测到的内置工具存储根都不会留下常驻 ACE 或标签。pi 退出后，工作区上的能力 ACE、world `FILE_DELETE_CHILD` 拒绝项与 Low 强制标签仍然保留。若工作区不可授予（你无法改 ACL——没有 WRITE_DAC/WRITE_OWNER），受限命令 **fail-closed**，绝不降级裸跑。大型现有工作区的首次授权会递归传播描述符，可能明显延长当次命令；传播在独立 runner 进程中执行，后续命中精确匹配快路径。Low 标签会向**任何**以同一用户身份运行在 Low 完整性的进程放宽这些目录树；标签跟随文件对象，经硬链接扩散，并保留在打标期间被移出标签树的文件上。将根标签设回显式、不可继承的 Medium，会清除子对象继承的标签；[`/sandbox-release`](#释放工作区的沙箱改动) 会执行此操作，并在同一次操作中移除能力 ACE 与删除拒绝 ACE，因此传播也会清除子对象继承的 ACE。切回 `read-only` 会让能力 ACE 失效（该令牌不携带能力 SID），但不会移除它们。会话 temp 目录得到同样的授权，但它只随会话存在：会话结束时删除，ACE 与标签一并消失。每条模型发起的命令的 `TMP`、`TEMP`、`TMPDIR` 都被重写到该目录（见[会话 temp 目录](#会话-temp-目录)），因此共享的 `%TEMP%` 树自本版本起不再新增常驻改动。旧版本已经留在 `%TEMP%` 与工具存储上的常驻改动不会自动回收；下面的诊断技能可帮助定位，`/sandbox-release` 会移除本包的授权与标签。
+**常驻的安全描述符改动。** 授权幂等，但不会自动撤销。Windows 上只有工作区与会话 temp 目录会获得授权与标签：全局 `extraWritableDirs` 数组里列出的目录与检测到的内置工具存储根都不会留下常驻 ACE 或标签。pi 退出后，工作区上的能力 ACE、world `FILE_DELETE_CHILD` 拒绝项与 Low 强制标签仍然保留。若工作区不可授予（你无法改 ACL——没有 WRITE_DAC/WRITE_OWNER），受限命令 **fail-closed**，绝不降级裸跑。大型现有工作区的首次授权会递归传播描述符，可能明显延长当次命令；传播在独立 runner 进程中执行，后续命中精确匹配快路径。Low 标签会向**任何**以同一用户身份运行在 Low 完整性的进程放宽这些目录树；标签跟随文件对象，经硬链接扩散，并保留在打标期间被移出标签树的文件上。将根标签设回显式、不可继承的 Medium，会清除子对象继承的标签；[`/sandbox-release`](#释放工作区的沙箱改动) 会执行此操作，并在同一次操作中移除能力 ACE 与删除拒绝 ACE，因此传播也会清除子对象继承的 ACE。切回 `read-only` 会让能力 ACE 失效（该令牌不携带能力 SID），但不会移除它们。会话 temp 目录得到同样的授权，但它只随会话存在：会话结束时删除，ACE 与标签一并消失。每条模型发起的命令的 `TMP`、`TEMP`、`TMPDIR` 都被重写到该目录（见[会话 temp 目录](#会话-temp-目录)），因此共享的 `%TEMP%` 树自本版本起不再新增常驻改动。旧版本已经留在 `%TEMP%` 与工具存储上的常驻改动不会自动回收；下面的诊断技能可帮助定位，`/sandbox-release` 会移除本包的授权与标签。
 
 **拒绝分类只认英文消息文本。** 工具用来注入 `[sandbox: …]` 拒绝标记、提权提示与 denial 记账的方言，都是英文的 Win32 / `cmd` / PowerShell 消息文本，且只匹配子进程的 **stderr**。在本地化（如 zh-CN）的 Windows 上这些消息会被本地化：沙箱**仍然拒绝**访问（强制层与语言无关），但工具可能不会标注该拒绝，denial 快速通道也不会记账（主动提权仍可发起，受进程级限流约束）。看不到拒绝标记时按“分类缺口”而非“强制失效”处理。
 
@@ -67,7 +67,7 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 | 模式 | 文件效果 |
 |---|---|
 | `read-only` | 仅 `/dev/null` 可写 |
-| `workspace-write`（默认） | 工作目录 + 会话 temp 目录（`$TMPDIR`）+ 检测到的内置工具存储 + `sandbox-writable.json` 里的额外根可写，其余只读。Windows 上内置工具存储一律不可写，`sandbox-writable.json` 中的根只对 write/edit 可写 |
+| `workspace-write`（默认） | 工作目录 + 会话 temp 目录（`$TMPDIR`）+ 检测到的内置工具存储 + `extraWritableDirs` 里的额外根可写，其余只读。Windows 上内置工具存储一律不可写，`extraWritableDirs` 中的根只对 write/edit 可写 |
 | `danger-full-access` | 完全绕过沙箱（显式逃生门） |
 
 网络始终放行（不做网络隔离）。
@@ -113,21 +113,26 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 
 在初始审批选择前，实际显示 UI 的实例发出 `notify:request`，payload 为 `{ title: "Approval required", body: <审批标题>, urgency: "critical" }`。转发审批使用父实例的事件总线，不使用发起请求的子实例总线。可选的拒绝理由步骤不再发送。投递是 fire-and-forget，公告失败不改变审批控制流。
 
-**缓存/数据目录搬迁属于越界行为。** 工具的常驻规则要求模型不得为了绕开沙箱把全局缓存/数据目录搬进 workspace——无论是环境变量覆盖（`XDG_CACHE_HOME`、`HOME`、`UV_CACHE_DIR`、`npm_config_cache`、`PNPM_HOME` 等）、改缓存的 flag（`--cache-dir`、`--store-dir` 等）还是配置文件——正确做法是原样运行工具，包括提权重试也不得夹带搬迁：搬迁是无声的，它会消掉本可放行 denial 快速通道的那次拒绝，并直接绕过审批。这条政策目前仅停留在提示词层：pi-sandbox 不检测、也不拒绝这类命令，用户显式要求搬迁时仍然成立。常用工具由内置存储档案默认覆盖；其它自定义路径由**用户**加入 `~/.pi/agent/sandbox-writable.json`。模型仍不得自行迁移缓存/数据目录。
+**缓存/数据目录搬迁属于越界行为。** 工具的常驻规则要求模型不得为了绕开沙箱把全局缓存/数据目录搬进 workspace——无论是环境变量覆盖（`XDG_CACHE_HOME`、`HOME`、`UV_CACHE_DIR`、`npm_config_cache`、`PNPM_HOME` 等）、改缓存的 flag（`--cache-dir`、`--store-dir` 等）还是配置文件——正确做法是原样运行工具，包括提权重试也不得夹带搬迁：搬迁是无声的，它会消掉本可放行 denial 快速通道的那次拒绝，并直接绕过审批。这条政策目前仅停留在提示词层：pi-sandbox 不检测、也不拒绝这类命令，用户显式要求搬迁时仍然成立。常用工具由内置存储档案默认覆盖；其它自定义路径由**用户**加入全局 `extraWritableDirs` 数组。模型仍不得自行迁移缓存/数据目录。
 
 ## 配置
 
-读 agent 目录（`~/.pi/agent/`）下的两个文件：`sandbox.json` 管沙箱本身，`sandbox-writable.json` 管额外可写根。两者都是每个 pi 进程只读取一次（解析结果被缓存），改配置需重启 pi。项目级 `<项目>/.pi/sandbox.json` 与 `<项目>/.pi/sandbox-writable.json` 都被**静默忽略**——不解析、不校验、不告警（项目目录对受限模型可写，配置层留在那里等于把改写自己 `mode` / `runnerCommand` / 可写根的能力交给模型）。文件缺失/损坏与非法取值的回落行为不变；两个文件互相独立地失败——`sandbox-writable.json` 坏了绝不会改变 `mode` 或 runner 设置。
+只读取全局 `~/.pi/agent/settings.json` 中的 `extensionSettings.pi-sandbox` 命名空间。解析后的配置在单个扩展实例的生命周期内缓存，因此重启 pi 是确保改动生效的方式；不保证 `/reload` 会重建该缓存。项目 `.pi/settings.json` **不会为该命名空间加载，即使项目已被信任**：pi-sandbox 以禁用 project 层的方式读取全局设置（项目目录对受限模型可写，配置层留在那里等于把改写自己 `mode` / `runnerCommand` / 可写根的能力交给模型）。旧的 `~/.pi/agent/sandbox.json` 与 `~/.pi/agent/sandbox-writable.json` 会被静默忽略，不产生兼容性告警。
 
-`~/.pi/agent/sandbox.json`：
+`~/.pi/agent/settings.json`：
 
 ```json
 {
-  "mode": "workspace-write",
-  "runnerCommand": null,
-  "runnerFailureSignatures": null,
-  "probeTimeoutMs": 5000,
-  "toolStorage": true
+  "extensionSettings": {
+    "pi-sandbox": {
+      "mode": "workspace-write",
+      "runnerCommand": null,
+      "runnerFailureSignatures": null,
+      "probeTimeoutMs": 5000,
+      "toolStorage": true,
+      "extraWritableDirs": []
+    }
+  }
 }
 ```
 
@@ -138,14 +143,21 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 | `runnerFailureSignatures` | `null` | 自定义 runner 的失败诊断签名（非空单行） |
 | `probeTimeoutMs` | `5000` | runner 功能探测超时（正数） |
 | `toolStorage` | `true` | 是否检测并开放内置工具存储；`false` 全部关闭，非法值告警并回落默认。Windows 上忽略——显式设为 true 时，加载时会发出告警说明这一点 |
+| `extraWritableDirs` | `[]` | 额外可写目录路径；不是数组或数组含非字符串元素时整份告警并忽略 |
 
-`~/.pi/agent/sandbox-writable.json` 是裸的目录路径 JSON 数组——没有根 key——加一个根就是改一行：
+直接把自定义根加入同一个数组：
 
 ```json
-["~/.cache/uv", "~/.local/share/pnpm/store", "/srv/team-data"]
+{
+  "extensionSettings": {
+    "pi-sandbox": {
+      "extraWritableDirs": ["~/.cache/uv", "~/.local/share/pnpm/store", "/srv/team-data"]
+    }
+  }
+}
 ```
 
-额外可写根仅在 `workspace-write` 下、工作区与会话 temp 目录之外生效。Windows 上它们只对 write 和 edit 工具可写：受限命令在那里会被拒并进入提权流程。条目必须是绝对路径；`~` / `~/`（Win32 `~\`）展开到家目录，不支持 `~user`。非绝对路径、不存在、非目录的条目在加载时逐条告警并忽略；文件不是字符串数组（包括 JSON 非法）时整份告警并忽略，不产生任何额外可写根。文件缺失等于没有额外可写根，静默——与 `[]` 等价。`sandbox.json` 里的 `extraWritableDirs` 是 1.7.x 留下的旧写法：加载时告警并忽略——请把清单移到 `sandbox-writable.json`。
+额外可写根仅在 `workspace-write` 下、工作区与会话 temp 目录之外生效。Windows 上它们只对 write 和 edit 工具可写：受限命令在那里会被拒并进入提权流程。条目必须是绝对路径；`~` / `~/`（Win32 `~\`）展开到家目录，不支持 `~user`。非绝对路径、不存在、非目录的条目在加载时逐条告警并忽略。`extraWritableDirs` 不是字符串数组时整份告警并忽略，不产生任何额外可写根；缺省或 `[]` 表示没有额外可写根，静默。该列表与核心字段互相独立：它不会改变 `mode` 或 runner 设置；即使 `runnerCommand` / `runnerFailureSignatures` 配对错误或 `probeTimeoutMs` 非法导致核心配置回落默认，合法的可写根仍然生效。若宿主无法解析整个 `settings.json`，语法错误由宿主负责，pi-sandbox 只会拿不到该命名空间并使用默认值。
 
 配置告警不会直接写终端：配置在任何 UI 上下文出现之前就被读取，所以告警先入缓冲，由第一个带 UI 的会话送出——TUI 里它作为 `Warning: …` 行出现在对话区（而不是被界面盖掉），`-p` / JSON 模式则写到 stderr。
 
@@ -178,14 +190,14 @@ vcpkg cache 在 Windows 使用 `%LOCALAPPDATA%\vcpkg`，在 Linux/macOS 使用 `
 
 **全局安装仍会被拦截。** `uv tool install`、`uv pip install --system`、`pnpm add -g`、全局自更新、PATH 上的 bin/shim、用户配置与凭据均不因存储档案自动开放。显式 `uv python install` 创建全局可执行入口也不属于存储授权；Windows 的 PEP 514 注册表写入不是目录授权。pnpm 因项目位于其它卷宗而选择的 store，以及配置文件或 CLI 参数指定的自定义路径，仍需用户显式授权。vcpkg classic 的 `installed/` 和 Playwright 的系统 Chrome/Edge 安装目录不在自动授权内。`PLAYWRIGHT_BROWSERS_PATH=0` 选择包内 `.local-browsers`：workspace 内的包已被覆盖，workspace 外的包位置仍需显式授权。
 
-`~/.pi/agent/sandbox-writable.json` 继续用于这些自定义路径和尚未内置的工具。与内置档案不同，手工条目**必须是已存在目录**，扩展不会自动创建它们。Cargo 首版没有内置档案：其 `CARGO_HOME/.package-cache` 位于根目录，现有目录级管线若开放整个 `CARGO_HOME` 会连带开放 `bin/`；只有接受这一代价时才手工授予。CMake 常规构建不需要全局依赖 cache；显式启用用户 package registry 时可手工授权 POSIX `~/.cmake/packages`。
+这些自定义路径和尚未内置的工具请使用全局 `extraWritableDirs` 数组。与内置档案不同，手工条目**必须是已存在目录**，扩展不会自动创建它们。Cargo 首版没有内置档案：其 `CARGO_HOME/.package-cache` 位于根目录，现有目录级管线若开放整个 `CARGO_HOME` 会连带开放 `bin/`；只有接受这一代价时才手工授予。CMake 常规构建不需要全局依赖 cache；显式启用用户 package registry 时可手工授权 POSIX `~/.cmake/packages`。
 
 ## 安全说明
 
 - Windows 上 Low 标签跟随文件对象：它会到达带标签文件的每个硬链接（包管理器 store 与各项目的 node_modules 共享文件），以及打标期间被移出标签树的每个文件，并在 pi 退出后继续存在。本版本只对工作区与会话 temp 目录授权并打标签；除传播到修复遍历之间的短暂窗口外，多硬链接可执行文件保持 Medium（暂时性豁免失败由下一条受限命令重试）；并提供 /sandbox-release 撤销常驻改动
 - 受约束进程可**读取**宿主上你有权读的一切（包括 `~/.ssh` 等）——这是本沙箱的设计语义（与 deepseek harness 一致）；root 专属文件受文件权限保护
 - 内置 store/cache/managed runtime 属于同用户信任域：受限进程写入的内容可能被后续非受限工具复用；pnpm store 的完整性检查不能让不可信写者变安全。设置 `toolStorage:false` 可关闭全部内置授权
-- **不要**把家目录、`~/.pi` 或 pi agent 目录的任何祖先目录放进 `sandbox-writable.json`：否则受限模型可改写全局沙箱配置、`AGENTS.md` 或扩展——它们会在下次启动时不受限运行；此类条目会在加载时告警，但仍会保留（warn-only）
+- **不要**把家目录、`~/.pi` 或 pi agent 目录的任何祖先目录放进 `extraWritableDirs`：否则受限模型可改写全局 `settings.json`、`AGENTS.md` 或扩展——它们会在下次启动时不受限运行；此类条目会在加载时告警，但仍会保留（warn-only）
 - 宿主自己的 temp 目录在受限模式下只读：受限命令不能写 pi 进程自身使用的 `/tmp` / `$TMPDIR` / `%TEMP%`——在命令内部，这些变量已经指向[会话 temp 目录](#会话-temp-目录)。写死 `/tmp/...` 的命令被拒，并收到点名该目录的提示
 - 临时文件不比会话活得久：会话 temp 目录在会话结束时删除，其后仍在运行的后台进程会失去它；空闲超过 7 天的会话，其 temp 目录可能被另一个 pi 进程清扫（下次调用时得到一个空的）。崩溃残留以同样方式清扫
 - 受限子进程强制 `LC_MESSAGES=C`（保证拒绝诊断可分类），不改动你的 `LANG`/`LC_CTYPE`
@@ -194,10 +206,10 @@ vcpkg cache 在 Windows 使用 `%LOCALAPPDATA%\vcpkg`，在 Linux/macOS 使用 `
 
 ## 从 pi-container-sandbox 1.x 迁移
 
-- 配置只认 agent 目录下的全局文件（`~/.pi/agent/sandbox.json` 管沙箱字段，`~/.pi/agent/sandbox-writable.json` 管额外可写根）：项目级 `<项目>/.pi/sandbox.json` 与 `<项目>/.pi/sandbox-writable.json` 都被静默忽略（原本依赖的项目设置请移到全局文件）；旧 `image`/`runtime`/`host` 段会被忽略并告警，按需改写为上面的新字段
+- 配置只认全局 `~/.pi/agent/settings.json` 中的 `extensionSettings.pi-sandbox`；项目 `.pi/settings.json` 即使已信任也不会为该命名空间加载。旧 `sandbox.json` 与 `sandbox-writable.json` 静默忽略——请把依赖的设置迁入新命名空间；旧 `image`/`runtime`/`host` 段不再读取，也不会产生迁移效果
 - 容器运行时（docker/podman）、镜像构建、`runtime.mounts`、`/sandbox` 命令、`--container*` flags、外部路径审批流不属于本包
 - 容器级强隔离（独立文件系统/网络命名空间）：不在本包范围。旧的 `@yandy0725/pi-container-sandbox` 已在本仓退役（npm 包标记为 deprecated，源码见 git 历史 `pi-container-sandbox-v1.3.0`）
-- 仍在用旧包 `@yandy0725/pi-container-sandbox` 的话注意：它与 `pi-sandbox` **互斥**：两者都接管 `bash`/`write`/`edit`，且共用同一个全局 `~/.pi/agent/sandbox.json`（schema 不兼容）——同一时刻只启用一个，切换前先卸载或停用另一个。pi-sandbox 忽略项目级文件；旧包仍读它自己的项目 scope
+- 仍在用旧包 `@yandy0725/pi-container-sandbox` 的话注意：它与 `pi-sandbox` **互斥**：两者都接管 `bash`/`write`/`edit`，但配置格式不同（旧包读 `~/.pi/agent/sandbox.json`，本版本读 `~/.pi/agent/settings.json` 中的 `extensionSettings.pi-sandbox`）——同一时刻只启用一个，切换前先卸载或停用另一个。pi-sandbox 忽略项目设置；旧包仍读它自己的项目 scope
 
 ## 开发
 

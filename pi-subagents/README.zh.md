@@ -168,7 +168,7 @@ tools: -edit, -write, -bash     # 只读调研：继承一切，去掉会写文�
 
 ## 模型分层
 
-可以在 `subagents.json` 中把能力档位映射到真实模型，并把已配置档位名直接传给 `subagent`
+可以在 `extensionSettings.pi-subagents.modelTiers` 中把能力档位映射到真实模型，并把已配置档位名直接传给 `subagent`
 工具每次调用的 `model` 参数。参数描述会列出已配置别名，与精确 `provider/modelId`、模糊名称
 共同构成模型选择方式；只要配置了至少一个档位，工具纪律就会为每个已配置档位追加一条指引
 （定位、何时选用、该传的确切值），并另加一条“成本或能力决定选型时优先用档位别名而非裸模型名”
@@ -180,15 +180,20 @@ tools: -edit, -write, -bash     # 只读调研：继承一切，去掉会写文�
 | `standard` | 均衡的默认档（sonnet 级） | 不需要最强模型的日常任务 |
 | `advanced` | 能力最强、最贵（opus 级） | 困难推理、大幅重构，或弱模型会失败的任务 |
 
-映射写在 `subagents.json`：全局 `$PI_CODING_AGENT_DIR/subagents.json`（默认 `~/.pi/agent/subagents.json`），项目 `<cwd>/.pi/subagents.json`。
-两层**按档位合并**，项目只改一档时无需重复其余档位：
+映射写在 pi 的 `settings.json` 中：全局 `$PI_CODING_AGENT_DIR/settings.json`（默认
+`~/.pi/agent/settings.json`），项目 `<cwd>/.pi/settings.json`。宿主会递归合并两层配置，因此项目只覆盖
+自己声明的档位，无需重复其余档位。活动会话中修改 `settings.json` 后执行 `/reload`：
 
 ```json
 {
-  "modelTiers": {
-    "fast": "deepseek-flash",
-    "standard": "deepseek-flash",
-    "advanced": "qwen3.8-max"
+  "extensionSettings": {
+    "pi-subagents": {
+      "modelTiers": {
+        "fast": "deepseek-flash",
+        "standard": "deepseek-flash",
+        "advanced": "qwen3.8-max"
+      }
+    }
   }
 }
 ```
@@ -209,7 +214,7 @@ tools: -edit, -write, -bash     # 只读调研：继承一切，去掉会写文�
 
 | 命令 | 描述 |
 |------|------|
-| `/subagents:settings` | 配置并发数、轮次限制、超时 |
+| `/subagents:settings` | 只读显示并发、轮次、超时、grace 与档位配置 |
 | `/subagents:sessions` | 查看子代理的会话记录 |
 
 会话查看器以只读方式复用 Pi 自身的逐条消息组件渲染会话记录，并实时跟随运行中的代理。
@@ -226,20 +231,44 @@ tools: -edit, -write, -bash     # 只读调研：继承一切，去掉会写文�
 
 后台代理受可配置并发限制约束（默认 4）。超出限制的代理自动排队。前台代理绕过队列。
 
-## 持久化设置
+## 设置
 
-通过 `/subagents:settings` 设置的参数持久化到 `<cwd>/.pi/subagents.json`（项目级），也可在全局 `$PI_CODING_AGENT_DIR/subagents.json`（默认 `~/.pi/agent/subagents.json`）中设置全局默认值。同一批文件也保存 [`modelTiers`](#模型分层) 映射；保存其他设置时会保留它。
+子代理设置位于 pi 的 `settings.json` 的 `extensionSettings.pi-subagents` 下：
 
-| 设置 | 含义 |
-|------|------|
-| `maxConcurrent` | 允许同时运行的后台代理数 |
-| `defaultMaxTurns` | 默认最大代理轮次（`0` = 无限制） |
-| `defaultTimeoutSeconds` | 默认墙钟硬性超时秒数（`0` = 无限制；设置文件里必须是 `0`–`86400` 的整数，超范围的值会被丢弃） |
-| `graceTurns` | 收到"收尾"转向后仍允许的轮次 |
+- 全局：`$PI_CODING_AGENT_DIR/settings.json`（默认 `~/.pi/agent/settings.json`）
+- 项目：`<cwd>/.pi/settings.json`
+
+宿主先合并全局与项目设置，再交给本扩展读取；同名字段以项目值为准。活动会话中修改
+`settings.json` 后执行 `/reload`。`/subagents:settings` 只显示当前生效值和已配置的
+[`modelTiers`](#模型分层)，不会写入任何文件。
+
+```json
+{
+  "extensionSettings": {
+    "pi-subagents": {
+      "maxConcurrent": 4,
+      "defaultMaxTurns": 0,
+      "defaultTimeoutSeconds": 0,
+      "graceTurns": 5
+    }
+  }
+}
+```
+
+| 设置 | 含义 | 校验 |
+|------|------|------|
+| `maxConcurrent` | 允许同时运行的后台代理数 | 整数 `1`–`1024`；默认 `4` |
+| `defaultMaxTurns` | 默认最大代理轮次（`0` = 无限制） | 整数 `0`–`10000`；未设置 = 无限制 |
+| `defaultTimeoutSeconds` | 默认墙钟硬性超时秒数（`0` = 无限制） | 整数 `0`–`86400`；未设置 = 无限制 |
+| `graceTurns` | 收到"收尾"转向后仍允许的轮次 | 整数 `1`–`1000`；默认 `5` |
+
+非法字段会逐项忽略，一个坏值不会连带丢弃其他合法设置。`pi-subagents` 段缺失或不是对象时使用默认值；
+`settings.json` 的 JSON 语法错误由宿主报告。旧的 `subagents.json` 不再读取，请把其中的值迁移到
+`extensionSettings.pi-subagents`。
 
 `defaultMaxTurns` / `defaultTimeoutSeconds` 位于优先级链最末端：代理 frontmatter 优先于每次调用参数，每次调用参数又优先于这两个默认值。
 
-`86400` 这个上限只约束**设置文件**（`sanitize` 丢弃非整数或超出 `0`–`86400` 的值）；每次调用的 `timeout` 参数只要求 ≥ 1，frontmatter 只要求非负整数，两者不设上限，会原样生效。
+上述上限只约束这里的扩展设置；每次调用的 `timeout` 参数只要求 ≥ 1，frontmatter 只要求非负整数，两者不设上限，会原样生效。
 
 ## 事件
 
@@ -255,8 +284,7 @@ tools: -edit, -write, -bash     # 只读调研：继承一切，去掉会写文�
 | `subagents:failed` | 代理出错/停止/中止（含中止排队中的代理） | **仅后台** |
 | `subagents:steered` | 转向消息已发送 | 运行中的代理（前后台均可） |
 | `subagents:compacted` | 代理会话已压缩 | 后台与前台 |
-| `subagents:settings_loaded` | 持久化设置已应用 | 扩展加载时一次 |
-| `subagents:settings_changed` | 设置变更已生效 | 每次设置写入 |
+| `subagents:settings_loaded` | 宿主设置快照已应用 | 每个扩展实例首次 `session_start` 时一次 |
 
 前台代理的结束不会发 `completed` / `failed`：前台调用的结果直接由 `subagent` 工具返回，
 需要结束事件的场景请用后台代理。
@@ -331,13 +359,13 @@ pnpm test               # vitest run
 
 ## UI 能力
 
-两个斜杠命令和「运行中 agent」widget 都直接调用宿主的 UI 原语。widget 注册的是**组件工厂**，只有 TUI 接受这种形式；命令用的是对话框，RPC 会转发，但客户端可能不应答或直接丢弃：
+两个斜杠命令和「运行中 agent」widget 都直接调用宿主的 UI 原语。widget 注册的是**组件工厂**，只有 TUI 接受这种形式；会话查看器使用对话框和浮层，RPC 会转发，但客户端可能不应答或直接丢弃；设置命令只发送一条通知：
 
 | 方法 | 守卫 | 非 TUI（RPC / headless） |
 |---|---|---|
 | `setWidget(factory)`（运行中 / 已完成 agent 的 widget） | 无 | RPC 静默丢弃组件工厂，widget 不会出现；print / json 根本没有 UI |
 | `setStatus`（agent 汇总行） | 无 | fire-and-forget，可能被丢弃 |
-| `select` / `input` / `notify`（`/subagents:settings`） | 无 | 会转发；没有传 `timeout`，客户端不响应时命令一直挂着。print / json 下对话皆为空实现，菜单直接退出 |
+| `notify`（`/subagents:settings`） | 无 | RPC：best-effort / fire-and-forget，不等待客户端响应；print / json：notify 为空操作，因此 `/subagents:settings` 不显示任何内容 |
 | `select`（`/subagents:sessions`） | 无 | 会转发；没有超时 |
 | `custom`（会话记录浮层） | 无 | RPC 直接返回 `undefined`：选中一个会话后什么都不显示；print / json 同理 |
 

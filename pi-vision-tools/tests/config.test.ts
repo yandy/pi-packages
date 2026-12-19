@@ -1,87 +1,88 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { configPath, DEFAULT_CONFIG, loadConfig, parseConfig, saveConfig, type VisionConfig } from "../src/config.js";
+import { describe, expect, it } from "vitest";
+import { resolveConfig } from "../src/config.js";
 
-describe("parseConfig", () => {
-	it("returns DEFAULT_CONFIG for null/undefined/empty object", () => {
-		expect(parseConfig(null)).toEqual(DEFAULT_CONFIG);
-		expect(parseConfig(undefined)).toEqual(DEFAULT_CONFIG);
-		expect(parseConfig({})).toEqual(DEFAULT_CONFIG);
+/** Wrap a pi-vision-tools section in the host settings snapshot shape. */
+function settingsWith(section: unknown): unknown {
+	return { extensionSettings: { "pi-vision-tools": section } };
+}
+
+describe("resolveConfig", () => {
+	it("returns an empty config when settings or the namespace are absent", () => {
+		expect(resolveConfig(undefined)).toEqual({});
+		expect(resolveConfig(null)).toEqual({});
+		expect(resolveConfig({})).toEqual({});
+		expect(resolveConfig({ extensionSettings: {} })).toEqual({});
+		expect(resolveConfig({ extensionSettings: null })).toEqual({});
+		expect(resolveConfig(settingsWith(undefined))).toEqual({});
 	});
 
 	it("accepts a fully valid config", () => {
-		const raw = { model: "openai/gpt-4o", defaultThinkLevel: "high" };
-		expect(parseConfig(raw)).toEqual(raw);
+		const section = {
+			model: "openai/gpt-4o",
+			defaultThinkLevel: "high",
+			compression: { maxDim: 800, jpegQuality: 70 },
+		};
+		expect(resolveConfig(settingsWith(section))).toEqual(section);
 	});
 
-	it("ignores a legacy provider key", () => {
-		expect(parseConfig({ provider: "openai", model: "gpt-4o" })).toEqual({ model: "gpt-4o" });
+	it("omits a non-string or blank model while keeping valid fields", () => {
+		for (const model of [false, 42, "", "   "]) {
+			expect(resolveConfig(settingsWith({ model, defaultThinkLevel: "high" }))).toEqual({
+				defaultThinkLevel: "high",
+			});
+		}
 	});
 
-	it("rejects a non-string model", () => {
-		expect(() => parseConfig({ model: false })).toThrow(/model/);
+	it("omits an invalid defaultThinkLevel while keeping a valid model", () => {
+		for (const defaultThinkLevel of ["ultra", "HIGH", 1, null]) {
+			expect(resolveConfig(settingsWith({ model: "haiku", defaultThinkLevel }))).toEqual({ model: "haiku" });
+		}
 	});
 
-	it("rejects an invalid defaultThinkLevel", () => {
-		expect(() => parseConfig({ defaultThinkLevel: "ultra" })).toThrow(/defaultThinkLevel/);
+	it.each([1, 10_000])("accepts compression.maxDim=%i", (maxDim) => {
+		expect(resolveConfig(settingsWith({ compression: { maxDim } }))).toEqual({ compression: { maxDim } });
 	});
 
-	it("strips both legacy keys without losing the model", () => {
-		expect(parseConfig({ model: "haiku", enabled: "off", defaultReasoning: "high" })).toEqual({ model: "haiku" });
+	it.each([0, 10_001, 1.5, "800"])("rejects compression.maxDim=%s", (maxDim) => {
+		expect(resolveConfig(settingsWith({ compression: { maxDim } }))).toEqual({});
 	});
 
-	it("strips unknown keys", () => {
-		expect(parseConfig({ model: "x", extra: 1 })).toEqual({ model: "x" });
-	});
-});
-
-describe("configPath", () => {
-	it("joins agentDir with vision-tools.json", () => {
-		// 与实现同构：configPath 用 join 拼接（src/config.ts），期望值必须走同一组合，Windows 上才会一致
-		expect(configPath("/home/u/.pi/agent")).toBe(join("/home/u/.pi/agent", "vision-tools.json"));
-	});
-});
-
-describe("loadConfig / saveConfig (filesystem)", () => {
-	let dir: string;
-	beforeEach(async () => {
-		dir = await mkdtemp(join(tmpdir(), "vision-cfg-"));
-	});
-	afterEach(async () => {
-		await rm(dir, { recursive: true, force: true });
+	it.each([1, 100])("accepts compression.jpegQuality=%i", (jpegQuality) => {
+		expect(resolveConfig(settingsWith({ compression: { jpegQuality } }))).toEqual({
+			compression: { jpegQuality },
+		});
 	});
 
-	it("returns DEFAULT_CONFIG when the file does not exist", async () => {
-		expect(await loadConfig(dir)).toEqual(DEFAULT_CONFIG);
+	it.each([0, 101, 1.5, "70"])("rejects compression.jpegQuality=%s", (jpegQuality) => {
+		expect(resolveConfig(settingsWith({ compression: { jpegQuality } }))).toEqual({});
 	});
 
-	it("returns DEFAULT_CONFIG when the file is corrupt JSON", async () => {
-		await writeFile(configPath(dir), "{ not json");
-		expect(await loadConfig(dir)).toEqual(DEFAULT_CONFIG);
+	it("drops invalid compression fields individually", () => {
+		expect(
+			resolveConfig(settingsWith({ compression: { maxDim: 0, jpegQuality: 70 } })),
+		).toEqual({ compression: { jpegQuality: 70 } });
+		expect(
+			resolveConfig(settingsWith({ compression: { maxDim: 800, jpegQuality: 101 } })),
+		).toEqual({ compression: { maxDim: 800 } });
 	});
 
-	it("falls back to DEFAULT_CONFIG when a hand-written think level is invalid", async () => {
-		await writeFile(configPath(dir), JSON.stringify({ model: "haiku", defaultThinkLevel: "ultra" }));
-		expect(await loadConfig(dir)).toEqual(DEFAULT_CONFIG);
+	it("ignores a non-object compression section", () => {
+		for (const compression of [null, "800", 800, []]) {
+			expect(resolveConfig(settingsWith({ model: "haiku", compression }))).toEqual({ model: "haiku" });
+		}
 	});
 
-	it("round-trips a config through save then load", async () => {
-		const cfg: VisionConfig = { model: "openai/gpt-4o", defaultThinkLevel: "low" };
-		await saveConfig(dir, cfg);
-		expect(await loadConfig(dir)).toEqual(cfg);
-	});
-
-	it("write is not pretty / is valid JSON", async () => {
-		await saveConfig(dir, { model: "m" });
-		const raw = await readFile(configPath(dir), "utf8");
-		expect(JSON.parse(raw)).toEqual({ model: "m" });
-	});
-
-	it("saveConfig creates the agent dir if missing", async () => {
-		const nested = join(dir, "deep", "agent");
-		await saveConfig(nested, DEFAULT_CONFIG);
-		expect(await loadConfig(nested)).toEqual(DEFAULT_CONFIG);
+	it("strips unknown and legacy keys, including inside compression", () => {
+		const section = {
+			model: "haiku",
+			enabled: "off",
+			defaultReasoning: "high",
+			extra: 1,
+			compression: { maxDim: 800, unknown: true },
+		};
+		expect(resolveConfig(settingsWith(section))).toEqual({
+			model: "haiku",
+			compression: { maxDim: 800 },
+		});
 	});
 });

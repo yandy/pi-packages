@@ -66,45 +66,46 @@ pi install npm:@yandy0725/pi-coding-tools
 
 ## 配置
 
-配置文件控制这 5 个自定义工具的启用状态。所有工具默认启用。
+工具开关与 LSP server 覆盖项位于 `settings.json` 的 `extensionSettings.pi-coding-tools` 下：
 
-完整结构：
-
-```jsonc
-{
-  "ast_grep_search": true,
-  "ast_grep_replace": true,
-  "lsp_symbols": true,
-  "lsp_hover": true,
-  "lsp_navigate": true,
-  "lsp": { "disabled": false, "servers": { "clangd": { "disabled": true } } }
-}
-```
-
-per-server 覆盖项还支持 `command`（字符串数组，如 `["clangd", "--background-index"]`）。
-内置 server id：`tsc`（native TypeScript ≥ 7）、`typescript-language-server`、`pyright`、`jdtls`、
-`kotlin-language-server`、`clangd`。
-
-### 全局配置
-
-`~/.pi/agent/coding-tools.json`：
+- 全局：`$PI_CODING_AGENT_DIR/settings.json`（默认 `~/.pi/agent/settings.json`）
+- 项目：`<cwd>/.pi/settings.json`
 
 ```json
 {
-  "ast_grep_search": true,
-  "lsp_hover": true
+  "extensionSettings": {
+    "pi-coding-tools": {
+      "ast_grep_search": true,
+      "ast_grep_replace": true,
+      "lsp_symbols": true,
+      "lsp_hover": true,
+      "lsp_navigate": true,
+      "lsp": {
+        "disabled": false,
+        "servers": {
+          "clangd": { "disabled": true },
+          "kotlin-language-server": { "command": ["kotlin-lsp.sh", "--stdio"] }
+        }
+      }
+    }
+  }
 }
 ```
 
-### 项目级配置
+每个 server 覆盖项支持 `command`（字符串数组，如 `["clangd", "--background-index"]`）和
+`disabled`（布尔值）。内置 server id：`tsc`（native TypeScript ≥ 7）、`typescript-language-server`、
+`pyright`、`jdtls`、`kotlin-language-server`、`clangd`。
 
-`<project>/.pi/coding-tools.json`（覆盖全局配置）：
+全局与项目 settings 由 pi 先合并，再交给扩展读取。工具开关按字段覆盖；嵌套的 `lsp` 对象以及
+`lsp.servers.<id>` 的各个条目也逐字段合并：项目为某个 server 配置 `command` 时，不会丢弃全局对同一
+server 设置的 `disabled`，项目未提及的其他 server 覆盖项也会继承。若要在项目中重新启用被全局禁用的
+server，显式设置 `disabled: false`。`command` 等数组整体替换全局数组，不会拼接。这与旧的
+`coding-tools.json` 分层不同：旧逻辑中项目一旦出现 `lsp` 块，就会整体替换全局 `lsp` 块。在活动会话中
+手动编辑 `settings.json` 后，运行 `/reload` 使其生效。
 
-```json
-{
-  "lsp_hover": false
-}
-```
+只有真正的 JSON 布尔值才能启停工具；`"false"`、`0`、`null` 及其他非法值会被忽略并回落到 `true`。
+`lsp.disabled` 与 server 级 `disabled` 使用同样的规则；`command` 必须是只含字符串的数组，非法字段会被
+忽略。`settings.json` 的 JSON 语法错误由 pi 报告；`pi-coding-tools` 命名空间缺失或形状非法时使用默认值。
 
 ### 字段说明
 
@@ -116,6 +117,22 @@ per-server 覆盖项还支持 `command`（字符串数组，如 `["clangd", "--b
 | `lsp_hover` | `true` | 启用 LSP 悬停（类型/文档）工具 |
 | `lsp_navigate` | `true` | 启用 LSP 定义/引用工具 |
 | `lsp` | — | LSP 配置块（`disabled`、`servers` 覆盖） |
+
+### 从 `coding-tools.json` 迁移
+
+旧的全局 `~/.pi/agent/coding-tools.json` 与项目 `<cwd>/.pi/coding-tools.json` 不再读取。请把原有值移到
+对应的 settings 字段：
+
+| 旧 `coding-tools.json` 字段 | 新 settings 字段 |
+|---|---|
+| `ast_grep_search` | `extensionSettings.pi-coding-tools.ast_grep_search` |
+| `ast_grep_replace` | `extensionSettings.pi-coding-tools.ast_grep_replace` |
+| `lsp_symbols` | `extensionSettings.pi-coding-tools.lsp_symbols` |
+| `lsp_hover` | `extensionSettings.pi-coding-tools.lsp_hover` |
+| `lsp_navigate` | `extensionSettings.pi-coding-tools.lsp_navigate` |
+| `lsp.disabled` | `extensionSettings.pi-coding-tools.lsp.disabled` |
+| `lsp.servers.<id>.command` | `extensionSettings.pi-coding-tools.lsp.servers.<id>.command` |
+| `lsp.servers.<id>.disabled` | `extensionSettings.pi-coding-tools.lsp.servers.<id>.disabled` |
 
 ## License
 

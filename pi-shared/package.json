@@ -15,7 +15,7 @@
 	],
 	"exports": {
 		"./model": "./src/model.ts",
-		"./config": "./src/config.ts",
+		"./settings": "./src/settings.ts",
 		"./notify-contract": "./src/notify-contract.ts",
 		"./subagent-contract": "./src/subagent-contract.ts",
 		"./path-exec": "./src/path-exec.ts",

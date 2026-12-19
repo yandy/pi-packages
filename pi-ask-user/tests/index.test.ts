@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { NOTIFY_REQUEST } from "@yandy0725/pi-shared/notify-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -10,9 +9,8 @@ const RELEASE_SUFFIX = ":release";
 var editorInputs: string[] = [];
 var editorText = "";
 var emittedEvents: Array<{ name: string; payload: any }> = [];
-// 宿主提供的配置目录：可变，用来验证扩展真的走宿主的 getAgentDir()/CONFIG_DIR_NAME。
-var mockAgentDir = "/home/testuser/.pi/agent";
-var mockConfigDirName = ".pi";
+// 宿主在每次 execute 时返回的已合并 settings 快照；测试直接构造，不读写文件。
+var mockSettings: unknown = {};
 
 // ---------------------------------------------------------------------------
 // vi.mock – hoisted, self-contained factories
@@ -35,10 +33,6 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
 		DynamicBorder: class {},
 		getMarkdownTheme: () => brokenMarkdownTheme,
 		rawKeyHint: (key: string, description: string) => `${key} ${description}`,
-		getAgentDir: () => mockAgentDir,
-		get CONFIG_DIR_NAME() {
-			return mockConfigDirName;
-		},
 	};
 });
 
@@ -157,49 +151,15 @@ vi.mock("typebox", () => ({
 	},
 }));
 
-// In-memory filesystem for config file tests
-let fakeFiles: Record<string, string> = {};
-
-vi.mock("node:fs", () => ({
-	existsSync: (path: string) => path in fakeFiles,
-	readFileSync: (path: string, _encoding: string) => fakeFiles[path] ?? "",
-}));
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-const envStubs: Array<() => void> = [];
-function stubEnv(key: string, value: string): void {
-	const original = process.env[key];
-	process.env[key] = value;
-	envStubs.push(() => {
-		if (original === undefined) delete process.env[key];
-		else process.env[key] = original;
-	});
-}
-
-function setFakeFile(path: string, content: string): void {
-	fakeFiles[path] = content;
-}
-
-// 与实现同构：用户配置在宿主 getAgentDir()，项目配置在 join(cwd, CONFIG_DIR_NAME)，
-// 键必须走同一组合，Windows 上才会命中。
-const DEFAULT_AGENT_DIR = "/home/testuser/.pi/agent";
-const DEFAULT_CONFIG_DIR_NAME = ".pi";
-const VARIABLE_AGENT_DIR = "/opt/tenant/.pi/agent";
-const VARIABLE_CONFIG_DIR_NAME = ".custom-pi";
-const USER_CONFIG_PATH = join(DEFAULT_AGENT_DIR, "ask-user.json");
-const PROJECT_CONFIG_PATH = join("/tmp/project", DEFAULT_CONFIG_DIR_NAME, "ask-user.json");
-
-function clearFakeFiles(): void {
-	fakeFiles = {};
+function askUserSettings(fields: Record<string, unknown>): unknown {
+	return { extensionSettings: { "pi-ask-user": fields } };
 }
 
 afterEach(() => {
-	for (const restore of envStubs.splice(0)) restore();
-	clearFakeFiles();
-	mockAgentDir = DEFAULT_AGENT_DIR;
-	mockConfigDirName = DEFAULT_CONFIG_DIR_NAME;
+	mockSettings = {};
 });
 
 function createKeybindings(overrides: Partial<Record<string, string[]>> = {}) {
@@ -237,6 +197,7 @@ async function setupTool(): Promise<RegisteredTool> {
 		registerTool(tool: RegisteredTool) {
 			registeredTool = tool;
 		},
+		getSettings: () => mockSettings,
 		events: {
 			emit(name: string, payload: any) {
 				emittedEvents.push({ name, payload });
@@ -448,8 +409,8 @@ describe("ask_user", () => {
 		expect(result.details.response).toBeNull();
 	});
 
-	it("uses PI_ASK_USER_DISPLAY_MODE env var when call-level displayMode is omitted", async () => {
-		stubEnv("PI_ASK_USER_DISPLAY_MODE", "inline");
+	it("uses settings displayMode when call-level displayMode is omitted", async () => {
+		mockSettings = askUserSettings({ displayMode: "inline" });
 		const tool = await setupTool();
 		let capturedOptions: any;
 
@@ -476,8 +437,8 @@ describe("ask_user", () => {
 		expect(capturedOptions).toBeUndefined();
 	});
 
-	it("call-level displayMode overrides PI_ASK_USER_DISPLAY_MODE env var", async () => {
-		stubEnv("PI_ASK_USER_DISPLAY_MODE", "inline");
+	it("call-level displayMode overrides settings displayMode", async () => {
+		mockSettings = askUserSettings({ displayMode: "inline" });
 		const tool = await setupTool();
 		let capturedOptions: any;
 
@@ -505,8 +466,8 @@ describe("ask_user", () => {
 		expect(capturedOptions.overlay).toBe(true);
 	});
 
-	it("ignores unrecognised PI_ASK_USER_DISPLAY_MODE value and falls back to overlay", async () => {
-		stubEnv("PI_ASK_USER_DISPLAY_MODE", "fullscreen");
+	it("ignores unrecognised settings displayMode and falls back to overlay", async () => {
+		mockSettings = askUserSettings({ displayMode: "fullscreen" });
 		const tool = await setupTool();
 		let capturedOptions: any;
 
@@ -753,8 +714,8 @@ describe("ask_user", () => {
 			expect(notifications[0]?.message).toContain("alt+h");
 		});
 
-		it("PI_ASK_USER_OVERLAY_TOGGLE_KEY env var overrides default", async () => {
-			stubEnv("PI_ASK_USER_OVERLAY_TOGGLE_KEY", "alt+h");
+		it("settings overlayToggleKey overrides the default", async () => {
+			mockSettings = askUserSettings({ overlayToggleKey: "alt+h" });
 			const tool = await setupTool();
 			const { handle, calls } = createOverlayHandle();
 			let inputHandler: ((data: string) => any) | undefined;
@@ -781,8 +742,8 @@ describe("ask_user", () => {
 			expect(calls).toEqual([true]);
 		});
 
-		it("per-call overlayToggleKey wins over env var", async () => {
-			stubEnv("PI_ASK_USER_OVERLAY_TOGGLE_KEY", "alt+h");
+		it("per-call overlayToggleKey wins over settings", async () => {
+			mockSettings = askUserSettings({ overlayToggleKey: "alt+h" });
 			const tool = await setupTool();
 			const { handle, calls } = createOverlayHandle();
 			let inputHandler: ((data: string) => any) | undefined;
@@ -840,8 +801,8 @@ describe("ask_user", () => {
 			expect(registered).toBe(false);
 		});
 
-		it("invalid overlayToggleKey falls through to env var", async () => {
-			stubEnv("PI_ASK_USER_OVERLAY_TOGGLE_KEY", "alt+h");
+		it("invalid per-call overlayToggleKey falls through to settings", async () => {
+			mockSettings = askUserSettings({ overlayToggleKey: "alt+h" });
 			const tool = await setupTool();
 			const { handle, calls } = createOverlayHandle();
 			let inputHandler: ((data: string) => any) | undefined;
@@ -3537,9 +3498,9 @@ describe("ask_user", () => {
 		});
 	});
 
-	describe("config file", () => {
-		it("reads displayMode from user config file", async () => {
-			setFakeFile(USER_CONFIG_PATH, JSON.stringify({ displayMode: "inline" }));
+	describe("settings", () => {
+		it("reads displayMode from the pi-ask-user namespace", async () => {
+			mockSettings = askUserSettings({ displayMode: "inline" });
 			const tool = await setupTool();
 			let capturedOptions: any;
 
@@ -3564,40 +3525,13 @@ describe("ask_user", () => {
 			expect(capturedOptions).toBeUndefined();
 		});
 
-		it("reads user config from the host agent dir instead of ~/.pi/agent", async () => {
-			mockAgentDir = VARIABLE_AGENT_DIR;
-			setFakeFile(join(VARIABLE_AGENT_DIR, "ask-user.json"), JSON.stringify({ displayMode: "inline" }));
-			// 默认 ~/.pi/agent 下的同名文件不再被读取：它说 overlay，若生效就会盖过 inline。
-			setFakeFile(USER_CONFIG_PATH, JSON.stringify({ displayMode: "overlay" }));
-			const tool = await setupTool();
-			let capturedOptions: any;
-
-			await tool.execute(
-				"tool-call-id",
-				{ question: "Q", options: ["A"] },
-				undefined,
-				undefined,
-				{
-					hasUI: true,
-					cwd: "/tmp/project",
-					ui: makeUI({
-						custom: async (_factory: any, options: any) => {
-							capturedOptions = options;
-							return null;
-						},
-					}),
+		it("ignores displayMode from other extension namespaces", async () => {
+			mockSettings = {
+				extensionSettings: {
+					"pi-web-tools": { displayMode: "inline" },
+					"pi-ask-user": { overlayToggleKey: "alt+h" },
 				},
-			);
-
-			expect(capturedOptions).toBeUndefined();
-		});
-
-		it("reads project config from the host config dir name instead of .pi", async () => {
-			mockConfigDirName = VARIABLE_CONFIG_DIR_NAME;
-			setFakeFile(join("/tmp/project", VARIABLE_CONFIG_DIR_NAME, "ask-user.json"), JSON.stringify({ displayMode: "overlay" }));
-			// 用户配置与默认 .pi 项目配置都说 inline；只有宿主的 .custom-pi 说 overlay。
-			setFakeFile(USER_CONFIG_PATH, JSON.stringify({ displayMode: "inline" }));
-			setFakeFile(PROJECT_CONFIG_PATH, JSON.stringify({ displayMode: "inline" }));
+			};
 			const tool = await setupTool();
 			let capturedOptions: any;
 
@@ -3621,9 +3555,10 @@ describe("ask_user", () => {
 			expect(capturedOptions.overlay).toBe(true);
 		});
 
-		it("project config overrides user config for displayMode", async () => {
-			setFakeFile(USER_CONFIG_PATH, JSON.stringify({ displayMode: "inline" }));
-			setFakeFile(PROJECT_CONFIG_PATH, JSON.stringify({ displayMode: "overlay" }));
+		it("uses the host-merged project-over-global displayMode value", async () => {
+			// The host already merged global inline with project overlay; the extension
+			// consumes the effective snapshot and must not layer files itself.
+			mockSettings = askUserSettings({ displayMode: "overlay" });
 			const tool = await setupTool();
 			let capturedOptions: any;
 
@@ -3644,19 +3579,17 @@ describe("ask_user", () => {
 				},
 			);
 
-			// Project says overlay → overlay mode
 			expect(capturedOptions.overlay).toBe(true);
 		});
 
-		it("env var overrides config file for displayMode", async () => {
-			stubEnv("PI_ASK_USER_DISPLAY_MODE", "inline");
-			setFakeFile(USER_CONFIG_PATH, JSON.stringify({ displayMode: "overlay" }));
+		it("call-level inline displayMode overrides overlay settings", async () => {
+			mockSettings = askUserSettings({ displayMode: "overlay" });
 			const tool = await setupTool();
 			let capturedOptions: any;
 
 			await tool.execute(
 				"tool-call-id",
-				{ question: "Q", options: ["A"] },
+				{ question: "Q", options: ["A"], displayMode: "inline" },
 				undefined,
 				undefined,
 				{
@@ -3671,15 +3604,14 @@ describe("ask_user", () => {
 				},
 			);
 
-			// Env says inline → inline mode, ignoring config
 			expect(capturedOptions).toBeUndefined();
 		});
 
-		it("reads shortcut keys from config file", async () => {
-			setFakeFile(USER_CONFIG_PATH, JSON.stringify({
+		it("reads shortcut keys from settings", async () => {
+			mockSettings = askUserSettings({
 				overlayToggleKey: "alt+h",
 				commentToggleKey: "alt+c",
-			}));
+			});
 			const tool = await setupTool();
 			const { handle, calls } = createOverlayHandle();
 			let inputHandler: ((data: string) => any) | undefined;
@@ -3709,12 +3641,12 @@ describe("ask_user", () => {
 				},
 			);
 
-			// Config alt+h should work; alt+o should not
+			// Settings alt+h should work; alt+o should not
 			expect(calls).toEqual([true]);
 		});
 
-		it("silently ignores malformed config JSON", async () => {
-			setFakeFile(USER_CONFIG_PATH, "not-json{{{");
+		it("falls back to defaults when the settings snapshot is missing", async () => {
+			mockSettings = undefined;
 			const tool = await setupTool();
 			let capturedOptions: any;
 
@@ -3739,8 +3671,22 @@ describe("ask_user", () => {
 			expect(capturedOptions.overlay).toBe(true);
 		});
 
-		it("silently ignores non-string shortcut values in config (spec: type mismatch fallback)", async () => {
-			setFakeFile(USER_CONFIG_PATH, JSON.stringify({ overlayToggleKey: 123, commentToggleKey: true }));
+		it("sanitizes a settings snapshot without reading files or coercing values", async () => {
+			const { loadAskUserConfig } = await import("../index");
+			expect(loadAskUserConfig(undefined)).toEqual({});
+			expect(loadAskUserConfig([])).toEqual({});
+			expect(loadAskUserConfig({ extensionSettings: { "pi-ask-user": null } })).toEqual({});
+			expect(
+				loadAskUserConfig({
+					extensionSettings: {
+						"pi-ask-user": { displayMode: 42, overlayToggleKey: "alt+h", commentToggleKey: false },
+					},
+				}),
+			).toEqual({ overlayToggleKey: "alt+h" });
+		});
+
+		it("ignores non-string shortcut values in settings and keeps the default", async () => {
+			mockSettings = askUserSettings({ overlayToggleKey: 123, commentToggleKey: true });
 			const tool = await setupTool();
 			const { handle, calls } = createOverlayHandle();
 			let inputHandler: ((data: string) => any) | undefined;

@@ -36,8 +36,29 @@ function registeredCommandNames(): string[] {
 }
 
 let dir: string;
+/** 当前 global `extensionSettings.pi-sandbox`；patch 只改指定字段，模拟手工编辑同一命名空间。 */
+let sandboxSettings: Record<string, unknown> = {};
+
+function persistSandboxSettings() {
+	writeFileSync(
+		join(dir, "agent", "settings.json"),
+		JSON.stringify({ extensionSettings: { "pi-sandbox": sandboxSettings } }),
+	);
+}
+
+function writeSandboxSettings(settings: Record<string, unknown>) {
+	sandboxSettings = { ...settings };
+	persistSandboxSettings();
+}
+
+function patchSandboxSettings(patch: Record<string, unknown>) {
+	Object.assign(sandboxSettings, patch);
+	persistSandboxSettings();
+}
+
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "idx-"));
+	sandboxSettings = {};
 	mkdirSync(join(dir, "agent"), { recursive: true });
 	vi.stubEnv("PI_CODING_AGENT_DIR", join(dir, "agent"));
 	vi.stubEnv("PATH", "");
@@ -174,7 +195,7 @@ describe("extension activate", () => {
 	it("corrupt global config: activate does not throw, falls back to defaults, still registers everything (I2)", async () => {
 		// 违规配置（runnerCommand 无配对 signatures → validateSandboxConfig throw）写在隔离的全局配置里
 		// （beforeEach 的 PI_CODING_AGENT_DIR 已把 getAgentDir() 指向临时目录）。
-		writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({ runnerCommand: ["myrunner"] }));
+		writeSandboxSettings({ runnerCommand: ["myrunner"] });
 		const { fakePi, tools, commands } = makeFakePi();
 		const activate = (await import("../../index")).default;
 		expect(() => activate(fakePi as never)).not.toThrow();
@@ -185,11 +206,11 @@ describe("extension activate", () => {
 	});
 
 	it("status shows bypassed before custom runner when mode is danger-full-access (Ruling 19)", async () => {
-		writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({
+		writeSandboxSettings({
 			mode: "danger-full-access",
 			runnerCommand: ["myrunner"],
 			runnerFailureSignatures: ["myrunner: "],
-		}));
+		});
 		const proj = mkdtempSync(join(tmpdir(), "proj-"));
 		try {
 			const { fakePi, commandHandlers } = makeFakePi();
@@ -208,10 +229,7 @@ describe("extension activate", () => {
 	it("/permission 显示额外可写目录，非 workspace-write 时标注 inactive", async () => {
 		const extra = mkdtempSync(join(tmpdir(), "permission-extra-"));
 		try {
-			const globalPath = join(dir, "agent", "sandbox.json");
-			const writablePath = join(dir, "agent", "sandbox-writable.json");
-			writeFileSync(globalPath, JSON.stringify({ mode: "workspace-write" }));
-			writeFileSync(writablePath, JSON.stringify([extra]));
+			writeSandboxSettings({ mode: "workspace-write", extraWritableDirs: [extra] });
 			const { fakePi, commandHandlers } = makeFakePi();
 			const activate = (await import("../../index")).default;
 			activate(fakePi as never);
@@ -223,7 +241,7 @@ describe("extension activate", () => {
 
 			// describeStatus 每次现读 getSandboxConfig()：清缓存 + 改写配置即可切到 read-only。
 			resetSandboxConfigCache();
-			writeFileSync(globalPath, JSON.stringify({ mode: "read-only" }));
+			writeSandboxSettings({ mode: "read-only", extraWritableDirs: [extra] });
 			await commandHandlers.permission.handler("", { ui: { notify } });
 			text = String(notify.mock.calls[1]?.[0]);
 			expect(text).toContain(`extra writable: ${realpathSync.native(extra)} (inactive: read-only)`);
@@ -242,10 +260,10 @@ describe("tool storage status", () => {
 		mkdirSync(project);
 		mkdirSync(home);
 		mkdirSync(bin);
-		writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({
+		writeSandboxSettings({
 			runnerCommand: ["runner"],
 			runnerFailureSignatures: ["runner: "],
-		}));
+		});
 	});
 
 	it("reports auto with detected profile names without creating storage", async () => {
@@ -263,11 +281,11 @@ describe("tool storage status", () => {
 	});
 
 	it("reports off without detecting or creating storage", async () => {
-		writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({
+		writeSandboxSettings({
 			toolStorage: false,
 			runnerCommand: ["runner"],
 			runnerFailureSignatures: ["runner: "],
-		}));
+		});
 		writeFileSync(join(bin, "uv"), "");
 		chmodSync(join(bin, "uv"), 0o755);
 		vi.stubEnv("PATH", bin);
@@ -278,16 +296,16 @@ describe("tool storage status", () => {
 	});
 
 	it("marks detected storage inactive outside workspace-write", async () => {
-		writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({
+		writeSandboxSettings({
 			mode: "read-only",
 			runnerCommand: ["runner"],
 			runnerFailureSignatures: ["runner: "],
-		}));
+		});
 		expect(await readPermissionStatus(project)).toContain("tool storage: auto (none detected) (inactive: read-only)");
 	});
 
 	it("win32 without a custom runner: tool storage is reported as not granted and nothing is detected", async () => {
-		writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({ toolStorage: true }));
+		writeSandboxSettings({ toolStorage: true });
 		writeFileSync(join(bin, "uv"), "");
 		chmodSync(join(bin, "uv"), 0o755);
 		vi.stubEnv("PATH", bin);
@@ -303,8 +321,7 @@ describe("tool storage status", () => {
 	it("win32 without a custom runner: extra writable dirs are file-tools-only in workspace-write", async () => {
 		const extra = mkdtempSync(join(tmpdir(), "permission-extra-"));
 		try {
-			writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({ mode: "workspace-write" }));
-			writeFileSync(join(dir, "agent", "sandbox-writable.json"), JSON.stringify([extra]));
+			writeSandboxSettings({ mode: "workspace-write", extraWritableDirs: [extra] });
 			vi.resetModules();
 			const { fakePi, commandHandlers } = makeFakePi();
 			(await import("../../index")).createSandboxExtension(fakePi as never, { host: hostFor("win32") });
@@ -323,11 +340,11 @@ describe("tool storage status", () => {
 
 	it("win32 with a custom runner keeps the auto line", async () => {
 		vi.resetModules();
-		writeFileSync(join(dir, "agent", "sandbox.json"), JSON.stringify({
+		writeSandboxSettings({
 			toolStorage: true,
 			runnerCommand: ["runner"],
 			runnerFailureSignatures: ["runner: "],
-		}));
+		});
 		writeFileSync(join(bin, "uv"), "");
 		chmodSync(join(bin, "uv"), 0o755);
 		vi.stubEnv("PATH", bin);
@@ -652,7 +669,7 @@ describe("配置告警的出口（spec 2026-11-18）", () => {
 
 	/** 写一条会触发告警的 extraWritableDirs（目录不存在 → 逐条告警）。 */
 	function writeMissingWritable() {
-		writeFileSync(join(dir, "agent", "sandbox-writable.json"), JSON.stringify([join(dir, "not-there")]));
+		patchSandboxSettings({ extraWritableDirs: [join(dir, "not-there")] });
 	}
 
 	it("session_start（有 UI）补发缓冲的告警到对话区，且不写终端", async () => {

@@ -85,18 +85,50 @@ producer 应在一个逻辑交互开始需要用户注意力时发一次，而�
 
 ## 配置
 
-全部通过环境变量配置：
+通知配置位于 pi settings 文件的 `extensionSettings.pi-notify` 下：
 
-| 变量 | 默认值 | 说明 |
+- 全局：`$PI_CODING_AGENT_DIR/settings.json`（默认 `~/.pi/agent/settings.json`）
+- 项目：`<cwd>/.pi/settings.json`
+
+```json
+{
+  "extensionSettings": {
+    "pi-notify": {
+      "enabled": true,
+      "minDurationMs": 10000,
+      "urgencyDone": "normal"
+    }
+  }
+}
+```
+
+所有字段均可选。宿主会先合并全局与项目设置，再交给 pi-notify 读取；同名字段以项目值为准。在活动会话中修改 `settings.json` 后，运行 `/reload` 使其生效。
+
+| 字段 | 默认值 | 说明 |
 |------|--------|------|
-| `PI_NOTIFY` | 启用 | 设为 `0` 或 `false` 使实例启动时通知关闭 |
-| `PI_NOTIFY_MIN_DURATION_MS` | `10000` | 完成通知的最短回合时长；`0` 表示每个回合都通知。非法值或负值回退默认 |
-| `PI_NOTIFY_URGENCY_DONE` | `normal` | 完成通知的 urgency |
-| `PI_NOTIFY_COMMAND` | 非 Windows 为 `notify-send`；Windows 为 `powershell.exe` | 自定义通知程序；以 `<command> <title> <body>` 调用（不传 urgency） |
+| `enabled` | `true` | 启动时启用通知。只接受真正的 JSON boolean；`"0"`、`"false"` 等字符串值会被忽略 |
+| `minDurationMs` | `10000` | 完成通知的最短回合时长；`0` 表示每个回合都通知。接受有限的非负数字；非法、非数字或负值回退默认 |
+| `urgencyDone` | `normal` | 完成通知的 urgency。必须是非空字符串；其他值回退为 `normal` |
+| `command` | 非 Windows 为 `notify-send`；Windows 为 `powershell.exe` | 自定义通知程序，必须是非空字符串。任何显式命令（包括内置后端同名命令）都使用自定义协议 `<command> <title> <body>`，不传 urgency |
+
+`pi-notify` 段缺失或结构畸形时使用默认值；单个字段类型错误时忽略该字段。`settings.json` 的 JSON 语法错误由宿主统一报告。
 
 回合时长从当前空闲周期间隔内首个 `agent_start` 计到 `agent_settled`，时长 **>=** 阈值才发送完成通知。每次 settle 与 session 替换都会重置计时。显式请求不受此阈值影响。
 
-`/notify` 切换当前实例的开关并在 pi UI 中反馈新状态。开关仅存于内存：`PI_NOTIFY` 决定初始状态，`session_start`（startup / reload / new / resume / fork）时重置。
+`/notify` 切换当前实例的开关并在 pi UI 中反馈新状态。开关仅存于内存：`extensionSettings.pi-notify` 的 `enabled` 决定初始状态，`session_start`（startup / reload / new / resume / fork）会重新应用设置并重置开关。
+
+### 从环境变量迁移
+
+旧的用户配置 `PI_NOTIFY`、`PI_NOTIFY_MIN_DURATION_MS`、`PI_NOTIFY_URGENCY_DONE`、`PI_NOTIFY_COMMAND` 不再被读取。请把对应值迁移到 `extensionSettings.pi-notify`：
+
+| 旧变量 | 新 settings 字段 |
+|--------|------------------|
+| `PI_NOTIFY` | `enabled`（boolean） |
+| `PI_NOTIFY_MIN_DURATION_MS` | `minDurationMs`（number） |
+| `PI_NOTIFY_URGENCY_DONE` | `urgencyDone`（string） |
+| `PI_NOTIFY_COMMAND` | `command`（string） |
+
+例如，`PI_NOTIFY=0` 应改为 `"enabled": false`，不要使用字符串 `"0"`。`PI_NOTIFY_TEST_SCRIPT` 仍是 Windows 测试夹具变量，不属于用户配置。
 
 ### 平台投递
 
@@ -104,13 +136,13 @@ producer 应在一个逻辑交互开始需要用户注意力时发一次，而�
 - 原生 Windows 默认通过 Windows PowerShell 5.1 执行包内 `src/windows-toast.ps1`，仅在子进程范围使用 execution-policy bypass。脚本构造 Toast XML，并通过 XML 文本节点写入内容，不把通知文本插值进标记。
 - Windows 复用系统自带的 Windows PowerShell AppUserModelID，因此通知横幅、通知中心和系统通知设置里的来源可能显示为 **Windows PowerShell**。不会安装开始菜单快捷方式或独立的 pi AppUserModelID；需要允许该来源显示通知横幅。
 - Windows 上 `critical` 映射为长 Toast 时长（约 25 秒），其它 urgency 使用短时长。这只是近似映射，不保证 Linux 通知服务可能为 `critical` 提供的常驻行为。
-- 自定义 `PI_NOTIFY_COMMAND` 会替换平台默认后端，并在所有平台保持原来的两个参数协议。
+- 自定义 `command` 设置会替换平台默认后端，并在所有平台保持原来的两个参数协议。
 - 投递是 fire-and-forget：通知不会阻塞 pi，也不会让 pi 驻留。程序完全无法启动时会在本次会话内关闭通知，并在有 UI 上下文时警告一次；能启动但退出码非 0 时只报告一次（带其 stderr），下一次通知仍会重新尝试。
 
 ## 行为说明
 
 - 在所有 pi 模式（tui / rpc / print / json）下行为一致；桌面投递不依赖终端 UI。
-- 首次 `session_start` 之前的显式请求使用 `process.cwd()` 补充项目元数据。此时若后端启动失败，因尚无扩展上下文，不能通过 `ctx.ui.notify` 报警。
+- 首次 `session_start` 之前的显式请求使用 `process.cwd()` 补充项目元数据。如果此时宿主 settings action 尚未绑定，请求先按默认配置投递；设置会在下一个事件重试，或在 `session_start` 时应用。此时若后端启动失败，因尚无扩展上下文，不能通过 `ctx.ui.notify` 报警。
 - 通知正文会显示在桌面上（是否含锁屏取决于桌面设置），可能包含会话内容。
 - 非目标：点击通知聚焦对应终端窗口、窗口聚焦时自动免打扰、独立 Windows 品牌和 WSL 投递。Wayland 下没有可靠的窗口聚焦检测，最短时长阈值用于近似完成通知的聚焦免打扰。
 

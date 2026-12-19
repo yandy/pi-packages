@@ -40,21 +40,54 @@ Requires pi >= 1.5.0.
 | `DEEPSEEK_API_KEY` | DeepSeek API key for websearch/webfetch providers. Also resolved from pi's deepseek provider config automatically | — |
 | `ALIYUN_API_KEY` | Aliyun Bailian API key for websearch fallback. Also resolved from pi's aliyun provider config automatically | — |
 
-### Config file (`web-tools.json`)
+### Provider defaults in `settings.json`
 
-Optionally pin a default provider per tool. Global: `<agent-dir>/web-tools.json`; project: `<cwd>/.pi/web-tools.json` (project overrides global at section level).
+Optionally pin a default provider per tool under `extensionSettings.pi-web-tools`:
+
+- Global: `$PI_CODING_AGENT_DIR/settings.json` (`~/.pi/agent/settings.json` by default)
+- Project: `<cwd>/.pi/settings.json`
+
+Global example:
 
 ```json
 {
-	"websearch": { "provider": "deepseek" },
-	"webfetch": { "provider": "deepseek" }
+	"extensionSettings": {
+		"pi-web-tools": {
+			"websearch": { "provider": "exa" },
+			"webfetch": { "provider": "local" }
+		}
+	}
 }
 ```
 
+Project example:
+
+```json
+{
+	"extensionSettings": {
+		"pi-web-tools": {
+			"websearch": { "provider": "aliyun" }
+		}
+	}
+}
+```
+
+The host merges global and project settings before the extension reads them. With the examples above, the effective defaults are `websearch.provider = "aliyun"` from the project and `webfetch.provider = "local"` inherited from global. Project values override the same fields; other sections and nested fields are inherited. Run `/reload` after manually editing `settings.json` in an active session.
+
 - Valid values: `websearch` → `"exa" | "deepseek" | "aliyun"`; `webfetch` → `"local" | "deepseek"`.
-- Precedence: tool-call `provider` parameter > config file > built-in fallback chain.
-- A provider specified by parameter or config is used exclusively — no fallback to other providers on failure.
-- An invalid config value produces an explicit error naming the file and the expected values.
+- Precedence: tool-call `provider` parameter > effective settings > built-in fallback chain.
+- A provider specified by parameter or settings is used exclusively — no fallback to other providers on failure.
+- An invalid provider string produces an explicit error when that tool executes, naming `extensionSettings.pi-web-tools.<tool>.provider` and the expected values. Non-string provider values and malformed sections are ignored.
+- JSON syntax errors in `settings.json` are reported by the host. If the settings snapshot or the `pi-web-tools` namespace is missing or malformed, the built-in fallback chain is used.
+
+### Migrating from `web-tools.json`
+
+The old global/project `web-tools.json` files are no longer read. Move their provider values into the corresponding settings fields:
+
+| Old `web-tools.json` field | New settings field |
+|---|---|
+| `websearch.provider` | `extensionSettings.pi-web-tools.websearch.provider` |
+| `webfetch.provider` | `extensionSettings.pi-web-tools.webfetch.provider` |
 
 ## Tools Reference
 
@@ -100,7 +133,7 @@ Fetch content from a URL as readable markdown, or as the raw response body.
 - **Local** (default first) — direct HTTP GET with the extraction described above.
 - **DeepSeek** (fallback) — [DeepSeek Fetch API](https://api-docs.deepseek.com/zh-cn/guides/search), server-side fetch returning markdown. Handles JS-rendered pages that local fetch cannot. Requires `DEEPSEEK_API_KEY` env var or a configured `deepseek` provider in pi. Billed per successful request (¥5/1000; failures are free).
 
-Fallback triggers (chain mode only): local hard failure (network error / timeout / non-2xx), or thin local content (< 200 meaningful characters); if DeepSeek also fails, the local result is returned as-is. The DeepSeek leg needs a key and runs only for `format: "markdown"`. Binary responses and unknown `format` values never fall back — another provider cannot turn them into text either. With `provider` specified (parameter or config), it is used exclusively — except `provider: "deepseek"` + `format: "origin"`, which auto-routes to local.
+Fallback triggers (chain mode only): local hard failure (network error / timeout / non-2xx), or thin local content (< 200 meaningful characters); if DeepSeek also fails, the local result is returned as-is. The DeepSeek leg needs a key and runs only for `format: "markdown"`. Binary responses and unknown `format` values never fall back — another provider cannot turn them into text either. With `provider` specified (parameter or settings), it is used exclusively — except `provider: "deepseek"` + `format: "origin"`, which auto-routes to local.
 
 ## Development
 
