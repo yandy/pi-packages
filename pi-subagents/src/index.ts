@@ -62,15 +62,12 @@ export default function (pi: ExtensionAPI) {
 	// widget dependency — keeping the construction graph a cycle-free DAG.
 	const notifications = new NotificationManager((msg, opts) => pi.sendMessage(msg, opts));
 
-	// Settings: owns all three in-memory values and handles load/save/emit.
-	// onMaxConcurrentChanged is wired to the limiter directly (closure captures by reference).
+	// Settings are read from pi.getSettings() on the first session_start, once the
+	// host has bound the extension runtime. The limiter closure captures by reference.
 	const settings = new SettingsManager({
 		emit: (event, payload) => pi.events.emit(event, payload),
-		cwd: process.cwd(),
-		agentDir: getAgentDir(),
 		onMaxConcurrentChanged: () => limiter.recheck(),
 	});
-	settings.load();
 
 	// Observer: receives agent lifecycle notifications and dispatches events/notifications.
 	const eventsObserver = new SubagentEventsObserver({
@@ -115,6 +112,10 @@ export default function (pi: ExtensionAPI) {
 		getRunConfig: () => settings,
 	});
 
+	// Constructed once so the first session_start can re-register the same tool
+	// with tier-dependent parameter descriptions after settings load.
+	const agentTool = new AgentTool(manager, runtime, settings, registry, getAgentDir());
+
 	// Typed service published via Symbol.for() for cross-extension access.
 	// Consumers: const { getSubagentsService } = await import("@yandy0725/pi-subagents");
 	const service = new SubagentsServiceAdapter(manager, resolveModel, runtime);
@@ -128,7 +129,15 @@ export default function (pi: ExtensionAPI) {
 		(parentSessionFile) => recoverEvictedSubagents(parentSessionFile, (path) => readFileSync(path, "utf8"), existsSync),
 	);
 
-	pi.on("session_start", (event, ctx) => lifecycle.handleSessionStart(event, ctx));
+	let settingsLoaded = false;
+	pi.on("session_start", (event, ctx) => {
+		if (!settingsLoaded) {
+			settings.load(pi.getSettings());
+			pi.registerTool(agentTool.toToolDefinition());
+			settingsLoaded = true;
+		}
+		lifecycle.handleSessionStart(event, ctx);
+	});
 	pi.on("session_before_switch", () => lifecycle.handleSessionBeforeSwitch());
 	pi.on("session_shutdown", () => lifecycle.handleSessionShutdown());
 
@@ -147,7 +156,7 @@ export default function (pi: ExtensionAPI) {
 
 	// ---- Agent tool ----
 
-	pi.registerTool(new AgentTool(manager, runtime, settings, registry, getAgentDir()).toToolDefinition());
+	pi.registerTool(agentTool.toToolDefinition());
 
 	// ---- get_subagent_result tool ----
 
@@ -162,7 +171,7 @@ export default function (pi: ExtensionAPI) {
 	const subagentsSettings = new SubagentsSettingsHandler(settings);
 
 	pi.registerCommand("subagents:settings", {
-		description: "Configure subagent settings (concurrency, turn limits, timeouts)",
+		description: "Show effective subagent settings",
 		handler: async (_args, ctx) => {
 			await subagentsSettings.handle({ ui: ctx.ui });
 		},

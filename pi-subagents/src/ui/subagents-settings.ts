@@ -1,94 +1,45 @@
-// ---- Narrow interfaces ----
+import { MODEL_TIERS, type ModelTierMap } from "../config/model-tiers";
 
-/** Narrow settings interface required by the subagents:settings command. */
+/** Narrow settings interface required by the read-only subagents:settings command. */
 export interface SubagentsSettingsManager {
 	readonly maxConcurrent: number;
 	readonly defaultMaxTurns: number | undefined;
 	readonly defaultTimeoutSeconds: number | undefined;
 	readonly graceTurns: number;
-	applyMaxConcurrent(n: number): { message: string; level: "info" | "warning" };
-	applyDefaultMaxTurns(n: number): { message: string; level: "info" | "warning" };
-	applyDefaultTimeoutSeconds(n: number): { message: string; level: "info" | "warning" };
-	applyGraceTurns(n: number): { message: string; level: "info" | "warning" };
+	readonly modelTiers?: ModelTierMap;
 }
 
-/** Narrow UI interface — only the ctx.ui methods the settings handler calls. */
+/** Narrow UI interface — only the ctx.ui method the settings handler calls. */
 export interface SubagentsSettingsUI {
-	select(title: string, options: string[]): Promise<string | undefined>;
-	input(title: string, defaultValue?: string): Promise<string | undefined>;
 	notify(message: string, level: "info" | "warning" | "error"): void;
 }
 
-// ---- Class ----
-
 /**
- * Handler for the `/subagents:settings` slash command.
+ * Handler for `/subagents:settings`.
  *
- * Call `handle({ ui })` from the Pi command registration to open the interactive
- * settings list. Lifted from `AgentsMenuHandler.showSettings`.
+ * Shows the effective runtime settings without opening dialogs or writing
+ * files. Changes belong in `extensionSettings.pi-subagents` in settings.json.
  */
 export class SubagentsSettingsHandler {
 	constructor(private readonly settings: SubagentsSettingsManager) {}
 
 	async handle({ ui }: { ui: SubagentsSettingsUI }): Promise<void> {
-		const choice = await ui.select("Settings", [
-			`Max concurrency (current: ${this.settings.maxConcurrent})`,
-			`Default max turns (current: ${this.settings.defaultMaxTurns ?? "unlimited"})`,
-			`Default timeout (current: ${this.settings.defaultTimeoutSeconds != null ? `${this.settings.defaultTimeoutSeconds}s` : "unlimited"})`,
-			`Grace turns (current: ${this.settings.graceTurns})`,
-		]);
-		if (!choice) return;
+		const maxTurns = this.settings.defaultMaxTurns == null ? "unlimited" : String(this.settings.defaultMaxTurns);
+		const timeout = this.settings.defaultTimeoutSeconds == null ? "unlimited" : `${this.settings.defaultTimeoutSeconds}s`;
+		const tiers = MODEL_TIERS.flatMap((tier) => {
+			const model = this.settings.modelTiers?.[tier];
+			return model ? [`${tier} → ${model}`] : [];
+		});
 
-		if (choice.startsWith("Max concurrency")) {
-			const val = await ui.input("Max concurrent background agents", String(this.settings.maxConcurrent));
-			if (val) {
-				const n = parseInt(val, 10);
-				if (n >= 1) {
-					const toast = this.settings.applyMaxConcurrent(n);
-					ui.notify(toast.message, toast.level);
-				} else {
-					ui.notify("Must be a positive integer.", "warning");
-				}
-			}
-		} else if (choice.startsWith("Default max turns")) {
-			const val = await ui.input(
-				"Default max turns before wrap-up (0 = unlimited)",
-				String(this.settings.defaultMaxTurns ?? 0),
-			);
-			if (val) {
-				const n = parseInt(val, 10);
-				if (n >= 0) {
-					const toast = this.settings.applyDefaultMaxTurns(n);
-					ui.notify(toast.message, toast.level);
-				} else {
-					ui.notify("Must be 0 (unlimited) or a positive integer.", "warning");
-				}
-			}
-		} else if (choice.startsWith("Default timeout")) {
-			const val = await ui.input(
-				"Default timeout in seconds (0 = unlimited)",
-				String(this.settings.defaultTimeoutSeconds ?? 0),
-			);
-			if (val) {
-				const n = parseInt(val, 10);
-				if (n >= 0) {
-					const toast = this.settings.applyDefaultTimeoutSeconds(n);
-					ui.notify(toast.message, toast.level);
-				} else {
-					ui.notify("Must be 0 (unlimited) or a positive integer.", "warning");
-				}
-			}
-		} else if (choice.startsWith("Grace turns")) {
-			const val = await ui.input("Grace turns after wrap-up steer", String(this.settings.graceTurns));
-			if (val) {
-				const n = parseInt(val, 10);
-				if (n >= 1) {
-					const toast = this.settings.applyGraceTurns(n);
-					ui.notify(toast.message, toast.level);
-				} else {
-					ui.notify("Must be a positive integer.", "warning");
-				}
-			}
-		}
+		const lines = [
+			"Subagent settings (read-only):",
+			`Max concurrency: ${this.settings.maxConcurrent}`,
+			`Default max turns: ${maxTurns}`,
+			`Default timeout: ${timeout}`,
+			`Grace turns: ${this.settings.graceTurns}`,
+			`Model tiers: ${tiers.length > 0 ? tiers.join(", ") : "none configured"}`,
+			"Edit extensionSettings.pi-subagents in global/project settings.json, then run /reload.",
+		];
+		ui.notify(lines.join("\n"), "info");
 	}
 }

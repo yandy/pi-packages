@@ -33,8 +33,10 @@ describe("resolveModelTier", () => {
 		const result = resolveModelTier("advanced", { fast: "haiku" });
 		expect(result.model).toBeUndefined();
 		expect(result.error).toContain('Model tier "advanced" is not configured');
-		expect(result.error).toContain(".pi/subagents.json");
-		expect(result.error).toContain("~/.pi/agent/subagents.json");
+		expect(result.error).toContain("extensionSettings.pi-subagents.modelTiers");
+		expect(result.error).toContain("global");
+		expect(result.error).toContain("project");
+		expect(result.error).toContain("settings.json");
 	});
 
 	it("treats a blank configured reference as unconfigured", () => {

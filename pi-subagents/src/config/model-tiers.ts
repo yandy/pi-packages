@@ -1,7 +1,8 @@
 /**
  * model-tiers.ts — Capability/cost tier vocabulary for subagent model selection.
  *
- * Users map tiers to real model references in `subagents.json` (`modelTiers`).
+ * Users map tiers to real model references under `extensionSettings.pi-subagents.modelTiers`
+ * in global/project `settings.json`.
  * The subagent tool's per-call `model` parameter accepts those tier names as
  * aliases; spawn configuration resolves one mapping before real model resolution.
  * Frontmatter and cross-extension service model values remain real model references.
@@ -11,7 +12,7 @@ export const MODEL_TIERS = ["fast", "standard", "advanced"] as const;
 
 export type ModelTier = (typeof MODEL_TIERS)[number];
 
-/** Partial tier → model mapping as configured in `subagents.json`. */
+/** Partial tier → model mapping as configured in `settings.json`. */
 export type ModelTierMap = Partial<Record<ModelTier, string>>;
 
 /** Case-insensitively map a complete input value to a canonical tier. */
@@ -35,7 +36,8 @@ export interface ModelTierResolutionError {
 
 export type ModelTierResolution = ModelTierResolutionResult | ModelTierResolutionError;
 
-const SETTINGS_HINT = "Configure it in .pi/subagents.json or ~/.pi/agent/subagents.json";
+const SETTINGS_HINT =
+	"Configure it under extensionSettings.pi-subagents.modelTiers in global or project settings.json ($PI_CODING_AGENT_DIR/settings.json or <cwd>/.pi/settings.json)";
 
 /** Resolve a tier name to its configured real-model reference without resolving that reference. */
 export function resolveModelTier(input: unknown, tiers: ModelTierMap | undefined): ModelTierResolution {
@@ -50,7 +52,7 @@ export function resolveModelTier(input: unknown, tiers: ModelTierMap | undefined
 	const model = typeof configured === "string" ? configured.trim() : "";
 	if (!model) {
 		return {
-			error: `Model tier "${tier}" is not configured. ${SETTINGS_HINT}, e.g. {"modelTiers": {"${tier}": "provider/modelId"}}.`,
+			error: `Model tier "${tier}" is not configured. ${SETTINGS_HINT}, e.g. {"extensionSettings":{"pi-subagents":{"modelTiers":{"${tier}":"provider/modelId"}}}}.`,
 		};
 	}
 

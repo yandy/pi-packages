@@ -38,19 +38,23 @@ pi install npm:@yandy0725/pi-sandbox
 
 ![pi-subagents 面板：四个并行子代理各自的模型、工具调用数、token、花销与耗时](https://yandy.github.io/assets/pi-subagents-panel.png)
 
-真正改变日常的是**三档模型**：在 `subagents.json` 里把 `fast` / `standard` / `advanced` 映射到真实模型，映射表会出现在 `subagent` 工具的 `model` 参数描述里，模型自己就能判断「找文件用 fast、做架构评审用 advanced」。
+真正改变日常的是**三档模型**：在 `settings.json` 的 `extensionSettings.pi-subagents.modelTiers` 里把 `fast` / `standard` / `advanced` 映射到真实模型，映射表会出现在 `subagent` 工具的 `model` 参数描述里，模型自己就能判断「找文件用 fast、做架构评审用 advanced」。
 
 ```json
 {
-  "modelTiers": {
-    "fast": "deepseek-flash",
-    "standard": "deepseek-flash",
-    "advanced": "qwen3.8-max"
+  "extensionSettings": {
+    "pi-subagents": {
+      "modelTiers": {
+        "fast": "deepseek-flash",
+        "standard": "deepseek-flash",
+        "advanced": "qwen3.8-max"
+      }
+    }
   }
 }
 ```
 
-没有 `model_tier` 这种额外参数；没配置的档位根本不会出现在参数描述和提示里，也不会有别的模型悄悄顶替；agent 的 frontmatter 写死了模型时永远以它为准。全局 `$PI_CODING_AGENT_DIR/subagents.json`（默认 `~/.pi/agent/subagents.json`）与项目 `.pi/subagents.json` 按**档位**合并，项目里只改一档，不用把另外两档再抄一遍。
+没有 `model_tier` 这种额外参数；没配置的档位根本不会出现在参数描述和提示里，也不会有别的模型悄悄顶替；agent 的 frontmatter 写死了模型时永远以它为准。全局 `$PI_CODING_AGENT_DIR/settings.json`（默认 `~/.pi/agent/settings.json`）与项目 `.pi/settings.json` 递归合并，项目里只改一档，不用把另外两档再抄一遍。
 
 ![用 /subagents:sessions 只读回看某个子代理的完整 transcript](https://yandy.github.io/assets/pi-subagents-session.png)
 

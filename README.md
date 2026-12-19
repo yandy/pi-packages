@@ -38,19 +38,23 @@ Sub-agents run inside the same pi runtime (not as child processes), so tool name
 
 ![pi-subagents panel: four parallel sub-agents with their own model, tool calls, tokens, cost and duration](https://yandy.github.io/assets/pi-subagents-panel.png)
 
-What changes your day is **model tiers**: map `fast` / `standard` / `advanced` to real models in `subagents.json`, and the mapping is listed right in the `subagent` tool's `model` parameter description — the model decides on its own that "find the files" is a `fast` job and "review this architecture" is an `advanced` one.
+What changes your day is **model tiers**: map `fast` / `standard` / `advanced` to real models under `extensionSettings.pi-subagents.modelTiers` in `settings.json`, and the mapping is listed right in the `subagent` tool's `model` parameter description — the model decides on its own that "find the files" is a `fast` job and "review this architecture" is an `advanced` one.
 
 ```json
 {
-  "modelTiers": {
-    "fast": "deepseek-flash",
-    "standard": "deepseek-flash",
-    "advanced": "qwen3.8-max"
+  "extensionSettings": {
+    "pi-subagents": {
+      "modelTiers": {
+        "fast": "deepseek-flash",
+        "standard": "deepseek-flash",
+        "advanced": "qwen3.8-max"
+      }
+    }
   }
 }
 ```
 
-There is no extra `model_tier` parameter; unconfigured tiers never appear in the parameter description or the prompt, nothing gets silently substituted, and a model pinned in an agent's frontmatter always wins. The global `$PI_CODING_AGENT_DIR/subagents.json` (default `~/.pi/agent/subagents.json`) and the project `.pi/subagents.json` merge **per tier**, so a project can override one tier without restating the other two.
+There is no extra `model_tier` parameter; unconfigured tiers never appear in the parameter description or the prompt, nothing gets silently substituted, and a model pinned in an agent's frontmatter always wins. The global `$PI_CODING_AGENT_DIR/settings.json` (default `~/.pi/agent/settings.json`) and the project `.pi/settings.json` merge recursively, so a project can override one tier without restating the other two.
 
 ![Reading a sub-agent's full transcript read-only via /subagents:sessions](https://yandy.github.io/assets/pi-subagents-session.png)
 

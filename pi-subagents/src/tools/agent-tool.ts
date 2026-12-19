@@ -70,7 +70,7 @@ function buildTierTable(tiers: ModelTierMap | undefined): string | undefined {
  * (intent + trigger + the exact value to pass), and where the real model behind
  * each tier is documented. The mapped model values stay out of guidelines — they
  * are the parameter description's job — so this text never leaks config data,
- * and a tier added or removed in `subagents.json` cannot leave stale advice here.
+ * and a tier added or removed in `extensionSettings.pi-subagents.modelTiers` cannot leave stale advice here.
  */
 function buildTierGuidelines(tiers: ModelTierMap | undefined): string[] {
 	const configured = MODEL_TIERS.filter((tier) => tiers?.[tier]);

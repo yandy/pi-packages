@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/lifecycle/create-subagent-session", async () => {
 	const actual = await vi.importActual<typeof import("../src/lifecycle/create-subagent-session")>(
@@ -14,14 +17,16 @@ import subagentsExtension from "../src/index";
 import { createSubagentSession } from "../src/lifecycle/create-subagent-session";
 import { createMockSession, createSubagentSessionStub, toSubagentSession } from "./helpers/mock-session";
 
-function makePi() {
+function makePi(settings: unknown = {}) {
 	const tools = new Map<string, any>();
 	const handlers = new Map<string, any>();
 	const commands = new Map<string, any>();
 	const eventHandlers = new Map<string, any>();
+	const getSettings = vi.fn(() => settings);
 
 	return {
 		pi: {
+			getSettings,
 			registerMessageRenderer: vi.fn(),
 			registerTool: vi.fn((tool: any) => {
 				tools.set(tool.name, tool);
@@ -45,7 +50,12 @@ function makePi() {
 		tools,
 		handlers,
 		commands,
+		getSettings,
 	};
+}
+
+function modelParameterDescription(tool: any): string {
+	return tool?.parameters?.properties?.model?.description ?? "";
 }
 
 function makeHeadlessCtx() {
@@ -68,6 +78,18 @@ function makeHeadlessCtx() {
 		},
 	} as any;
 }
+
+let isolatedAgentDir: string;
+
+beforeEach(() => {
+	isolatedAgentDir = mkdtempSync(join(tmpdir(), "pi-subagents-print-"));
+	vi.stubEnv("PI_CODING_AGENT_DIR", isolatedAgentDir);
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	rmSync(isolatedAgentDir, { recursive: true, force: true });
+});
 
 describe("print mode background notifications", () => {
 	afterEach(() => {
@@ -111,6 +133,57 @@ describe("print mode background notifications", () => {
 	});
 });
 
+describe("session_start settings loading", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it("does not read host settings during extension factory", () => {
+		const { pi, getSettings } = makePi();
+		subagentsExtension(pi);
+		expect(getSettings).not.toHaveBeenCalled();
+	});
+
+	it("loads settings on the first session_start and re-registers AgentTool with tiers", async () => {
+		const settings = {
+			extensionSettings: {
+				"pi-subagents": {
+					maxConcurrent: 9,
+					modelTiers: { fast: "deepseek-flash" },
+				},
+			},
+		};
+		const { pi, tools, handlers, commands, getSettings } = makePi(settings);
+		subagentsExtension(pi);
+
+		const agentRegistrations = () =>
+			pi.registerTool.mock.calls.filter(([definition]: [any]) => definition.name === "subagent");
+		expect(agentRegistrations()).toHaveLength(1);
+		expect(modelParameterDescription(tools.get("subagent"))).not.toContain("Configured tier aliases");
+
+		const ctx = makeHeadlessCtx();
+		await handlers.get("session_start")?.({}, ctx);
+
+		expect(getSettings).toHaveBeenCalledOnce();
+		expect(agentRegistrations()).toHaveLength(2);
+		expect(modelParameterDescription(tools.get("subagent"))).toContain(
+			'model: "fast" → deepseek-flash',
+		);
+
+		const notify = vi.fn();
+		await commands.get("subagents:settings").handler("", { ...ctx, ui: { ...ctx.ui, notify } });
+		const summary = notify.mock.calls[0][0] as string;
+		expect(summary).toContain("Max concurrency: 9");
+		expect(summary).toContain("deepseek-flash");
+
+		await handlers.get("session_start")?.({}, ctx);
+		expect(getSettings).toHaveBeenCalledOnce();
+		expect(agentRegistrations()).toHaveLength(2);
+
+		await handlers.get("session_shutdown")?.({}, ctx);
+	});
+});
+
 describe("operator prompt default silence", () => {
 	afterEach(() => vi.restoreAllMocks());
 
@@ -132,7 +205,9 @@ describe("operator prompt default silence", () => {
 
 		await commands.get("subagents:settings").handler("", ctx);
 
-		expect(ctx.ui.select).toHaveBeenCalledTimes(1);
+		expect(ctx.ui.notify).toHaveBeenCalledTimes(1);
+		expect(ctx.ui.select).not.toHaveBeenCalled();
+		expect(ctx.ui.input).not.toHaveBeenCalled();
 		expect(pi.events.emit).not.toHaveBeenCalled();
 	});
 });
