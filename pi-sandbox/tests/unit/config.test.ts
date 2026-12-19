@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SANDBOX_CONFIG, getSandboxConfig, loadSandboxConfig, resetSandboxConfigCache, validateSandboxConfig } from "../../src/config";
+import { DEFAULT_SANDBOX_CONFIG, getSandboxConfig, loadSandboxConfig, loadSandboxConfigParts, resetSandboxConfigCache, validateSandboxConfig } from "../../src/config";
 import { resetConfigWarningStateForTests, setConfigWarningSink, takeConfigWarnings } from "../../src/config-warnings";
 
 let dir: string;
@@ -251,6 +251,38 @@ describe("getSandboxConfig (fail-safe + cache)", () => {
 		writeProject({ runnerCommand: ["myrunner"] }); // 若误读 project 层会 throw → fail-safe warn
 		expect(getSandboxConfig({ cwd: projectDir })).toEqual(DEFAULT_SANDBOX_CONFIG);
 		expect(warnings).toEqual([]);
+	});
+});
+
+describe("loadSandboxConfigParts", () => {
+	it("returns the validated core and writable roots on success", () => {
+		const extra = join(dir, "parts-success");
+		mkdirSync(extra);
+		writeGlobal({ mode: "read-only", probeTimeoutMs: 1234 });
+		writeWritable([extra]);
+
+		const parts = loadSandboxConfigParts();
+
+		expect(parts.ok).toBe(true);
+		if (!parts.ok) return;
+		expect(parts.core.mode).toBe("read-only");
+		expect(parts.core.probeTimeoutMs).toBe(1234);
+		expect(parts.extraWritableDirs).toEqual([realpathSync.native(extra)]);
+	});
+
+	it("keeps writable roots separate from a core validation error", () => {
+		const extra = join(dir, "parts-extra");
+		mkdirSync(extra);
+		writeGlobal({ probeTimeoutMs: 0 });
+		writeWritable([extra]);
+
+		const parts = loadSandboxConfigParts();
+
+		expect(parts.ok).toBe(false);
+		if (parts.ok) return;
+		expect(parts.error).toBeInstanceOf(Error);
+		expect(parts.error).toMatchObject({ message: expect.stringMatching(/probeTimeoutMs must be a positive finite number/u) });
+		expect(parts.extraWritableDirs).toEqual([realpathSync.native(extra)]);
 	});
 });
 

@@ -205,12 +205,30 @@ function loadCoreConfig(raw: Record<string, unknown>, source: string, platform: 
 	return validated;
 }
 
+export type SandboxConfigParts =
+	| { ok: true; core: SandboxConfig; extraWritableDirs: string[] }
+	| { ok: false; error: unknown; extraWritableDirs: string[] };
+
+/**
+ * 两个公开加载入口共享的编排：先解析可写根，再校验核心配置。核心失败被包装为
+ * `{ ok: false }`，让调用方决定抛出还是 fail-safe 回落，同时不丢失已解析的可写根。
+ */
+export function loadSandboxConfigParts(deps: LoadSandboxConfigDeps = {}): SandboxConfigParts {
+	let extraWritableDirs: string[] = [];
+	try {
+		const { raw, coreSource, writableSource } = readGlobalSandboxSettings(deps);
+		extraWritableDirs = loadWritableDirs(raw.extraWritableDirs, writableSource);
+		const core = loadCoreConfig(raw, coreSource, deps.platform ?? detectHost().platform);
+		return { ok: true, core, extraWritableDirs };
+	} catch (error) {
+		return { ok: false, error, extraWritableDirs };
+	}
+}
+
 export function loadSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfig {
-	const { raw, coreSource, writableSource } = readGlobalSandboxSettings(deps);
-	// 先解析可写根：它自己不 throw，且核心校验失败时 getSandboxConfig 的 catch 仍能保留已解析结果。
-	const extraWritableDirs = loadWritableDirs(raw.extraWritableDirs, writableSource);
-	const validated = loadCoreConfig(raw, coreSource, deps.platform ?? detectHost().platform);
-	return { ...validated, extraWritableDirs };
+	const parts = loadSandboxConfigParts(deps);
+	if (!parts.ok) throw parts.error;
+	return { ...parts.core, extraWritableDirs: parts.extraWritableDirs };
 }
 
 let cachedConfig: SandboxConfig | undefined;
@@ -222,19 +240,16 @@ let cachedConfig: SandboxConfig | undefined;
  */
 export function getSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfig {
 	if (cachedConfig === undefined) {
-		let extraWritableDirs: string[] = [];
-		try {
-			const { raw, coreSource, writableSource } = readGlobalSandboxSettings(deps);
-			extraWritableDirs = loadWritableDirs(raw.extraWritableDirs, writableSource);
-			const validated = loadCoreConfig(raw, coreSource, deps.platform ?? detectHost().platform);
-			cachedConfig = { ...validated, extraWritableDirs };
-		} catch (err) {
+		const parts = loadSandboxConfigParts(deps);
+		if (parts.ok) {
+			cachedConfig = { ...parts.core, extraWritableDirs: parts.extraWritableDirs };
+		} else {
 			reportConfigWarning(
-				`sandbox: failed to load config, falling back to defaults (mode "${DEFAULT_SANDBOX_CONFIG.mode}"); valid extra writable roots from the same namespace were kept. Cause: ${err instanceof Error ? err.message : String(err)}`,
+				`sandbox: failed to load config, falling back to defaults (mode "${DEFAULT_SANDBOX_CONFIG.mode}"); valid extra writable roots from the same namespace were kept. Cause: ${parts.error instanceof Error ? parts.error.message : String(parts.error)}`,
 			);
 			// 失败隔离是双向的：核心字段坏了只回落它们自己，已解析的额外可写根仍保留；
 			// 该列表的解析本身不 throw，绝不让一边的手误吞掉另一边的授权。
-			cachedConfig = { ...DEFAULT_SANDBOX_CONFIG, extraWritableDirs };
+			cachedConfig = { ...DEFAULT_SANDBOX_CONFIG, extraWritableDirs: parts.extraWritableDirs };
 		}
 	}
 	return cachedConfig;
