@@ -27,7 +27,8 @@ describe("confine", () => {
 		expect(result.argv).toEqual([
 			"bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
 			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws",
-			"--tmpfs", "/ws/.pi", "--remount-ro", "/ws/.pi", "--", "bash", "-c", "true",
+			"--tmpfs", join("/ws", CONFIG_DIR_NAME), "--remount-ro", join("/ws", CONFIG_DIR_NAME),
+			"--", "bash", "-c", "true",
 		]);
 		expect(result.denialSignatures).toEqual(["read-only file system"]);
 		expect(result.runnerFailureRules).toEqual(backendFor("bwrap").failureRules);

@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { seatbeltBackend, seatbeltProfileArgs } from "../../../src/backends/seatbelt";
 import { prefixOf, readOnly as ro, TEMP, workspaceWrite as wsWrite } from "./helpers";
@@ -40,7 +41,7 @@ describe("protected project config root", () => {
 	});
 
 	it("appends lexical and realpath denies after the write allows", () => {
-		const pi = join(dir, ".pi");
+		const pi = join(dir, CONFIG_DIR_NAME);
 		const target = join(dir, "elsewhere");
 		mkdirSync(target);
 		symlinkSync(target, pi, "dir");
@@ -49,22 +50,22 @@ describe("protected project config root", () => {
 			workspaceRoot: dir,
 			protectedProjectRoot: pi,
 		})[1];
-		expect(profile).toContain(`(deny file-write* (subpath "${pi}"))`);
-		expect(profile).toContain(`(deny file-write* (subpath "${realpathSync.native(target)}"))`);
+		expect(profile).toContain(`(deny file-write* (subpath ${JSON.stringify(pi)}))`);
+		expect(profile).toContain(`(deny file-write* (subpath ${JSON.stringify(realpathSync.native(target))}))`);
 		expect(profile.lastIndexOf("(allow file-write*")).toBeLessThan(profile.lastIndexOf("(deny file-write* (subpath"));
 	});
 
 	it("denies creation of a missing root with one lexical rule", () => {
-		const pi = join(dir, ".pi");
+		const pi = join(dir, CONFIG_DIR_NAME);
 		const profile = seatbeltProfileArgs({ ...wsWrite, workspaceRoot: dir, protectedProjectRoot: pi })[1];
 		expect(profile.match(/\(deny file-write\* \(subpath/gu)).toHaveLength(1);
-		expect(profile).toContain(`(deny file-write* (subpath "${pi}"))`);
+		expect(profile).toContain(`(deny file-write* (subpath ${JSON.stringify(pi)}))`);
 	});
 
 	it("SBPL-escapes the protected root and leaves read-only profiles unchanged", () => {
-		const pi = `/tmp/q"uo\\te/.pi`;
+		const pi = `/tmp/q"uo\\te/${CONFIG_DIR_NAME}`;
 		const profile = seatbeltProfileArgs({ ...wsWrite, protectedProjectRoot: pi })[1];
-		expect(profile).toContain(`(deny file-write* (subpath "/tmp/q\\"uo\\\\te/.pi"))`);
+		expect(profile).toContain(`(deny file-write* (subpath ${JSON.stringify(pi)}))`);
 		expect(seatbeltProfileArgs({ ...ro, protectedProjectRoot: pi })).toEqual(seatbeltProfileArgs(ro));
 	});
 });

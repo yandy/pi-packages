@@ -1,5 +1,5 @@
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -104,7 +104,7 @@ describe("resolveWorkspaceConfig", () => {
 		expect(result.projectState).toBe("enabled");
 		expect(result.runnerKind).toBe("bwrap");
 		expect(result.config.mode).toBe("workspace-write");
-		expect(result.config.extraWritableDirs).toEqual([extraDir]);
+		expect(result.config.extraWritableDirs).toEqual([realpathSync.native(extraDir)]);
 	});
 
 	it("enables the project layer for seatbelt", () => {

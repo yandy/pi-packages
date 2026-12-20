@@ -255,7 +255,7 @@ describe("extension activate", () => {
 
 		expect(status).toContain("sandbox mode: workspace-write (config default)");
 		expect(status).toContain("project config: enabled");
-		expect(status).toContain(`project dir: ${join(project, CONFIG_DIR_NAME)}`);
+		expect(status).toContain(`project dir: ${join(realpathSync.native(project), CONFIG_DIR_NAME)}`);
 		expect(status).toContain("write/edit: denied");
 		expect(status).toContain("shell: read-only in confined shell (custom)");
 	});

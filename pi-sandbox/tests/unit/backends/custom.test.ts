@@ -1,3 +1,5 @@
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { customRunnerBackend } from "../../../src/backends/custom";
 import { bwrapBackend } from "../../../src/backends/bwrap";
@@ -5,6 +7,7 @@ import { confine } from "../../../src/confine";
 import { prefixOf, readOnly as ro } from "./helpers";
 
 const TEMP = "/session/temp";
+const PI = join("/ws", CONFIG_DIR_NAME);
 const noGpuDevices = () => [] as const;
 
 describe("customRunnerBackend", () => {
@@ -39,7 +42,7 @@ describe("confine with a custom runner", () => {
 			"myrunner", "--flag",
 			"--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
 			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws",
-			"--tmpfs", "/ws/.pi", "--remount-ro", "/ws/.pi", "--", "true",
+			"--tmpfs", PI, "--remount-ro", PI, "--", "true",
 		]);
 		expect(result.enforcement).toBe("full");
 		expect(result.denialSignatures).toEqual(["read-only file system", "permission denied"]);

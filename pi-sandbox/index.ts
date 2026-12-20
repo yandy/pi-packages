@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	parseChildDisposedEvent,
@@ -198,13 +199,15 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 				}
 				const canonicalWorkspace = canonicalPath(effectiveCwd);
 				const configDir = projectConfigDir(canonicalWorkspace);
+				const configDirText = configDir ?? "invalid CONFIG_DIR_NAME";
+				const projectSettingsPath = configDir === null ? configDirText : join(configDir, "settings.json");
 				const projectConfigText =
 					resolution.projectState === "enabled"
-						? `enabled (${configDir}/settings.json)`
+						? `enabled (${projectSettingsPath})`
 						: resolution.projectState === "untrusted"
 							? "ignored (project is not trusted)"
 							: resolution.projectState === "unsupported"
-								? `ignored (${resolution.runnerKind} cannot protect ${configDir})`
+								? `ignored (${resolution.runnerKind} cannot protect ${configDirText})`
 								: "not present";
 				const shellSupported =
 					(cfg.runnerCommand?.length ?? 0) > 0 ||
@@ -226,7 +229,7 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 					`runner: ${runnerText}`,
 					`workspace: ${canonicalWorkspace}`,
 					`project config: ${projectConfigText}`,
-					`project dir: ${configDir ?? "invalid CONFIG_DIR_NAME"} (write/edit: ${
+					`project dir: ${configDirText} (write/edit: ${
 						effective === "danger-full-access" ? "allowed" : "denied"
 					}; shell: ${shellProtection})`,
 				];
