@@ -16,6 +16,7 @@ export function customRunnerBackend(config: CustomRunnerConfig): SandboxBackend 
 	const failureRules: readonly RunnerFailureRule[] = [{ fatalSignatures: config.runnerFailureSignatures }];
 	return {
 		enforcement: "full",
+		supportsProjectConfig: true,
 		processExtraRoots: ALL_EXTRA_ROOTS,
 		fenceExtraRoots: ALL_EXTRA_ROOTS,
 		denialSignatures: ["read-only file system", "permission denied"],

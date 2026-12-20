@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	parseChildDisposedEvent,
@@ -14,7 +15,9 @@ import { proactiveTokenConsumedReminder } from "./src/escalation";
 import { announceApproval } from "./src/notification";
 import { createPermissionCommand, processPermissionState } from "./src/permission";
 import { canonicalPath } from "./src/policy";
-import { chainFor, fenceBackendFor, selectRunner, skillPathsFor } from "./src/backends";
+import { projectConfigDir } from "./src/protected";
+import { readProjectTrusted, resolveWorkspaceConfig } from "./src/workspace-config";
+import { chainFor, fenceBackendFor, resolveGovernance, selectRunner, skillPathsFor } from "./src/backends";
 import { createSessionTemp } from "./src/session-temp";
 import { detectedToolStorageProfiles } from "./src/tool-storage/index";
 import { type Host, detectHost } from "./src/host";
@@ -167,12 +170,20 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 			state: processPermissionState,
 			// C2：pi 从不 chdir，会话 cwd 只经命令 ctx.cwd 可达；空串回落 activate 时 cwd。
 			// 会话 id 只用来显示路径：/permission 查询不创建会话 temp 目录（spec 2026-12-02 §6）。
-			describeStatus: (statusCwd, sessionId) => {
+			describeStatus: (statusCwd, sessionId, statusCtx) => {
 				const effectiveCwd = statusCwd || cwd;
-				const cfg = getSandboxConfig();
+				const globalConfig = getSandboxConfig({ platform: host.platform });
+				const resolution = resolveWorkspaceConfig({
+					cwd: effectiveCwd,
+					projectTrusted: readProjectTrusted(statusCtx ?? {}),
+					platform: host.platform,
+					globalConfig,
+				});
+				const cfg = resolution.config;
 				const effective = processPermissionState.override ?? cfg.mode;
 				const source = processPermissionState.override !== null ? "/permission override" : "config default";
 				let runnerText: string;
+				let selected: ReturnType<typeof selectRunner> | undefined;
 				// Ruling 19：danger-full-access 首判——自定义 runner 已配置但模式为全放行时，
 				// runner 行必须显示 bypassed（runner 不参与该模式的执行）。
 				if (effective === "danger-full-access") {
@@ -180,19 +191,47 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 				} else if (cfg.runnerCommand !== null && cfg.runnerCommand.length > 0) {
 					runnerText = `custom command (${cfg.runnerCommand.join(" ")})`;
 				} else {
-					const selected = selectRunner(cfg.probeTimeoutMs, { platform: host.platform });
+					selected = selectRunner(cfg.probeTimeoutMs, { platform: host.platform });
 					runnerText =
 						selected.runner === "unavailable"
 							? "unavailable (fail-closed: confined commands will be refused)"
 							: `${selected.runner} (${selected.enforcement} enforcement)`;
 				}
 				const canonicalWorkspace = canonicalPath(effectiveCwd);
+				const configDir = projectConfigDir(canonicalWorkspace);
+				const configDirText = configDir ?? "invalid CONFIG_DIR_NAME";
+				const projectSettingsPath = configDir === null ? configDirText : join(configDir, "settings.json");
+				const projectConfigText =
+					resolution.projectState === "enabled"
+						? `enabled (${projectSettingsPath})`
+						: resolution.projectState === "untrusted"
+							? "ignored (project is not trusted)"
+							: resolution.projectState === "unsupported"
+								? `ignored (${resolution.runnerKind} cannot protect ${configDirText})`
+								: "not present";
+				const shellSupported =
+					(cfg.runnerCommand?.length ?? 0) > 0 ||
+					(selected !== undefined &&
+						selected.runner !== "unavailable" &&
+						resolveGovernance(host.platform, cfg.runnerCommand, selected).process.supportsProjectConfig);
+				const shellProtection =
+					effective === "danger-full-access"
+						? "inactive (danger-full-access)"
+						: effective === "read-only"
+							? "inactive (read-only denies all writes)"
+							: shellSupported
+								? `read-only in confined shell (${cfg.runnerCommand?.length ? "custom" : selected?.runner})`
+								: `NOT enforced by confined shell (${selected?.runner ?? "unavailable"}); write/edit still denied`;
 				// 授予面文案跟随围栏侧后端：windows-acl 平台链上进程侧一个额外根都不授予。
 				const fenceBackend = fenceBackendFor(host.platform, cfg.runnerCommand);
 				const lines = [
 					`sandbox mode: ${effective} (${source})`,
 					`runner: ${runnerText}`,
 					`workspace: ${canonicalWorkspace}`,
+					`project config: ${projectConfigText}`,
+					`project dir: ${configDirText} (write/edit: ${
+						effective === "danger-full-access" ? "allowed" : "denied"
+					}; shell: ${shellProtection})`,
 				];
 				const tempPath = sessionTemp.path(sessionId);
 				lines.push(`temp: ${tempPath}${existsSync(tempPath) ? "" : " (created on first use)"}`);

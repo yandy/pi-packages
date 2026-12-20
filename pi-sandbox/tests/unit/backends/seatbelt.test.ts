@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { seatbeltBackend, seatbeltProfileArgs } from "../../../src/backends/seatbelt";
 import { prefixOf, readOnly as ro, TEMP, workspaceWrite as wsWrite } from "./helpers";
 
@@ -25,6 +29,47 @@ describe("seatbeltProfileArgs", () => {
 	});
 });
 
+describe("protected project config root", () => {
+	let dir: string;
+
+	beforeEach(() => {
+		dir = realpathSync.native(mkdtempSync(join(tmpdir(), "seatbelt-protected-")));
+	});
+
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("appends lexical and realpath denies after the write allows", () => {
+		const pi = join(dir, CONFIG_DIR_NAME);
+		const target = join(dir, "elsewhere");
+		mkdirSync(target);
+		symlinkSync(target, pi, "dir");
+		const profile = seatbeltProfileArgs({
+			...wsWrite,
+			workspaceRoot: dir,
+			protectedProjectRoot: pi,
+		})[1];
+		expect(profile).toContain(`(deny file-write* (subpath ${JSON.stringify(pi)}))`);
+		expect(profile).toContain(`(deny file-write* (subpath ${JSON.stringify(realpathSync.native(target))}))`);
+		expect(profile.lastIndexOf("(allow file-write*")).toBeLessThan(profile.lastIndexOf("(deny file-write* (subpath"));
+	});
+
+	it("denies creation of a missing root with one lexical rule", () => {
+		const pi = join(dir, CONFIG_DIR_NAME);
+		const profile = seatbeltProfileArgs({ ...wsWrite, workspaceRoot: dir, protectedProjectRoot: pi })[1];
+		expect(profile.match(/\(deny file-write\* \(subpath/gu)).toHaveLength(1);
+		expect(profile).toContain(`(deny file-write* (subpath ${JSON.stringify(pi)}))`);
+	});
+
+	it("SBPL-escapes the protected root and leaves read-only profiles unchanged", () => {
+		const pi = `/tmp/q"uo\\te/${CONFIG_DIR_NAME}`;
+		const profile = seatbeltProfileArgs({ ...wsWrite, protectedProjectRoot: pi })[1];
+		expect(profile).toContain(`(deny file-write* (subpath ${JSON.stringify(pi)}))`);
+		expect(seatbeltProfileArgs({ ...ro, protectedProjectRoot: pi })).toEqual(seatbeltProfileArgs(ro));
+	});
+});
+
 describe("seatbeltBackend", () => {
 	it("uses the injected sandbox-exec", () => {
 		const inv = prefixOf(seatbeltBackend, ro, { seatbeltExec: "/usr/bin/sbx" });
@@ -35,5 +80,9 @@ describe("seatbeltBackend", () => {
 	it("has no functional probe: the enforcement is static", () => {
 		expect(seatbeltBackend.probe).toBeUndefined();
 		expect(seatbeltBackend.enforcement).toBe("full");
+	});
+
+	it("accepts the project config layer because it can deny the nested root", () => {
+		expect(seatbeltBackend.supportsProjectConfig).toBe(true);
 	});
 });

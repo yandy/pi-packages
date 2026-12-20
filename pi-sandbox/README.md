@@ -117,7 +117,7 @@ Immediately before the initial approval selection, the visible UI's instance emi
 
 ## Configuration
 
-Only the global `~/.pi/agent/settings.json` is read, under `extensionSettings.pi-sandbox`. The parsed config is cached for the lifetime of an extension instance, so restarting pi is the guaranteed way to pick up changes; `/reload` is not guaranteed to rebuild that cache. Project `.pi/settings.json` files are **not read for this namespace, even when the project is trusted**: pi-sandbox loads global settings with project loading disabled. (The project directory is writable by the confined model, so a project config layer would hand the model the ability to rewrite its own `mode` / `runnerCommand` / writable roots.) The legacy `~/.pi/agent/sandbox.json` and `~/.pi/agent/sandbox-writable.json` files are ignored silently, with no compatibility warnings.
+Settings are read under `extensionSettings.pi-sandbox` from both the global `<agentDir>/settings.json` and the project `<cwd>/<CONFIG_DIR_NAME>/settings.json`. `CONFIG_DIR_NAME` is the host's project config directory name (`.pi` by default; it can be customized by pi), so pi-sandbox does not hardcode `.pi`. The project layer is loaded **only when pi reports the project as trusted** and the selected process runner can protect that directory inside a writable workspace. The host merges `extensionSettings` recursively; scalar values and arrays from the project replace their global counterparts. Global config stays cached for the extension instance, and project config is cached per canonical cwd, trust state, and capability: restarting pi is the guaranteed way to pick up changes, and `/reload` is not guaranteed to rebuild these caches. The legacy `~/.pi/agent/sandbox.json` and `~/.pi/agent/sandbox-writable.json` files are ignored silently, with no compatibility warnings.
 
 `~/.pi/agent/settings.json`:
 
@@ -158,6 +158,25 @@ Add custom roots directly to the same array:
 ```
 
 Extra writable roots apply in `workspace-write` mode only, beyond the workspace and the session temp dir. On Windows they are writable for the write and edit tools only: confined commands are denied there and go through escalation. Entries must be absolute paths; `~` / `~/` (Win32 `~\`) expand to your home, `~user` is unsupported. Non-absolute, missing, or non-directory entries are warned about at load and ignored one by one. An `extraWritableDirs` value that is not an array of strings is warned about and ignored as a whole, leaving no extra roots; an absent value or `[]` means no extra roots, silently. The list is independent of the core fields: it never changes `mode` or the runner settings, and valid roots still apply if invalid `runnerCommand` / `runnerFailureSignatures` or `probeTimeoutMs` make the core config fall back to defaults. If the host cannot parse the whole `settings.json`, it owns that syntax error and pi-sandbox receives no namespace, so its defaults apply.
+
+### Project config directory protection
+
+In `workspace-write`, pi-sandbox protects `<workspace>/<CONFIG_DIR_NAME>` even though the rest of the workspace is writable. This keeps confined writes away from project extensions, agents, skills, prompts, themes, and the project sandbox settings themselves. The write/edit fence denies the path on every platform, including when it does not exist and when `extraWritableDirs` names it or one of its ancestors. `danger-full-access` and an approved escalation bypass the protection; `read-only` already denies all writes.
+
+Shell-side enforcement depends on the **actually selected** runner:
+
+| Runner | Project dir in confined shell | Project settings layer |
+|---|---|---|
+| bwrap | read-only bind after all writable mounts | supported |
+| seatbelt | trailing SBPL deny for lexical and resolved paths | supported |
+| custom bwrap-compatible runner | same bwrap-profile behavior | supported |
+| landlock | not enforceable: allow-list rules cannot subtract a child tree | ignored entirely |
+| windows-acl | no nested deny ACE / delete-right carve-out yet | ignored entirely |
+| unavailable | no verified process confinement | ignored entirely |
+
+On Linux, if bwrap is unavailable and the chain falls back to landlock, the project namespace is therefore ignored even though bwrap would have supported it. “Ignored entirely” means none of its values—including `mode`, `runnerCommand`, and `extraWritableDirs`—are validated or applied; global settings remain in effect and a non-empty project namespace produces one warning per cached workspace/key. `/permission` shows whether the project layer is enabled, untrusted, absent, or ignored for the selected runner, and reports the shell protection state.
+
+For a missing project directory, bwrap mounts a read-only tmpfs at that path. This blocks creating it from the confined command; bwrap may leave an empty mountpoint directory in the host workspace. A symlinked project config directory fails closed before spawn. Seatbelt denies both the lexical path and its realpath. The protection is path-based: an existing hard link to a file inside the directory can still be modified through that alias, and Seatbelt's real-macOS behavior remains unverified because this repository has no macOS CI.
 
 Config warnings never go straight to the terminal: the config is read before any UI context exists, so warnings are buffered and then delivered by the first session with a UI — in the TUI they show up in the chat as a `Warning: …` line (rather than being painted over by the interface), while `-p` / JSON mode writes them to stderr.
 
@@ -206,10 +225,10 @@ Use the global `extraWritableDirs` array for those custom paths and tools withou
 
 ## Migrating from pi-container-sandbox 1.x
 
-- Config lives in the global `~/.pi/agent/settings.json` under `extensionSettings.pi-sandbox`; project `.pi/settings.json` is not read for this namespace, even when trusted. The legacy `sandbox.json` and `sandbox-writable.json` files are ignored silently — move any settings you rely on into the new namespace. The old `image`/`runtime`/`host` sections are not read and have no migration effect
+- Config lives in `<agentDir>/settings.json` and, when the project is trusted and the selected runner supports project-config protection, `<cwd>/<CONFIG_DIR_NAME>/settings.json`, under `extensionSettings.pi-sandbox`. Unsupported runners ignore the entire project namespace. The legacy `sandbox.json` and `sandbox-writable.json` files are ignored silently — move any settings you rely on into the new namespace. The old `image`/`runtime`/`host` sections are not read and have no migration effect
 - The container runtime (docker/podman), image builds, `runtime.mounts`, the `/sandbox` command, `--container*` flags, and the external-path approval flow are not part of this package
 - Container-grade isolation (separate filesystem/network namespaces) is out of scope for this package. The old `@yandy0725/pi-container-sandbox` is retired from this repo (npm package deprecated; source in git history at `pi-container-sandbox-v1.3.0`)
-- If you still run the old `@yandy0725/pi-container-sandbox`: it and `pi-sandbox` are **mutually exclusive** — both take over `bash`/`write`/`edit`, but their configuration formats differ (the old package reads `~/.pi/agent/sandbox.json`; this version reads `extensionSettings.pi-sandbox` in `~/.pi/agent/settings.json`) — enable only one at a time, and uninstall or disable the other before switching. pi-sandbox ignores project settings; the old package still reads its own project scope
+- If you still run the old `@yandy0725/pi-container-sandbox`: it and `pi-sandbox` are **mutually exclusive** — both take over `bash`/`write`/`edit`, but their configuration formats differ (the old package reads `~/.pi/agent/sandbox.json`; this version reads `extensionSettings.pi-sandbox` in `~/.pi/agent/settings.json`) — enable only one at a time, and uninstall or disable the other before switching. pi-sandbox reads project settings only under the trust and runner-capability rules above; the old package still reads its own project scope
 
 ## Development
 

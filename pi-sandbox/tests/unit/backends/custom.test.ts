@@ -1,3 +1,5 @@
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { customRunnerBackend } from "../../../src/backends/custom";
 import { bwrapBackend } from "../../../src/backends/bwrap";
@@ -5,6 +7,7 @@ import { confine } from "../../../src/confine";
 import { prefixOf, readOnly as ro } from "./helpers";
 
 const TEMP = "/session/temp";
+const PI = join("/ws", CONFIG_DIR_NAME);
 const noGpuDevices = () => [] as const;
 
 describe("customRunnerBackend", () => {
@@ -21,6 +24,7 @@ describe("customRunnerBackend", () => {
 		expect(backend.enforcement).toBe("full");
 		expect(backend.processExtraRoots).toEqual(bwrapBackend.processExtraRoots);
 		expect(backend.fenceExtraRoots).toEqual(bwrapBackend.fenceExtraRoots);
+		expect(backend.supportsProjectConfig).toBe(true);
 		expect(backend.denialSignatures).toEqual(["read-only file system", "permission denied"]);
 		expect(backend.failureRules).toEqual([{ fatalSignatures: ["myrunner: "] }]);
 		expect(backend.discoversGpuDevices).toBe(true);
@@ -37,7 +41,8 @@ describe("confine with a custom runner", () => {
 		expect(result.argv).toEqual([
 			"myrunner", "--flag",
 			"--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
-			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws", "--", "true",
+			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws",
+			"--tmpfs", PI, "--remount-ro", PI, "--", "true",
 		]);
 		expect(result.enforcement).toBe("full");
 		expect(result.denialSignatures).toEqual(["read-only file system", "permission denied"]);

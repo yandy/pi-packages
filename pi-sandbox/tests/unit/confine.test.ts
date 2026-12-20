@@ -1,3 +1,7 @@
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
 	assertShellAllowed,
@@ -22,11 +26,34 @@ describe("confine", () => {
 		});
 		expect(result.argv).toEqual([
 			"bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
-			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws", "--", "bash", "-c", "true",
+			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws",
+			"--tmpfs", join("/ws", CONFIG_DIR_NAME), "--remount-ro", join("/ws", CONFIG_DIR_NAME),
+			"--", "bash", "-c", "true",
 		]);
 		expect(result.denialSignatures).toEqual(["read-only file system"]);
 		expect(result.runnerFailureRules).toEqual(backendFor("bwrap").failureRules);
 	});
+	it("bwrap: an unsafe protected-path symlink becomes SandboxUnavailableError before spawn", () => {
+		const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "confine-pi-symlink-")));
+		const target = join(dir, "target");
+		mkdirSync(target);
+		symlinkSync(target, join(dir, CONFIG_DIR_NAME), "dir");
+		try {
+			expect(() => confine(["true"], "workspace-write", dir, {
+				tempRoot: TEMP,
+				selected: { runner: "bwrap", enforcement: "full" },
+				hooks: { discoverGpuDevices: noGpuDevices },
+			})).toThrow(SandboxUnavailableError);
+			expect(() => confine(["true"], "workspace-write", dir, {
+				tempRoot: TEMP,
+				selected: { runner: "bwrap", enforcement: "full" },
+				hooks: { discoverGpuDevices: noGpuDevices },
+			})).toThrow(/symlink or cannot be inspected/u);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("landlock: injected launcher path, per-backend dialect (no cross-backend union)", () => {
 		const result = confine(["true"], "read-only", "/ws", { tempRoot: TEMP,
 			selected: { runner: "landlock", enforcement: "partial" },

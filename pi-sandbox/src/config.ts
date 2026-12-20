@@ -6,7 +6,8 @@ import { asRecord, asStringArray, settingsSection } from "@yandy0725/pi-shared/s
 import { fenceBackendFor } from "./backends";
 import { detectHost } from "./host";
 import { reportConfigWarning } from "./config-warnings";
-import { isSandboxMode, type SandboxMode } from "./policy";
+import { canonicalPath, isSandboxMode, type SandboxMode } from "./policy";
+import { projectConfigDir } from "./protected";
 
 /** global settings.json 的 `extensionSettings.pi-sandbox` 命名空间。 */
 export interface SandboxConfig {
@@ -165,36 +166,83 @@ export function loadWritableDirs(raw: unknown, source: string): string[] {
 }
 
 /**
- * 只读 global settings（`~/.pi/agent/settings.json` 的 `extensionSettings.pi-sandbox`）。
- * `projectTrusted: false` 保证项目级 `<cwd>/.pi/settings.json` 不被加载：项目目录对模型可写，
- * 把配置层留在那里等于把 mode / runnerCommand / 可写根的改写权交给模型。旧 `sandbox.json`
- * 与 `sandbox-writable.json` 不再读取，缺失或存在都静默忽略。
+ * Reads global settings and, only when cwd + project trust + backend capability are supplied,
+ * the project `<cwd>/<CONFIG_DIR_NAME>/settings.json` layer. Untrusted or unsupported project
+ * layers are never validated or applied. Legacy `sandbox.json` and `sandbox-writable.json` files
+ * are ignored silently.
  */
 export interface LoadSandboxConfigDeps {
-	/** SettingsManager 的路径上下文；项目层始终不加载。缺省为当前进程 cwd。 */
+	/** SettingsManager 的路径上下文；项目层只有在 cwd、信任与能力同时具备时才加载。 */
 	cwd?: string;
 	/** 平台链所在的平台（注入点）；缺省为运行中的宿主。加载配置不探测 runner。 */
 	platform?: NodeJS.Platform;
+	/** Whether pi's project trust gate accepted this cwd. Defaults to false. */
+	projectTrusted?: boolean;
+	/** Whether the selected process backend can protect the project config directory. Defaults to false. */
+	projectLayerAllowed?: boolean;
+	/** Selected runner name used only in the ignored-project warning. */
+	runnerKind?: string;
 }
 
-interface GlobalSandboxSettings {
+interface ResolvedSandboxSettings {
 	raw: Record<string, unknown>;
 	coreSource: string;
 	writableSource: string;
 }
 
-function readGlobalSandboxSettings(deps: LoadSandboxConfigDeps): GlobalSandboxSettings {
+/** An empty object changes nothing and therefore does not trigger runner selection or warnings. */
+function hasExplicitProjectNamespace(manager: SettingsManager): boolean {
+	const section = settingsSection(manager.getProjectSettings(), "pi-sandbox");
+	if (section === undefined) return false;
+	const record = asRecord(section);
+	return record === undefined || Object.keys(record).length > 0;
+}
+
+function readSandboxSettings(deps: LoadSandboxConfigDeps): ResolvedSandboxSettings {
 	const agentDir = getAgentDir();
 	const settingsSource = join(agentDir, "settings.json");
+	const projectDir = deps.cwd === undefined ? null : projectConfigDir(deps.cwd);
+	const projectTrusted = deps.projectTrusted === true && projectDir !== null;
 	// Host settings diagnostics report non-syntax read/lock failures (and JSON syntax
 	// errors); sandbox intentionally does not duplicate those warnings here.
-	const manager = SettingsManager.create(deps.cwd ?? process.cwd(), agentDir, { projectTrusted: false });
-	const raw = asRecord(settingsSection(manager.getGlobalSettings(), "pi-sandbox")) ?? {};
+	const manager = SettingsManager.create(deps.cwd ?? process.cwd(), agentDir, { projectTrusted });
+	const globalRaw = asRecord(settingsSection(manager.getGlobalSettings(), "pi-sandbox")) ?? {};
+	const projectPresent = projectTrusted && hasExplicitProjectNamespace(manager);
+	const projectAccepted = projectPresent && deps.projectLayerAllowed === true;
+	const projectSettingsSource = projectDir === null ? undefined : join(projectDir, "settings.json");
+
+	if (projectPresent && !projectAccepted) {
+		reportConfigWarning(
+			`sandbox: project extensionSettings.pi-sandbox in ${projectSettingsSource} ignored: selected runner "${deps.runnerKind ?? "unknown"}" cannot protect ${projectDir}; global settings remain in effect`,
+		);
+	}
+
+	const raw = projectAccepted ? (asRecord(settingsSection(manager.getSettings(), "pi-sandbox")) ?? {}) : globalRaw;
+	const globalCoreSource = `${settingsSource}#extensionSettings.pi-sandbox`;
+	const globalWritableSource = `${settingsSource}#extensionSettings.pi-sandbox.extraWritableDirs`;
+	if (!projectAccepted || projectSettingsSource === undefined) {
+		return { raw, coreSource: globalCoreSource, writableSource: globalWritableSource };
+	}
+	const projectCoreSource = `${projectSettingsSource}#extensionSettings.pi-sandbox`;
 	return {
 		raw,
-		coreSource: `${settingsSource}#extensionSettings.pi-sandbox`,
-		writableSource: `${settingsSource}#extensionSettings.pi-sandbox.extraWritableDirs`,
+		coreSource: `${globalCoreSource} merged with ${projectCoreSource}`,
+		writableSource: `${globalWritableSource} merged with ${projectCoreSource}.extraWritableDirs`,
 	};
+}
+
+const projectPresenceCache = new Map<string, boolean>();
+
+/** Inspect only the presence of a non-empty project namespace; never validate or apply it. */
+export function hasProjectSandboxConfig(deps: { cwd: string; projectTrusted?: boolean }): boolean {
+	if (deps.projectTrusted !== true || projectConfigDir(deps.cwd) === null) return false;
+	const key = canonicalPath(deps.cwd);
+	const cached = projectPresenceCache.get(key);
+	if (cached !== undefined) return cached;
+	const manager = SettingsManager.create(deps.cwd, getAgentDir(), { projectTrusted: true });
+	const present = hasExplicitProjectNamespace(manager);
+	projectPresenceCache.set(key, present);
+	return present;
 }
 
 function loadCoreConfig(raw: Record<string, unknown>, source: string, platform: NodeJS.Platform): SandboxConfig {
@@ -216,7 +264,7 @@ export type SandboxConfigParts =
 export function loadSandboxConfigParts(deps: LoadSandboxConfigDeps = {}): SandboxConfigParts {
 	let extraWritableDirs: string[] = [];
 	try {
-		const { raw, coreSource, writableSource } = readGlobalSandboxSettings(deps);
+		const { raw, coreSource, writableSource } = readSandboxSettings(deps);
 		extraWritableDirs = loadWritableDirs(raw.extraWritableDirs, writableSource);
 		const core = loadCoreConfig(raw, coreSource, deps.platform ?? detectHost().platform);
 		return { ok: true, core, extraWritableDirs };
@@ -232,6 +280,36 @@ export function loadSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConf
 }
 
 let cachedConfig: SandboxConfig | undefined;
+const workspaceConfigCache = new Map<string, SandboxConfig>();
+
+function failSafeWorkspaceConfig(parts: Extract<SandboxConfigParts, { ok: false }>): SandboxConfig {
+	reportConfigWarning(
+		`sandbox: failed to load config, falling back to defaults (mode "${DEFAULT_SANDBOX_CONFIG.mode}"); valid extra writable roots from the same namespace were kept. Cause: ${parts.error instanceof Error ? parts.error.message : String(parts.error)}`,
+	);
+	return { ...DEFAULT_SANDBOX_CONFIG, extraWritableDirs: parts.extraWritableDirs };
+}
+
+export interface WorkspaceSandboxConfigDeps extends LoadSandboxConfigDeps {
+	cwd: string;
+	projectTrusted: boolean;
+	projectLayerAllowed: boolean;
+}
+
+/**
+ * Safe per-workspace entry point. Unlike the global singleton, cwd/trust/capability are part of
+ * the cache key so parent and child sessions cannot silently share different project layers.
+ */
+export function getWorkspaceSandboxConfig(deps: WorkspaceSandboxConfigDeps): SandboxConfig {
+	const key = `${canonicalPath(deps.cwd)}|${deps.projectTrusted}|${deps.projectLayerAllowed}`;
+	const cached = workspaceConfigCache.get(key);
+	if (cached !== undefined) return cached;
+	const parts = loadSandboxConfigParts(deps);
+	const config = parts.ok
+		? { ...parts.core, extraWritableDirs: parts.extraWritableDirs }
+		: failSafeWorkspaceConfig(parts);
+	workspaceConfigCache.set(key, config);
+	return config;
+}
 
 /**
  * 安全加载（fail-safe，I2）：核心配置校验错误回落默认配置（仍是受约束的 workspace-write），
@@ -257,4 +335,6 @@ export function getSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfi
 
 export function resetSandboxConfigCache(): void {
 	cachedConfig = undefined;
+	workspaceConfigCache.clear();
+	projectPresenceCache.clear();
 }

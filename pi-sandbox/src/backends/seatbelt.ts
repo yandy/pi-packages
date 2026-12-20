@@ -1,4 +1,4 @@
-import { writableRoots } from "../policy";
+import { canonicalPath, writableRoots } from "../policy";
 import { ALL_EXTRA_ROOTS, type PlatformBackend, type RunnerPolicy } from "./types";
 
 /** 把一个路径引用为 SBPL 字符串字面量（转义 \ 与 "）。 */
@@ -21,6 +21,13 @@ export function seatbeltProfileArgs(policy: RunnerPolicy): string[] {
 	if (roots.length > 0) {
 		forms.push(`(allow file-write* ${roots.map((root) => `(subpath ${sbplString(root)})`).join(" ")})`);
 	}
+	if (policy.mode === "workspace-write" && policy.protectedProjectRoot) {
+		// Last matching rule wins: these denies must follow every write allow.
+		const protectedRoots = [...new Set([policy.protectedProjectRoot, canonicalPath(policy.protectedProjectRoot)])];
+		for (const root of protectedRoots) {
+			forms.push(`(deny file-write* (subpath ${sbplString(root)}))`);
+		}
+	}
 	return ["-p", forms.join(" ")];
 }
 
@@ -28,6 +35,7 @@ export const seatbeltBackend: PlatformBackend = {
 	kind: "seatbelt",
 	platforms: ["darwin"],
 	enforcement: "full",
+	supportsProjectConfig: true,
 	processExtraRoots: ALL_EXTRA_ROOTS,
 	fenceExtraRoots: ALL_EXTRA_ROOTS,
 	denialSignatures: ["operation not permitted"],

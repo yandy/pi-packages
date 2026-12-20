@@ -1,9 +1,9 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SANDBOX_CONFIG, getSandboxConfig, loadSandboxConfig, loadSandboxConfigParts, resetSandboxConfigCache, validateSandboxConfig } from "../../src/config";
+import { DEFAULT_SANDBOX_CONFIG, getSandboxConfig, getWorkspaceSandboxConfig, hasProjectSandboxConfig, loadSandboxConfig, loadSandboxConfigParts, resetSandboxConfigCache, validateSandboxConfig } from "../../src/config";
 import { resetConfigWarningStateForTests, setConfigWarningSink, takeConfigWarnings } from "../../src/config-warnings";
 
 let dir: string;
@@ -42,10 +42,10 @@ function writeRawSettings(content: string) {
 	writeSettingsRoot(content);
 }
 
-function writeProject(obj: Record<string, unknown>) {
-	mkdirSync(join(projectDir, ".pi"), { recursive: true });
+function writeProject(obj: Record<string, unknown>, cwd = projectDir) {
+	mkdirSync(join(cwd, CONFIG_DIR_NAME), { recursive: true });
 	writeFileSync(
-		join(projectDir, ".pi", "settings.json"),
+		join(cwd, CONFIG_DIR_NAME, "settings.json"),
 		JSON.stringify({ extensionSettings: { "pi-sandbox": obj } }),
 	);
 }
@@ -251,6 +251,163 @@ describe("getSandboxConfig (fail-safe + cache)", () => {
 		writeProject({ runnerCommand: ["myrunner"] }); // 若误读 project 层会 throw → fail-safe warn
 		expect(getSandboxConfig({ cwd: projectDir })).toEqual(DEFAULT_SANDBOX_CONFIG);
 		expect(warnings).toEqual([]);
+	});
+});
+
+describe("trusted project settings layer", () => {
+	it("merges every field over global when the backend accepts project config", () => {
+		const projectExtra = join(dir, "project-extra");
+		mkdirSync(projectExtra);
+		writeGlobal({
+			mode: "read-only",
+			probeTimeoutMs: 1000,
+			toolStorage: false,
+			runnerCommand: ["global-runner"],
+			runnerFailureSignatures: ["global: "],
+		});
+		writeProject({
+			mode: "workspace-write",
+			probeTimeoutMs: 2000,
+			toolStorage: true,
+			runnerCommand: ["project-runner"],
+			runnerFailureSignatures: ["project: "],
+			extraWritableDirs: [projectExtra],
+		});
+
+		const cfg = loadSandboxConfig({ cwd: projectDir, projectTrusted: true, projectLayerAllowed: true });
+
+		expect(cfg).toMatchObject({
+			mode: "workspace-write",
+			probeTimeoutMs: 2000,
+			toolStorage: true,
+			runnerCommand: ["project-runner"],
+			runnerFailureSignatures: ["project: "],
+			extraWritableDirs: [realpathSync.native(projectExtra)],
+		});
+		expect(warnings).toEqual([]);
+	});
+
+	it("replaces global arrays instead of concatenating them", () => {
+		const globalExtra = join(dir, "global-extra");
+		const projectExtra = join(dir, "project-extra");
+		mkdirSync(globalExtra);
+		mkdirSync(projectExtra);
+		writeGlobal({ extraWritableDirs: [globalExtra] });
+		writeProject({ extraWritableDirs: [projectExtra] });
+
+		const cfg = loadSandboxConfig({ cwd: projectDir, projectTrusted: true, projectLayerAllowed: true });
+
+		expect(cfg.extraWritableDirs).toEqual([realpathSync.native(projectExtra)]);
+	});
+
+	it("ignores and does not validate project fields when the selected runner is unsupported", () => {
+		writeGlobal({ mode: "read-only", probeTimeoutMs: 1234 });
+		writeProject({ mode: "danger-full-access", probeTimeoutMs: 0, runnerCommand: ["unpaired"] });
+
+		const cfg = loadSandboxConfig({
+			cwd: projectDir,
+			projectTrusted: true,
+			projectLayerAllowed: false,
+			runnerKind: "landlock",
+		});
+
+		expect(cfg.mode).toBe("read-only");
+		expect(cfg.probeTimeoutMs).toBe(1234);
+		expect(cfg.runnerCommand).toBeNull();
+		expect(warned()).toMatch(/project extensionSettings\.pi-sandbox/u);
+		expect(warned()).toMatch(/ignored/u);
+		expect(warned()).toMatch(/landlock/u);
+		expect(warned()).not.toMatch(/probeTimeoutMs must be positive/u);
+		expect(warned()).not.toMatch(/must be configured together/u);
+	});
+
+	it("does not read the project layer when trust is false, even if the backend allows it", () => {
+		writeGlobal({ mode: "read-only" });
+		writeProject({ mode: "danger-full-access", probeTimeoutMs: 0 });
+
+		const cfg = loadSandboxConfig({ cwd: projectDir, projectTrusted: false, projectLayerAllowed: true });
+
+		expect(cfg.mode).toBe("read-only");
+		expect(warnings).toEqual([]);
+	});
+
+	it("caches the project namespace presence result per cwd until reset", () => {
+		const createSpy = vi.spyOn(SettingsManager, "create");
+		try {
+			expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(false);
+			expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(false);
+			expect(createSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			createSpy.mockRestore();
+		}
+	});
+
+	it("reports whether a non-empty explicit project namespace exists without validating it", () => {
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(false);
+		writeProject({});
+		resetSandboxConfigCache(); // file changes require a fresh config generation
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(false);
+		writeProject({ mode: "read-only" });
+		resetSandboxConfigCache();
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(true);
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: false })).toBe(false);
+
+		mkdirSync(join(projectDir, CONFIG_DIR_NAME), { recursive: true });
+		writeFileSync(
+			join(projectDir, CONFIG_DIR_NAME, "settings.json"),
+			JSON.stringify({ extensionSettings: { "pi-sandbox": "not-an-object" } }),
+		);
+		resetSandboxConfigCache();
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(true);
+	});
+
+	it("caches workspace configs by cwd, trust, and capability and warns once for an ignored layer", () => {
+		writeGlobal({ mode: "read-only" });
+		writeProject({ mode: "workspace-write" });
+		const unsupported = {
+			cwd: projectDir,
+			projectTrusted: true,
+			projectLayerAllowed: false,
+			runnerKind: "landlock",
+		} as const;
+
+		expect(getWorkspaceSandboxConfig(unsupported).mode).toBe("read-only");
+		expect(getWorkspaceSandboxConfig(unsupported).mode).toBe("read-only");
+		expect(warnings.filter((message) => message.includes("ignored"))).toHaveLength(1);
+		expect(getWorkspaceSandboxConfig({ ...unsupported, projectLayerAllowed: true }).mode).toBe("workspace-write");
+		expect(getWorkspaceSandboxConfig({ ...unsupported, projectTrusted: false }).mode).toBe("read-only");
+	});
+
+	it("keeps separate cwds separate", () => {
+		const other = join(dir, "other-project");
+		mkdirSync(other);
+		writeProject({ mode: "workspace-write" }, projectDir);
+		writeProject({ mode: "read-only" }, other);
+
+		expect(getWorkspaceSandboxConfig({ cwd: projectDir, projectTrusted: true, projectLayerAllowed: true }).mode)
+			.toBe("workspace-write");
+		expect(getWorkspaceSandboxConfig({ cwd: other, projectTrusted: true, projectLayerAllowed: true }).mode)
+			.toBe("read-only");
+	});
+
+	it("keeps valid project extra roots when project core validation fails", () => {
+		const extra = join(dir, "project-fail-safe-extra");
+		mkdirSync(extra);
+		writeProject({ probeTimeoutMs: 0, extraWritableDirs: [extra] });
+
+		const cfg = getWorkspaceSandboxConfig({ cwd: projectDir, projectTrusted: true, projectLayerAllowed: true });
+
+		expect(cfg.probeTimeoutMs).toBe(DEFAULT_SANDBOX_CONFIG.probeTimeoutMs);
+		expect(cfg.extraWritableDirs).toEqual([realpathSync.native(extra)]);
+		expect(warned()).toMatch(/falling back to defaults/u);
+	});
+
+	it("names the project settings file in layered validation warnings", () => {
+		writeProject({ mode: "not-a-mode" });
+
+		loadSandboxConfig({ cwd: projectDir, projectTrusted: true, projectLayerAllowed: true });
+
+		expect(warned()).toContain(join(projectDir, CONFIG_DIR_NAME, "settings.json"));
 	});
 });
 

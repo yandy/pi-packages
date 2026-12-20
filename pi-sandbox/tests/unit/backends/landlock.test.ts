@@ -34,6 +34,11 @@ describe("landlockBackend", () => {
 		]);
 	});
 
+	it("ignores protectedProjectRoot because allow-list rules cannot subtract a child tree", () => {
+		expect(landlockProfileArgs({ ...wsWrite, protectedProjectRoot: `${WS}/.pi` })).toEqual(landlockProfileArgs(wsWrite));
+		expect(landlockBackend.supportsProjectConfig).toBe(false);
+	});
+
 	it("the probe verdict is the enforcement carried by the selection", () => {
 		expect(landlockBackend.probe?.({ launcherPath: () => "/opt/landlock-run", probeLandlock: () => "partial" }, 7)).toBe("partial");
 		expect(landlockBackend.probe?.({ launcherPath: () => "/opt/landlock-run", probeLandlock: () => "unusable" }, 7)).toBe("unusable");

@@ -1,3 +1,4 @@
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { reportConfigWarning } from "../config-warnings";
 import { canonicalizeTarget } from "../fence";
@@ -13,7 +14,7 @@ export interface ToolStorageMaterializeDeps {
 function protectedRoots(plan: ToolStoragePlan): string[] {
 	return [
 		plan.agentDir,
-		...[".ssh", ".aws", ".gnupg", ".docker", ".kube", ".config", ".pi"].map((name) =>
+		...[".ssh", ".aws", ".gnupg", ".docker", ".kube", ".config", CONFIG_DIR_NAME].map((name) =>
 			pathApi(plan.platform).join(plan.home, name),
 		),
 	];

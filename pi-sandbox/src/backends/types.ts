@@ -32,6 +32,11 @@ export interface RunnerPolicy {
 	tempRoot: string;
 	/** workspace-write 下额外授予写权限的根；其余模式忽略。 */
 	extraRoots?: readonly string[];
+	/**
+	 * Lexical path of the workspace's pi project config directory. Backends that can express
+	 * deny-within-allow protect it; others ignore it. Only set for workspace-write.
+	 */
+	protectedProjectRoot?: string;
 	/** GPU device paths discovered for this invocation; empty preserves the legacy profile. */
 	gpuDevices?: readonly string[];
 }
@@ -75,6 +80,8 @@ export type BackendPreparation =
 
 export interface SandboxBackend {
 	readonly enforcement: SandboxEnforcement;
+	/** Whether this process backend can reliably keep protectedProjectRoot read-only inside a writable workspace. */
+	readonly supportsProjectConfig: boolean;
 	/** 进程侧（受限命令的 runner argv）能拿到哪些额外根。 */
 	readonly processExtraRoots: ExtraRootCapability;
 	/** 围栏侧（进程内 write/edit 的路径检查）能拿到哪些额外根。 */

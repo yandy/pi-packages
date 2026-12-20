@@ -1,14 +1,23 @@
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { lstatSync, readlinkSync, realpathSync, statSync, type Stats } from "node:fs";
-import { escalationHintMarker, sandboxDenialMarker } from "./escalation";
+import { escalationHintMarker, protectedPathHintMarker, sandboxDenialMarker } from "./escalation";
 import { type PathSemantics, detectHost } from "./host";
 import { writableRoots, type SandboxMode } from "./policy";
+import { canonicalProjectConfigDir, projectConfigDir } from "./protected";
 
 /** fs 写围栏拒绝：message 携带模型可见的双行标记（spec §7）。 */
 export class FenceDenialError extends Error {
-	constructor(path: string, mode: SandboxMode, tempRoot: string) {
-		super(`${sandboxDenialMarker(mode)}\n${escalationHintMarker("operation", tempRoot)}\npath: ${path}`);
+	constructor(path: string, mode: SandboxMode, tempRoot: string, hint?: string) {
+		super(`${sandboxDenialMarker(mode)}\n${hint ?? escalationHintMarker("operation", tempRoot)}\npath: ${path}`);
 		this.name = "FenceDenialError";
+	}
+}
+
+/** A writable workspace path that is nonetheless protected from the confined model. */
+export class ProtectedPathDenialError extends FenceDenialError {
+	constructor(path: string, mode: SandboxMode, tempRoot: string) {
+		super(path, mode, tempRoot, protectedPathHintMarker("operation"));
+		this.name = "ProtectedPathDenialError";
 	}
 }
 
@@ -158,4 +167,14 @@ export function assertWriteAllowed(absPath: string, policy: FencePolicy): void {
 	const target = canonicalizeTarget(absPath);
 	if (!isWithinRoots(target, roots, policy.paths))
 		throw new FenceDenialError(resolvePath(absPath), policy.mode, policy.tempRoot);
+
+	if (policy.mode === "workspace-write") {
+		const lexicalRoot = projectConfigDir(policy.workspaceRoot);
+		const canonicalRoot = canonicalProjectConfigDir(policy.workspaceRoot);
+		const lexicalHit = lexicalRoot !== null && isWithinRoots(resolvePath(absPath), [lexicalRoot], policy.paths);
+		const canonicalHit = canonicalRoot !== null && isWithinRoots(target, [canonicalRoot], policy.paths);
+		if (lexicalHit || canonicalHit) {
+			throw new ProtectedPathDenialError(resolvePath(absPath), policy.mode, policy.tempRoot);
+		}
+	}
 }

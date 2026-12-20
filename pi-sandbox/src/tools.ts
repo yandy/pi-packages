@@ -50,6 +50,7 @@ import {
 } from "./backends";
 import type { SessionTemp } from "./session-temp";
 import { toolStorageRoots } from "./tool-storage/index";
+import { readProjectTrusted, resolveWorkspaceConfig } from "./workspace-config";
 
 /**
  * I2 fail-safe：宿主 builder 在**构造期**抛错时降级为“无 pwsh 覆盖”（undefined）。
@@ -69,12 +70,20 @@ function buildHostPowerShellBase(
 	}
 }
 
+export interface ToolConfigContext {
+	cwd: string;
+	projectTrusted: boolean;
+	platform: NodeJS.Platform;
+	selected?: SelectedRunner;
+	hooks?: BackendHooks;
+}
+
 export interface SandboxToolDeps {
 	cwd: string;
 	/** Event bus of the instance displaying a direct approval UI. */
 	emitEvent?: EmitEvent;
-	/** 测试注入用；生产缺省用 getSandboxConfig()（全局配置，进程内缓存一次）。 */
-	getConfig?(): SandboxConfig;
+	/** Test injection; production resolves global + trusted project layers per cwd. */
+	getConfig?(context: ToolConfigContext): SandboxConfig;
 	permission: PermissionState;
 	hooks?: BackendHooks;
 	spawnFn?: SpawnFn;
@@ -118,9 +127,18 @@ function workspaceRootFor(rawCwd: string): string {
 	return root;
 }
 
-/** 配置解析（2026-10-14 起只有全局层）：测试注入优先，否则 getSandboxConfig（进程内缓存）。 */
-function configForCall(deps: SandboxToolDeps): SandboxConfig {
-	return deps.getConfig?.() ?? getSandboxConfig();
+/** Config resolution for direct resolveCall users; prepared tool calls pass their resolved config explicitly. */
+function configForCall(deps: SandboxToolDeps, ctx?: ToolCtxLike): SandboxConfig {
+	if (deps.getConfig !== undefined) {
+		return deps.getConfig({
+			cwd: ctx?.cwd ?? deps.cwd,
+			projectTrusted: readProjectTrusted(ctx ?? {}),
+			platform: deps.host?.platform ?? detectHost().platform,
+			selected: deps.selected,
+			hooks: deps.hooks,
+		});
+	}
+	return getSandboxConfig();
 }
 
 /**
@@ -180,6 +198,8 @@ interface ToolCtxLike {
 		/** 可选：Deny 后的理由输入（两步式第二步）。缺失时仅跳过一次理由追问。 */
 		input?(title: string, placeholder?: string, opts?: ApprovalDialogOptions): Promise<string | undefined>;
 	};
+	/** Host project-trust accessor; missing or throwing fails closed. */
+	isProjectTrusted?: () => boolean;
 	/** 子会话身份来源。可选：既有测试的窄 ctx 与异常宿主都可能没有它，
 	 *  缺失时按"无法路由"fail-closed，绝不得抛 TypeError（Review Focus #1）。 */
 	sessionManager?: { getSessionId(): string };
@@ -259,13 +279,14 @@ export async function resolveCall(
 	subject: "command" | "operation",
 	summary: () => string,
 	signal?: AbortSignal,
+	explicitConfig?: SandboxConfig,
 ): Promise<ResolvedCall> {
 	// 占位符归一化先于校验：null / "null" / 空白是"没填"而不是畸形提权（normalizeEscalationValue）。
 	// 直接报 MALFORMED 会让模型误判为沙箱拒绝，转而升级成真正的最大档提权。
 	const requested = normalizeEscalationValue(params.sandbox_permissions);
 	const justification = normalizeEscalationValue(params.justification);
 	validateEscalationArgs(requested, justification);
-	const config = configForCall(deps);
+	const config = explicitConfig ?? configForCall(deps, ctx);
 	const effective = resolveEffectiveMode(deps.permission.override, config.mode);
 	if (requested === undefined) return { mode: effective, escalated: false, rateLimitedEscalation: false };
 	// 双轨准入（spec 2026-11-30 §4）。只对严格更宽请求：同档请求免审批（approveEscalation 首行）、
@@ -497,8 +518,21 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
 		const workspaceRoot = workspaceRootFor(sessionCwd);
 		const sessionId = readSessionId(ctx);
-		const config = configForCall(deps);
-		const resolved = await resolveCall(params as EscalationParams, ctx, deps, subject, summary, signal);
+		const projectTrusted = readProjectTrusted(ctx);
+		const configContext: ToolConfigContext = {
+			cwd: sessionCwd,
+			projectTrusted,
+			platform: host.platform,
+			selected: deps.selected,
+			hooks: deps.hooks,
+		};
+		const config =
+			deps.getConfig?.(configContext) ??
+			resolveWorkspaceConfig({
+				...configContext,
+				globalConfig: getSandboxConfig({ platform: host.platform }),
+			}).config;
+		const resolved = await resolveCall(params as EscalationParams, ctx, deps, subject, summary, signal, config);
 		const tempRoot = deps.sessionTemp.ensure(sessionId);
 		return { sessionCwd, workspaceRoot, sessionId, config, tempRoot, ...resolved };
 	}
