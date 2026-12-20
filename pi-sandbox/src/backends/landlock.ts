@@ -23,6 +23,8 @@ export const landlockBackend: PlatformBackend = {
 	platforms: ["linux"],
 	// 缺省值只在选型期被探测结论覆盖：较旧的 Landlock ABI 是 partial enforcement。
 	enforcement: "full",
+	// Landlock rules are an allow-list union; there is no deny rule to subtract a child tree.
+	supportsProjectConfig: false,
 	processExtraRoots: ALL_EXTRA_ROOTS,
 	fenceExtraRoots: ALL_EXTRA_ROOTS,
 	denialSignatures: ["permission denied"],

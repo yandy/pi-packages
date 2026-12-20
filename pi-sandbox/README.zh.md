@@ -117,7 +117,7 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 
 ## 配置
 
-只读取全局 `~/.pi/agent/settings.json` 中的 `extensionSettings.pi-sandbox` 命名空间。解析后的配置在单个扩展实例的生命周期内缓存，因此重启 pi 是确保改动生效的方式；不保证 `/reload` 会重建该缓存。项目 `.pi/settings.json` **不会为该命名空间加载，即使项目已被信任**：pi-sandbox 以禁用 project 层的方式读取全局设置（项目目录对受限模型可写，配置层留在那里等于把改写自己 `mode` / `runnerCommand` / 可写根的能力交给模型）。旧的 `~/.pi/agent/sandbox.json` 与 `~/.pi/agent/sandbox-writable.json` 会被静默忽略，不产生兼容性告警。
+全局 `<agentDir>/settings.json` 与项目 `<cwd>/<CONFIG_DIR_NAME>/settings.json` 都使用 `extensionSettings.pi-sandbox` 命名空间。`CONFIG_DIR_NAME` 是宿主导出的项目配置目录名（默认 `.pi`，可由 pi 配置为其他值），pi-sandbox 不写死 `.pi`。只有 pi 判定项目已信任，且实际选中的进程 runner 能在可写工作区内保护该目录时，才会加载项目层。宿主会递归合并 `extensionSettings`：项目层的标量与数组替换全局值。全局配置在扩展实例生命周期内缓存，项目配置按 canonical cwd、信任状态与能力位分别缓存；重启 pi 是确保改动生效的方式，不保证 `/reload` 会重建这些缓存。旧的 `~/.pi/agent/sandbox.json` 与 `~/.pi/agent/sandbox-writable.json` 会被静默忽略，不产生兼容性告警。
 
 `~/.pi/agent/settings.json`：
 
@@ -158,6 +158,25 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 ```
 
 额外可写根仅在 `workspace-write` 下、工作区与会话 temp 目录之外生效。Windows 上它们只对 write 和 edit 工具可写：受限命令在那里会被拒并进入提权流程。条目必须是绝对路径；`~` / `~/`（Win32 `~\`）展开到家目录，不支持 `~user`。非绝对路径、不存在、非目录的条目在加载时逐条告警并忽略。`extraWritableDirs` 不是字符串数组时整份告警并忽略，不产生任何额外可写根；缺省或 `[]` 表示没有额外可写根，静默。该列表与核心字段互相独立：它不会改变 `mode` 或 runner 设置；即使 `runnerCommand` / `runnerFailureSignatures` 配对错误或 `probeTimeoutMs` 非法导致核心配置回落默认，合法的可写根仍然生效。若宿主无法解析整个 `settings.json`，语法错误由宿主负责，pi-sandbox 只会拿不到该命名空间并使用默认值。
+
+### 项目配置目录保护
+
+`workspace-write` 下，pi-sandbox 保护 `<workspace>/<CONFIG_DIR_NAME>`，即使工作区其余部分可写。这样受限进程无法写入项目扩展、子代理、技能、提示词、主题以及项目沙箱配置本身。所有平台上的 write/edit 围栏都会拒绝该路径：目录尚不存在时也拒绝，`extraWritableDirs` 显式包含它或其祖先时同样不能覆盖保护。`danger-full-access` 与获批的提权会解除保护；`read-only` 本就拒绝一切写入。
+
+shell 侧强制能力取决于**实际选中的 runner**：
+
+| Runner | 受限 shell 中的项目目录 | 项目 settings 层 |
+|---|---|---|
+| bwrap | 在所有可写挂载之后追加只读挂载 | 支持 |
+| seatbelt | 在 allow 规则之后对词法路径与 realpath 追加 deny | 支持 |
+| 自定义 bwrap 兼容 runner | 复用同一套 bwrap profile 行为 | 支持 |
+| landlock | 无法表达：允许列表规则不能从子树中做减法 | 整个命名空间忽略 |
+| windows-acl | 尚未实现嵌套 deny ACE 与删除权限收口 | 整个命名空间忽略 |
+| unavailable | 没有已验证的进程侧强制面 | 整个命名空间忽略 |
+
+在 Linux 上，如果 bwrap 不可用并回退到 landlock，即使 bwrap 本身支持，项目命名空间也会被忽略。“整个命名空间忽略”意味着包括 `mode`、`runnerCommand`、`extraWritableDirs` 在内的任何值都不校验、不生效；全局设置继续有效，非空项目命名空间会按缓存的 workspace/key 告警一次。`/permission` 会显示项目层是 enabled、untrusted、absent 还是因当前 runner 不支持而 ignored，并报告 shell 侧保护状态。
+
+项目目录不存在时，bwrap 在该路径挂载只读 tmpfs，阻止受限命令创建它；bwrap 可能在宿主工作区留下一个空的挂载点目录。项目配置目录若是 symlink，会在 spawn 前 fail-closed。Seatbelt 同时拒绝词法路径与 realpath。保护是路径级的：指向目录内文件的既有硬链接仍可经别名修改；本仓库没有 macOS CI，Seatbelt 的真机行为也尚未验证。
 
 配置告警不会直接写终端：配置在任何 UI 上下文出现之前就被读取，所以告警先入缓冲，由第一个带 UI 的会话送出——TUI 里它作为 `Warning: …` 行出现在对话区（而不是被界面盖掉），`-p` / JSON 模式则写到 stderr。
 
@@ -206,10 +225,10 @@ vcpkg cache 在 Windows 使用 `%LOCALAPPDATA%\vcpkg`，在 Linux/macOS 使用 `
 
 ## 从 pi-container-sandbox 1.x 迁移
 
-- 配置只认全局 `~/.pi/agent/settings.json` 中的 `extensionSettings.pi-sandbox`；项目 `.pi/settings.json` 即使已信任也不会为该命名空间加载。旧 `sandbox.json` 与 `sandbox-writable.json` 静默忽略——请把依赖的设置迁入新命名空间；旧 `image`/`runtime`/`host` 段不再读取，也不会产生迁移效果
+- 配置位于 `<agentDir>/settings.json`；当项目已信任且选中 runner 能保护项目配置目录时，也会读取 `<cwd>/<CONFIG_DIR_NAME>/settings.json`，命名空间均为 `extensionSettings.pi-sandbox`。不支持的 runner 会忽略整个项目命名空间。旧 `sandbox.json` 与 `sandbox-writable.json` 静默忽略——请把依赖的设置迁入新命名空间；旧 `image`/`runtime`/`host` 段不再读取，也不会产生迁移效果
 - 容器运行时（docker/podman）、镜像构建、`runtime.mounts`、`/sandbox` 命令、`--container*` flags、外部路径审批流不属于本包
 - 容器级强隔离（独立文件系统/网络命名空间）：不在本包范围。旧的 `@yandy0725/pi-container-sandbox` 已在本仓退役（npm 包标记为 deprecated，源码见 git 历史 `pi-container-sandbox-v1.3.0`）
-- 仍在用旧包 `@yandy0725/pi-container-sandbox` 的话注意：它与 `pi-sandbox` **互斥**：两者都接管 `bash`/`write`/`edit`，但配置格式不同（旧包读 `~/.pi/agent/sandbox.json`，本版本读 `~/.pi/agent/settings.json` 中的 `extensionSettings.pi-sandbox`）——同一时刻只启用一个，切换前先卸载或停用另一个。pi-sandbox 忽略项目设置；旧包仍读它自己的项目 scope
+- 仍在用旧包 `@yandy0725/pi-container-sandbox` 的话注意：它与 `pi-sandbox` **互斥**：两者都接管 `bash`/`write`/`edit`，但配置格式不同（旧包读 `~/.pi/agent/sandbox.json`，本版本读 `~/.pi/agent/settings.json` 中的 `extensionSettings.pi-sandbox`）——同一时刻只启用一个，切换前先卸载或停用另一个。pi-sandbox 只在上述信任与 runner 能力规则下读取项目设置；旧包仍读它自己的项目 scope
 
 ## 开发
 

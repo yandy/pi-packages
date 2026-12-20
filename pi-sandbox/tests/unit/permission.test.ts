@@ -18,13 +18,13 @@ describe("createPermissionCommand", () => {
 		const describeStatus = vi.fn(() => "S");
 		const cmd = createPermissionCommand({ state: createPermissionState(), describeStatus });
 		await cmd.handler("", { ui: { notify: vi.fn() }, cwd: "/some/session/cwd", sessionManager: { getSessionId: () => "s-1" } });
-		expect(describeStatus).toHaveBeenLastCalledWith("/some/session/cwd", "s-1");
+		expect(describeStatus).toHaveBeenLastCalledWith("/some/session/cwd", "s-1", expect.objectContaining({ cwd: "/some/session/cwd" }));
 		await cmd.handler("", {
 			ui: { notify: vi.fn() },
 			cwd: "/some/session/cwd",
 			sessionManager: { getSessionId: () => { throw new Error("stale ctx"); } },
 		});
-		expect(describeStatus).toHaveBeenLastCalledWith("/some/session/cwd", null);
+		expect(describeStatus).toHaveBeenLastCalledWith("/some/session/cwd", null, expect.objectContaining({ cwd: "/some/session/cwd" }));
 	});
 	it("no args: notifies the status text (describeStatus gets \"\" when ctx has no cwd)", async () => {
 		const state = createPermissionState();
@@ -33,7 +33,7 @@ describe("createPermissionCommand", () => {
 		const ctx = makeCtx();
 		await cmd.handler("", ctx);
 		expect(ctx.ui.notify).toHaveBeenCalledWith("STATUS-BLOCK", "info");
-		expect(describeStatus).toHaveBeenCalledWith("", null); // C2：无 cwd 时空串，由 index 回落 activate cwd；无会话身份时 null
+		expect(describeStatus).toHaveBeenCalledWith("", null, ctx); // C2：无 cwd 时空串，由 index 回落 activate cwd；无会话身份时 null
 		expect(state.override).toBeNull();
 	});
 	it("no args: passes the command-session ctx.cwd through to describeStatus (C2)", async () => {
@@ -41,7 +41,7 @@ describe("createPermissionCommand", () => {
 		const cmd = createPermissionCommand({ state: createPermissionState(), describeStatus });
 		const ctx = { ...makeCtx(), cwd: "/some/session/cwd" };
 		await cmd.handler("", ctx);
-		expect(describeStatus).toHaveBeenCalledWith("/some/session/cwd", null);
+		expect(describeStatus).toHaveBeenCalledWith("/some/session/cwd", null, ctx);
 	});
 	it("valid mode: sets the process-level override", async () => {
 		const state = createPermissionState();

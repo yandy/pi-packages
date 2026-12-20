@@ -101,6 +101,8 @@ export const windowsAclBackend: PlatformBackend = {
 	// 2. 读不受限：WRITE_RESTRICTED 只交叉检查写访问，受限进程能读调用者可读的一切；
 	// 3. 被其他 AppContainer 工具以包 SID 打标过的文件对 Low 完整性令牌不可读。
 	enforcement: "partial",
+	// No nested deny ACE / delete-right carve-out for the project config directory yet.
+	supportsProjectConfig: false,
 	// argv 里一条 --writable 就会让 runner 在工作区外打 Low 标签，所以一条都不输出。
 	processExtraRoots: PROCESS_EXTRA_ROOTS,
 	fenceExtraRoots: { toolStorage: false, configuredDirs: true },

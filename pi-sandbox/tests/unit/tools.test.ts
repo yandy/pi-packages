@@ -465,6 +465,44 @@ describe("write tool fence + escalation wiring", () => {
 			.rejects.toThrow(/file access denied under workspace-write mode/);
 		expect(existsSync(join(homedir(), name))).toBe(false);
 	});
+	it("passes cwd and project trust to config resolution and resolves once per call", async () => {
+		const getConfig = vi.fn(() => DEFAULT_SANDBOX_CONFIG);
+		const { deps } = makeDeps({ getConfig });
+		const { write } = createSandboxTools(deps);
+		const ctx = { ...(toolCtx() as object), cwd: ws, isProjectTrusted: () => true } as never;
+
+		await write.execute("config-1", { path: join(ws, "once.txt"), content: "x" }, undefined, undefined, ctx);
+
+		expect(getConfig).toHaveBeenCalledTimes(1);
+		expect(getConfig).toHaveBeenCalledWith(expect.objectContaining({
+			cwd: ws,
+			projectTrusted: true,
+			platform: "linux",
+		}));
+	});
+
+	it("treats a missing project-trust accessor as untrusted", async () => {
+		const getConfig = vi.fn(() => DEFAULT_SANDBOX_CONFIG);
+		const { deps } = makeDeps({ getConfig });
+		const { write } = createSandboxTools(deps);
+		const ctx = { ...(toolCtx() as object), cwd: ws } as never;
+
+		await write.execute("config-2", { path: join(ws, "untrusted.txt"), content: "x" }, undefined, undefined, ctx);
+
+		expect(getConfig).toHaveBeenCalledWith(expect.objectContaining({ projectTrusted: false }));
+	});
+
+	it("uses the resolved config for the effective mode", async () => {
+		const { deps } = makeDeps({
+			getConfig: () => ({ ...DEFAULT_SANDBOX_CONFIG, mode: "danger-full-access" }),
+		});
+		const { write } = createSandboxTools(deps);
+		const outside = join(outsideDir, `project-mode-${Date.now()}.txt`);
+
+		await expect(write.execute("config-3", { path: outside, content: "ok" }, undefined, undefined, toolCtx()))
+			.resolves.toBeDefined();
+	});
+
 	it("derives the fence root per call from ctx.cwd (C2)", async () => {
 		const { deps } = makeDeps();
 		const { write } = createSandboxTools(deps);

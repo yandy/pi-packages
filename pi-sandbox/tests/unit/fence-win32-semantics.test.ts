@@ -23,6 +23,11 @@ describe("win32 containment", () => {
 		expect(isWithinRoots("C:", ["C:\\"], win32Paths)).toBe(false);
 	});
 
+	it("matches the project config root case-insensitively without accepting prefix siblings", () => {
+		expect(isWithinRoots("C:\\__pi_sandbox_fixture__\\Demo\\.PI\\settings.json", ["C:\\__pi_sandbox_fixture__\\demo\\.pi"], win32Paths)).toBe(true);
+		expect(isWithinRoots("C:\\__pi_sandbox_fixture__\\Demo\\.pix\\settings.json", ["C:\\__pi_sandbox_fixture__\\demo\\.pi"], win32Paths)).toBe(false);
+	});
+
 	it("keeps siblings apart when one name is a prefix of the other", () => {
 		expect(isWithinRoots("\\\\srv\\share\\d\\x", ["\\\\srv\\share"], win32Paths)).toBe(true);
 		expect(isWithinRoots("\\\\srv\\share2\\x", ["\\\\srv\\share"], win32Paths)).toBe(false);

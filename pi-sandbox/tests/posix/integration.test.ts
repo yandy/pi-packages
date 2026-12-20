@@ -4,6 +4,7 @@
  * （`vitest.config.ts`）——Windows 的受限命令只支持 pwsh，真机行为由 `tests/win32/e2e.test.ts` 覆盖。
  * 没有可用 runner 的 POSIX 宿主上整组跳过。
  */
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative } from "node:path";
@@ -44,17 +45,54 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 		rmSync(`/etc/sbx-int-extra-escape-${process.pid}`, { force: true }); // 同上，额外可写根用例的逃逸目标
 	});
 
-	async function run(mode: ConfinedSandboxMode, command: string) {
-		const ops = createSandboxBashOps({ tempRoot, mode, workspaceRoot: ws, hooks });
+	async function runAt(root: string, mode: ConfinedSandboxMode, command: string, extraRoots?: string[]) {
+		const ops = createSandboxBashOps({ tempRoot, mode, workspaceRoot: root, extraRoots, hooks });
 		const chunks: Buffer[] = [];
-		const result = await ops.exec(command, ws, { onData: (b) => chunks.push(b) });
+		const result = await ops.exec(command, root, { onData: (b) => chunks.push(b) });
 		return { ...result, text: chunks.map((c) => c.toString()).join("") };
+	}
+
+	async function run(mode: ConfinedSandboxMode, command: string, extraRoots?: string[]) {
+		return runAt(ws, mode, command, extraRoots);
 	}
 
 	it("workspace-write: write inside the workspace succeeds", async () => {
 		const r = await run("workspace-write", "touch inside.txt && echo ok");
 		expect(r.exitCode).toBe(0);
 		expect(r.text).toContain("ok");
+	});
+
+	it.skipIf(selected.runner !== "bwrap")("workspace-write: existing project config dir stays read-only even with an extra grant", async () => {
+		const pi = join(ws, CONFIG_DIR_NAME);
+		mkdirSync(pi, { recursive: true });
+		const denied = await run(
+			"workspace-write",
+			`touch ${shellQuote(join(pi, "settings.json"))}`,
+			[pi],
+		);
+		expect(denied.exitCode).not.toBe(0);
+		expect(denied.text).toContain("[sandbox: file access denied under workspace-write mode]");
+
+		const sibling = await run("workspace-write", "touch sibling-after-pi.txt && echo ok");
+		expect(sibling.exitCode).toBe(0);
+		expect(sibling.text).toContain("ok");
+	});
+
+	it.skipIf(selected.runner !== "bwrap")("workspace-write: a missing project config dir cannot be created through the read-only tmpfs", async () => {
+		const otherWs = realpathSync.native(mkdtempSync(join(tmpdir(), "sbx-int-missing-pi-")));
+		const pi = join(otherWs, CONFIG_DIR_NAME);
+		try {
+			expect(existsSync(pi)).toBe(false);
+			const denied = await runAt(
+				otherWs,
+				"workspace-write",
+				`touch ${shellQuote(join(pi, "settings.json"))}`,
+			);
+			expect(denied.exitCode).not.toBe(0);
+			expect(denied.text).toContain("[sandbox: file access denied under workspace-write mode]");
+		} finally {
+			rmSync(otherWs, { recursive: true, force: true });
+		}
 	});
 
 	it("workspace-write: write outside (to /etc) is denied and carries the marker", async () => {

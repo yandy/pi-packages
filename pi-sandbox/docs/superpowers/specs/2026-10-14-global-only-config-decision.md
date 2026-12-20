@@ -1,7 +1,7 @@
 # pi-sandbox：`sandbox.json` 只支持全局配置设计
 
 日期：2026-10-14
-状态：已实现
+状态：已被 `2026-12-20-project-config-dot-pi-protection-design.md` 取代。新项目层以项目信任和实际 runner 的嵌套只读能力为前提；本文关于项目目录可写攻击面与 landlock 限制的分析仍有效。
 落点：`pi-sandbox/src/config.ts`、`src/tools.ts`、`index.ts`、`tests/config.test.ts`、`tests/index-smoke.test.ts`、`README.md`、`README.zh.md`
 
 ## 1. 背景

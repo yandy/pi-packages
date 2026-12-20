@@ -2,6 +2,8 @@
 
 日期：2026-12-19
 
+> 修订（2026-12-20）：本文中“pi-sandbox 不支持项目级配置、始终以 `projectTrusted: false` 读取”的结论已被 `pi-sandbox/docs/superpowers/specs/2026-12-20-project-config-dot-pi-protection-design.md` 取代。现行规则是仅在项目受信任且实际选中的 runner 能保护 `CONFIG_DIR_NAME` 时接受项目层。
+
 ## 1. 意图与目标
 
 仓库内扩展的用户配置目前分散在多个文件和环境变量中：

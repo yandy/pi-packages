@@ -21,6 +21,7 @@ describe("customRunnerBackend", () => {
 		expect(backend.enforcement).toBe("full");
 		expect(backend.processExtraRoots).toEqual(bwrapBackend.processExtraRoots);
 		expect(backend.fenceExtraRoots).toEqual(bwrapBackend.fenceExtraRoots);
+		expect(backend.supportsProjectConfig).toBe(true);
 		expect(backend.denialSignatures).toEqual(["read-only file system", "permission denied"]);
 		expect(backend.failureRules).toEqual([{ fatalSignatures: ["myrunner: "] }]);
 		expect(backend.discoversGpuDevices).toBe(true);
@@ -37,7 +38,8 @@ describe("confine with a custom runner", () => {
 		expect(result.argv).toEqual([
 			"myrunner", "--flag",
 			"--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
-			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws", "--", "true",
+			"--bind", TEMP, TEMP, "--bind", "/ws", "/ws",
+			"--tmpfs", "/ws/.pi", "--remount-ro", "/ws/.pi", "--", "true",
 		]);
 		expect(result.enforcement).toBe("full");
 		expect(result.denialSignatures).toEqual(["read-only file system", "permission denied"]);

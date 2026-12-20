@@ -91,6 +91,11 @@ describe("windowsAclRunnerArgv", () => {
 		expect(windowsAclRunnerArgv(ro, availability).slice(-2)).toEqual(["--mode", "read-only"]);
 	});
 
+	it("ignores protectedProjectRoot in the runner argv", () => {
+		expect(windowsAclRunnerArgv({ ...wsWrite, protectedProjectRoot: `${WS}/.pi` }, availability))
+			.toEqual(windowsAclRunnerArgv(wsWrite, availability));
+	});
+
 	it("never emits --writable, whatever extraRoots the policy carries", () => {
 		const extras = { ...wsWrite, extraRoots: ["/srv/a", "/srv/b"] };
 		expect(windowsAclRunnerArgv(extras, availability)).toEqual([
@@ -116,6 +121,10 @@ describe("windowsAclBackend", () => {
 			"access is denied", "access to the path", "permission denied", "operation not permitted",
 		]);
 		expect(windowsAclBackend.failureRules).toEqual([{ allowedExitCodes: [127], fatalSignatures: ["windows-acl-run: "] }]);
+	});
+
+	it("does not support project config because it has no nested deny ACL yet", () => {
+		expect(windowsAclBackend.supportsProjectConfig).toBe(false);
 	});
 
 	it("grants no extra root to the process and only configured dirs to the fence", () => {

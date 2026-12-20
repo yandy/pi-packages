@@ -137,6 +137,14 @@ export function escalationHintMarker(subject: "command" | "operation", tempRoot:
 }
 
 /**
+ * Hint for a path that is inside the writable workspace but intentionally protected.
+ * Generic writable-root and cache-redirect advice would be false for this denial.
+ */
+export function protectedPathHintMarker(subject: "command" | "operation" = "operation"): string {
+	return `[sandbox: escalation available — this is pi's project configuration directory, which stays read-only in workspace-write even through extra writable roots; retry this exact ${subject} once with sandbox_permissions (danger-full-access) + justification; the approval prompt asks the user]`;
+}
+
+/**
  * 批准后随结果下发的提示：一次性提权到下一次调用即失效。缺了这一句，模型会把"批准过"
  * 当成"档位已放宽"，于是对后续每条命令（哪怕是只读的 ls）都带上同一个提权参数。
  */

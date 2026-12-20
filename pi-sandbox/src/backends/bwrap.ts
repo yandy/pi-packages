@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { lstatSync } from "node:fs";
+import { ProtectedRootUnsafeError } from "../protected";
 import { ALL_EXTRA_ROOTS, type PlatformBackend, type RunnerPolicy } from "./types";
 
 /**
@@ -6,6 +8,23 @@ import { ALL_EXTRA_ROOTS, type PlatformBackend, type RunnerPolicy } from "./type
  * workspace-write 追加会话 temp 根与工作区的 rw bind——两者都按真实路径挂载，不做路径映射：
  * 沙箱内的路径与宿主侧工具（read、pi 本体）看到的是同一个文件（spec 2026-12-02 §2）。
  */
+function protectedRootArgs(root: string): string[] {
+	try {
+		if (lstatSync(root).isSymbolicLink()) throw new ProtectedRootUnsafeError(root);
+		return ["--ro-bind", root, root];
+	} catch (error) {
+		if (error instanceof ProtectedRootUnsafeError) throw error;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+			// The tmpfs mountpoint blocks creating the directory; remount-ro prevents filling it.
+			return ["--tmpfs", root, "--remount-ro", root];
+		}
+		throw new ProtectedRootUnsafeError(
+			root,
+			error instanceof Error ? error.message : "cannot inspect project config path",
+		);
+	}
+}
+
 export function bwrapProfileArgs(policy: RunnerPolicy): string[] {
 	const args = ["--ro-bind", "/", "/", "--dev", "/dev"];
 	for (const path of policy.gpuDevices ?? []) args.push("--dev-bind-try", path, path);
@@ -14,6 +33,8 @@ export function bwrapProfileArgs(policy: RunnerPolicy): string[] {
 		args.push("--bind", policy.tempRoot, policy.tempRoot);
 		args.push("--bind", policy.workspaceRoot, policy.workspaceRoot);
 		for (const root of policy.extraRoots ?? []) args.push("--bind", root, root);
+		// Must be last: a later rw bind of an ancestor/extra root could uncover the protection.
+		if (policy.protectedProjectRoot) args.push(...protectedRootArgs(policy.protectedProjectRoot));
 	}
 	return args;
 }
@@ -39,6 +60,7 @@ export const bwrapBackend: PlatformBackend = {
 	kind: "bwrap",
 	platforms: ["linux"],
 	enforcement: "full",
+	supportsProjectConfig: true,
 	processExtraRoots: ALL_EXTRA_ROOTS,
 	fenceExtraRoots: ALL_EXTRA_ROOTS,
 	denialSignatures: ["read-only file system"],

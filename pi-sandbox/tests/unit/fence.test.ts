@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { assertWriteAllowed, canonicalizeTarget, FenceDenialError, isWithinRoots } from "../../src/fence";
+import { assertWriteAllowed, canonicalizeTarget, FenceDenialError, isWithinRoots, ProtectedPathDenialError } from "../../src/fence";
+import { sandboxDenialMarker } from "../../src/escalation";
 import { posixPaths, win32Paths } from "../../src/host";
 
 let dir: string;
@@ -61,6 +62,73 @@ describe("assertWriteAllowed", () => {
 	});
 	it("danger-full-access allows anywhere", () => {
 		expect(() => assertWriteAllowed("/etc/hosts", { mode: "danger-full-access", workspaceRoot: ws, tempRoot: temp })).not.toThrow();
+	});
+});
+
+describe("project config directory protection", () => {
+	it("denies creating a missing config directory and its settings file", () => {
+		const target = join(ws, ".pi", "settings.json");
+		expect(() => assertWriteAllowed(target, wsWrite)).toThrow(ProtectedPathDenialError);
+		expect(() => assertWriteAllowed(target, wsWrite)).toThrow(FenceDenialError);
+	});
+
+	it("does not protect names that merely share a prefix", () => {
+		expect(() => assertWriteAllowed(join(ws, ".pix", "x"), wsWrite)).not.toThrow();
+		expect(() => assertWriteAllowed(join(ws, ".pignore"), wsWrite)).not.toThrow();
+	});
+
+	it("cannot be overridden by an extra writable root", () => {
+		const policy = { ...wsWrite, extraRoots: [join(ws, ".pi")] };
+		expect(() => assertWriteAllowed(join(ws, ".pi", "extensions", "x.ts"), policy)).toThrow(ProtectedPathDenialError);
+	});
+
+	it("allows the path under danger-full-access and keeps read-only's generic denial", () => {
+		const target = join(ws, ".pi", "settings.json");
+		expect(() => assertWriteAllowed(target, { mode: "danger-full-access", workspaceRoot: ws, tempRoot: temp })).not.toThrow();
+		try {
+			assertWriteAllowed(target, { mode: "read-only", workspaceRoot: ws, tempRoot: temp });
+			expect.unreachable("read-only must deny");
+		} catch (error) {
+			expect(error).toBeInstanceOf(FenceDenialError);
+			expect(error).not.toBeInstanceOf(ProtectedPathDenialError);
+		}
+	});
+
+	it("uses the protected-path denial copy without generic writable-root advice", () => {
+		try {
+			assertWriteAllowed(join(ws, ".pi", "settings.json"), wsWrite);
+			expect.unreachable("protected path must deny");
+		} catch (error) {
+			expect(error).toBeInstanceOf(ProtectedPathDenialError);
+			const message = (error as Error).message;
+			expect(message).toContain(sandboxDenialMarker("workspace-write"));
+			expect(message).toMatch(/project configuration directory/u);
+			expect(message).toContain(`path: ${join(ws, ".pi", "settings.json")}`);
+			expect(message).not.toContain("writable here");
+			expect(message).not.toContain("UV_CACHE_DIR");
+		}
+	});
+
+	it("follows a symlink from a workspace alias into the config directory", () => {
+		mkdirSync(join(ws, ".pi"), { recursive: true });
+		symlinkSync(join(ws, ".pi"), join(ws, "link-to-pi"), "dir");
+		expect(() => assertWriteAllowed(join(ws, "link-to-pi", "agents", "x.md"), wsWrite)).toThrow(ProtectedPathDenialError);
+	});
+
+	it("protects through the lexical path when the config directory itself is a symlink to an allowed extra root", () => {
+		const extra = join(dir, "pi-target");
+		mkdirSync(extra, { recursive: true });
+		symlinkSync(extra, join(ws, ".pi"), "dir");
+		const policy = { ...wsWrite, extraRoots: [extra] };
+		expect(() => assertWriteAllowed(join(ws, ".pi", "settings.json"), policy)).toThrow(ProtectedPathDenialError);
+		// The same real directory is protected when addressed through its direct extra-root path.
+		expect(() => assertWriteAllowed(join(extra, "settings.json"), policy)).toThrow(ProtectedPathDenialError);
+	});
+
+	it("denies a missing tail through an ancestor symlink", () => {
+		mkdirSync(join(ws, ".pi"), { recursive: true });
+		symlinkSync(join(ws, ".pi"), join(ws, "alias"), "dir");
+		expect(() => assertWriteAllowed(join(ws, "alias", "new", "settings.json"), wsWrite)).toThrow(ProtectedPathDenialError);
 	});
 });
 

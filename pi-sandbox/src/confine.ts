@@ -12,6 +12,7 @@ import {
 import { discoverGpuDevices } from "./gpu";
 import type { Host } from "./host";
 import { canonicalPath, canonicalRoots, type ConfinedSandboxMode, type SandboxMode } from "./policy";
+import { projectConfigDir, ProtectedRootUnsafeError } from "./protected";
 
 export type { RunnerFailureRule };
 
@@ -73,11 +74,13 @@ export function confine(
 	workspaceRoot: string,
 	opts: ConfineOptions,
 ): ConfinedArgv {
+	const canonicalWorkspace = canonicalPath(workspaceRoot);
 	const policy: RunnerPolicy = {
 		mode,
-		workspaceRoot: canonicalPath(workspaceRoot),
+		workspaceRoot: canonicalWorkspace,
 		tempRoot: canonicalPath(opts.tempRoot),
 		extraRoots: canonicalRoots(opts.extraRoots ?? []),
+		protectedProjectRoot: mode === "workspace-write" ? (projectConfigDir(canonicalWorkspace) ?? undefined) : undefined,
 	};
 	const hooks = opts.hooks ?? {};
 	const discoverDevices = hooks.discoverGpuDevices ?? discoverGpuDevices;
@@ -102,8 +105,15 @@ export function confine(
 	const prepared = backend.prepare(hooks);
 	if (!prepared.ok) throw new SandboxUnavailableError(mode, prepared.detail);
 	if (backend.discoversGpuDevices) policy.gpuDevices = discoverDevices();
+	let prefix: string[];
+	try {
+		prefix = prepared.argvPrefix(policy);
+	} catch (error) {
+		if (error instanceof ProtectedRootUnsafeError) throw new SandboxUnavailableError(mode, error.message);
+		throw error;
+	}
 	return {
-		argv: [...prepared.argvPrefix(policy), "--", ...argv],
+		argv: [...prefix, "--", ...argv],
 		enforcement,
 		denialSignatures: backend.denialSignatures,
 		runnerFailureRules: backend.failureRules,

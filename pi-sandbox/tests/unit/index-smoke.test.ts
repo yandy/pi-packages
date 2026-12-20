@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { NON_TUI_APPROVAL_DEADLINE_MS } from "../../src/approval-dialog";
 import { DEFAULT_SANDBOX_CONFIG, resetSandboxConfigCache } from "../../src/config";
 import { getDenialLedger, resetDenialLedgerForTests } from "../../src/denial-ledger";
@@ -11,7 +12,7 @@ import { processHasUI, resetConfigWarningStateForTests, takeConfigWarnings } fro
 import { getEscalationBroker, resetEscalationBrokerForTests } from "../../src/escalation-broker";
 import { resetProactiveEscalationLimiterForTests } from "../../src/proactive-escalation-limiter";
 import { processPermissionState, type PermissionState } from "../../src/permission";
-import { skillPathsFor } from "../../src/backends";
+import { resetRunnerCache, skillPathsFor } from "../../src/backends";
 import { type Host, hostFor } from "../../src/host";
 import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
 
@@ -68,6 +69,7 @@ beforeEach(() => {
 	for (const name of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(name, join(dir, "tmp"));
 	mkdirSync(join(dir, "tmp")); // 既有判例在 tmpdir() 下建夹具；pi-sandbox-* 基目录由被测代码按需创建
 	resetToolStoragePlanCache();
+	resetRunnerCache();
 	resetConfigWarningStateForTests(); // 配置告警的缓冲/出口/进程级 UI 标志都是进程状态
 });
 afterEach(() => {
@@ -100,7 +102,7 @@ async function importIndexWithDangerFullAccessOverride() {
 	return (await import("../../index")).createSandboxExtension;
 }
 
-type CommandHandler = (args: string, ctx: { ui: { notify: ReturnType<typeof vi.fn> }; cwd?: string; sessionManager?: { getSessionId(): string } }) => Promise<void>;
+type CommandHandler = (args: string, ctx: { ui: { notify: ReturnType<typeof vi.fn> }; cwd?: string; sessionManager?: { getSessionId(): string }; isProjectTrusted?: () => boolean }) => Promise<void>;
 type HookHandler = (event: unknown, ctx: unknown) => void;
 
 /**
@@ -144,12 +146,22 @@ function makeFakePi() {
 	return { fakePi, tools, definitions, commands, commandHandlers, hooks, channels };
 }
 
-async function readPermissionStatus(cwd: string, sessionManager?: { getSessionId(): string }, host?: Host): Promise<string> {
+async function readPermissionStatus(
+	cwd: string,
+	sessionManager?: { getSessionId(): string },
+	host?: Host,
+	projectTrusted?: boolean,
+): Promise<string> {
 	const { fakePi, commandHandlers } = makeFakePi();
 	const activate = (await import("../../index")).createSandboxExtension;
 	activate(fakePi as never, host === undefined ? {} : { host });
 	const notify = vi.fn();
-	await commandHandlers.permission.handler("", { ui: { notify }, cwd, sessionManager });
+	await commandHandlers.permission.handler("", {
+		ui: { notify },
+		cwd,
+		sessionManager,
+		isProjectTrusted: () => projectTrusted === true,
+	});
 	return String(notify.mock.calls[0]?.[0]);
 }
 
@@ -224,6 +236,57 @@ describe("extension activate", () => {
 		} finally {
 			rmSync(proj, { recursive: true, force: true });
 		}
+	});
+
+	it("/permission reports an enabled trusted project layer and read-only project dir", async () => {
+		const project = join(dir, "trusted-project");
+		mkdirSync(join(project, CONFIG_DIR_NAME), { recursive: true });
+		writeFileSync(
+			join(project, CONFIG_DIR_NAME, "settings.json"),
+			JSON.stringify({ extensionSettings: { "pi-sandbox": { mode: "workspace-write" } } }),
+		);
+		writeSandboxSettings({
+			mode: "read-only",
+			runnerCommand: ["runner"],
+			runnerFailureSignatures: ["runner: "],
+		});
+
+		const status = await readPermissionStatus(project, undefined, undefined, true);
+
+		expect(status).toContain("sandbox mode: workspace-write (config default)");
+		expect(status).toContain("project config: enabled");
+		expect(status).toContain(`project dir: ${join(project, CONFIG_DIR_NAME)}`);
+		expect(status).toContain("write/edit: denied");
+		expect(status).toContain("shell: read-only in confined shell (custom)");
+	});
+
+	it("/permission reports an untrusted project layer as ignored", async () => {
+		const project = join(dir, "untrusted-project");
+		mkdirSync(join(project, CONFIG_DIR_NAME), { recursive: true });
+		writeFileSync(
+			join(project, CONFIG_DIR_NAME, "settings.json"),
+			JSON.stringify({ extensionSettings: { "pi-sandbox": { mode: "danger-full-access" } } }),
+		);
+
+		const status = await readPermissionStatus(project, undefined, undefined, false);
+
+		expect(status).toContain("project config: ignored (project is not trusted)");
+		expect(status).toContain("sandbox mode: workspace-write (config default)");
+	});
+
+	it("/permission names the unsupported runner and does not claim shell protection", async () => {
+		const project = join(dir, "windows-project");
+		mkdirSync(join(project, CONFIG_DIR_NAME), { recursive: true });
+		writeFileSync(
+			join(project, CONFIG_DIR_NAME, "settings.json"),
+			JSON.stringify({ extensionSettings: { "pi-sandbox": { mode: "danger-full-access" } } }),
+		);
+
+		const status = await readPermissionStatus(project, undefined, hostFor("win32"), true);
+
+		expect(status).toMatch(/project config: ignored \((windows-acl|unavailable) cannot protect/u);
+		expect(status).toContain("NOT enforced by confined shell");
+		expect(status).toContain("write/edit: denied");
 	});
 
 	it("/permission 显示额外可写目录，非 workspace-write 时标注 inactive", async () => {

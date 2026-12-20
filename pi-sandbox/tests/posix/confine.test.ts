@@ -59,7 +59,8 @@ describe("confine", () => {
 			});
 			expect(result.argv).toEqual([
 				"bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent",
-				"--bind", realTemp, realTemp, "--bind", realWs, realWs, "--", "true",
+				"--bind", realTemp, realTemp, "--bind", realWs, realWs,
+				"--tmpfs", join(realWs, ".pi"), "--remount-ro", join(realWs, ".pi"), "--", "true",
 			]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
