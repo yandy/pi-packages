@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	createSessionTemp,
 	SESSION_TEMP_ENV_VARS,
@@ -249,6 +249,40 @@ describe("sweep on the first ensure of an instance", () => {
 });
 
 describe("fail-closed", () => {
+	it("does not rewrite an existing marker in place when atomic rename fails", async () => {
+		mkdirSync(base);
+		plant("taken", { pid: 4242 });
+		const marker = join(base, ".taken.pid");
+		const markerMtime = statSync(marker).mtimeMs;
+		vi.resetModules();
+		vi.doMock("node:fs", async (importOriginal) => {
+			const actual = await importOriginal<typeof import("node:fs")>();
+			return {
+				...actual,
+				renameSync: () => {
+					throw Object.assign(new Error("simulated rename failure"), { code: "EPERM" });
+				},
+			};
+		});
+		try {
+			const {
+				createSessionTemp: withRenameFailure,
+				SessionTempError: RenameFailureError,
+			} = await import("../../src/session-temp");
+			const st = withRenameFailure({ _baseDir: base, _isAlive: () => true });
+			// ensure 是命令与文件操作的前置门：发布标记失败必须让调用方拿不到可用 temp 根。
+			expect(() => st.ensure("taken")).toThrow(RenameFailureError);
+			expect(readFileSync(marker, "utf-8")).toBe("4242");
+			expect(statSync(marker).mtimeMs).toBe(markerMtime);
+			expect(readFileSync(join(base, "taken", "f.txt"), "utf-8")).toBe("x");
+			expect(existsSync(`${marker}.${process.pid}.tmp`)).toBe(false);
+			expect(entriesOf(base)).toEqual([".taken.pid", "taken"]);
+		} finally {
+			vi.doUnmock("node:fs");
+			vi.resetModules();
+		}
+	});
+
 	it("refuses a base dir that is a regular file", () => {
 		writeFileSync(base, "x");
 		expect(() => createSessionTemp({ _baseDir: base }).ensure("s")).toThrow(SessionTempError);

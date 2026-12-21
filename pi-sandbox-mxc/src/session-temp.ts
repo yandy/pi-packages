@@ -164,7 +164,7 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 	 * 标记的发布与刷新必须原子（spec §6）：就地 truncate 重写会留下「已清空、尚未写入」的窗口，
 	 * 并发的清扫方读到空内容即判失效，随即删掉活跃会话的目录。因此同一进程再次 ensure 时内容不变，
 	 * 只刷新 mtime；内容变化（新进程接管同一会话目录）时写临时文件再 rename 覆盖。
-	 * Windows 上目标被其它进程打开时 rename 会失败，此时退回就地写入——该窗口只在接管既有目录时出现。
+	 * staging 写入或 rename 失败时不得退回就地写入；清理 staging 并 fail-closed，保留既有标记。
 	 */
 	function writeMarker(marker: string, root: string): void {
 		if (readPid(marker) === process.pid) {
@@ -183,11 +183,7 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 			return;
 		} catch (error) {
 			remove(staging);
-			try {
-				writeFileSync(marker, String(process.pid), { mode: 0o600 });
-			} catch (inner) {
-				throw new SessionTempError(root, describe(inner ?? error));
-			}
+			throw new SessionTempError(root, describe(error));
 		}
 	}
 
