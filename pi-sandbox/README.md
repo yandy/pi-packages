@@ -31,9 +31,9 @@ bash commands are wrapped in a platform sandbox runner and spawned locally (**pa
 
 ### Windows is unsupported
 
-Windows is not a supported platform. This version loads as an **empty implementation**: it registers no tools or commands, registers no skill or event subscriptions, and warns once at session start. The built-in `bash`, `powershell`, `write`, and `edit` tools therefore remain **unconfined**. The warning is delivered through `notify` when a UI is available; `pi -p` / JSON writes it to stderr only when no UI has appeared in the process, and no-UI child sessions stay silent to avoid covering a parent TUI. RPC clients may drop the notification, so this README is the durable notice.
+Windows is not a supported platform. The package declares `os: ["!win32"]`, so a normal npm-based installation on Windows fails with `EBADPLATFORM`. If the package is force-installed or run from a development checkout, this version still loads as an **empty implementation**: it registers no tools or commands, registers no skill or event subscriptions, and warns once at session start. The built-in `bash`, `powershell`, `write`, and `edit` tools therefore remain **unconfined**. The warning is delivered through `notify` when a UI is available; `pi -p` / JSON writes it to stderr only when no UI has appeared in the process, and no-UI child sessions stay silent to avoid covering a parent TUI. RPC clients may drop the notification, so this README is the durable notice.
 
-A future release will block Windows installation through the package's npm `os` field. Until then, do not install pi-sandbox on Windows expecting confinement; uninstall it or run pi on Linux/macOS.
+Older 2.x releases without the `os` restriction remain installable on Windows and stay inactive with a warning. Do not use them expecting confinement; uninstall them or run pi on Linux/macOS.
 
 #### Cleaning up an older Windows installation
 
