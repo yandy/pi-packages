@@ -34,12 +34,6 @@ jobs:
             pi-ask-user-v*)
               echo "dir=pi-ask-user" >> "$GITHUB_OUTPUT"
               ;;
-            pi-sandbox-v*)
-              echo "dir=pi-sandbox" >> "$GITHUB_OUTPUT"
-              ;;
-            pi-web-tools-v*)
-              echo "dir=pi-web-tools" >> "$GITHUB_OUTPUT"
-              ;;
             pi-coding-tools-v*)
               echo "dir=pi-coding-tools" >> "$GITHUB_OUTPUT"
               ;;
@@ -49,14 +43,23 @@ jobs:
             pi-notify-v*)
               echo "dir=pi-notify" >> "$GITHUB_OUTPUT"
               ;;
+            pi-sandbox-v*)
+              echo "dir=pi-sandbox" >> "$GITHUB_OUTPUT"
+              ;;
+            pi-sandbox-mxc-v*)
+              echo "dir=pi-sandbox-mxc" >> "$GITHUB_OUTPUT"
+              ;;
+            pi-subagents-v*)
+              echo "dir=pi-subagents" >> "$GITHUB_OUTPUT"
+              ;;
             pi-todo-v*)
               echo "dir=pi-todo" >> "$GITHUB_OUTPUT"
               ;;
             pi-vision-tools-v*)
               echo "dir=pi-vision-tools" >> "$GITHUB_OUTPUT"
               ;;
-            pi-subagents-v*)
-              echo "dir=pi-subagents" >> "$GITHUB_OUTPUT"
+            pi-web-tools-v*)
+              echo "dir=pi-web-tools" >> "$GITHUB_OUTPUT"
               ;;
           esac
 

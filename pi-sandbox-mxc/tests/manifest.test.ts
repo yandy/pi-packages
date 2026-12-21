@@ -18,6 +18,7 @@ describe("package manifest", () => {
 
 		expect(pkg.name).toBe("@yandy0725/pi-sandbox-mxc");
 		expect(pkg.version).toBe("0.1.0");
+		expect(pkg.private).not.toBe(true);
 		expect(pkg.license).toBe("MIT");
 		expect(pkg.type).toBe("module");
 		expect(pkg.publishConfig).toEqual({ access: "public" });

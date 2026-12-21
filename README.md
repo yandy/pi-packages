@@ -9,6 +9,7 @@ English | [中文](./README.zh.md)
 | Package | The problem it solves | Extra requirements |
 |---|---|---|
 | [pi-sandbox](./pi-sandbox) | Let the agent's `bash` / `write` / `edit` touch only what they're allowed to touch | None (the landlock runner ships with the package) |
+| [pi-sandbox-mxc](./pi-sandbox-mxc) | The same sandbox workflow backed solely by MXC V1 ProcessContainer / Bubblewrap / Seatbelt | Node 24+ and MXC host support; mutually exclusive with pi-sandbox |
 | [pi-subagents](./pi-subagents) | Hand work to sub-agents that run in parallel and pick a model per cost tier | None |
 | [pi-coding-tools](./pi-coding-tools) | Read code by AST/LSP — fewer files, fewer tokens | `ast-grep` CLI, plus an LSP server per language |
 | [pi-context-insight](./pi-context-insight) | One `/insight` and you know what the context is made of and where the money went | None |
@@ -30,6 +31,16 @@ Two boundaries worth knowing: it only covers model-issued actions — `!command`
 
 ```bash
 pi install npm:@yandy0725/pi-sandbox
+```
+
+### pi-sandbox-mxc — the MXC V1 variant
+
+[`pi-sandbox-mxc`](./pi-sandbox-mxc) provides the same core modes, `/permission` command, escalation flow and temp handling through Microsoft's MXC V1 SDK on Windows, Linux and macOS. It has no ACL backend and no non-MXC runner: if the platform's ProcessContainer, Bubblewrap or Seatbelt capability is unavailable, confined commands fail closed. Its platform differences matter — Linux allows outbound egress but denies inbound and host loopback, and macOS process-tree cleanup is best effort. See the package README for the full matrix and verification boundary.
+
+The two sandbox extensions share `extensionSettings.pi-sandbox` so switching does not require rewriting mode, roots or probe settings, but their permission state, ledgers and temp directories are separate. **Do not enable `pi-sandbox` and `pi-sandbox-mxc` together**: both register the same tool names and `/permission`, and same-name shadowing is not a supported composition mechanism. Disable or uninstall one, restart pi, and confirm the active backend with `/permission`.
+
+```bash
+pi install npm:@yandy0725/pi-sandbox-mxc
 ```
 
 ### pi-subagents — sub-agents and model tiers

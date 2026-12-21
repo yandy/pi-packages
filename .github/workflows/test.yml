@@ -30,16 +30,16 @@ jobs:
               - "pi-shared/**"
             pi-ask-user:
               - "pi-ask-user/**"
-            pi-sandbox:
-              - "pi-sandbox/**"
-            pi-web-tools:
-              - "pi-web-tools/**"
             pi-coding-tools:
               - "pi-coding-tools/**"
             pi-context-insight:
               - "pi-context-insight/**"
             pi-notify:
               - "pi-notify/**"
+            pi-sandbox:
+              - "pi-sandbox/**"
+            pi-sandbox-mxc:
+              - "pi-sandbox-mxc/**"
             pi-shared:
               - "pi-shared/**"
             pi-subagents:
@@ -48,6 +48,8 @@ jobs:
               - "pi-todo/**"
             pi-vision-tools:
               - "pi-vision-tools/**"
+            pi-web-tools:
+              - "pi-web-tools/**"
       - id: filter-packages
         run: echo "packages=$(echo '${{ steps.filter.outputs.changes }}' | jq -c 'map(select(. != "root"))')" >> "$GITHUB_OUTPUT"
 
