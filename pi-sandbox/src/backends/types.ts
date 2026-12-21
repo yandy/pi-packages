@@ -46,7 +46,7 @@ export interface RunnerFailureRule {
 	informationalLines?: readonly string[];
 }
 
-/** 测试缝：注入平台与各后端的探测 / 路径，单测不依赖真实的 bwrap / landlock / koffi。 */
+/** 测试缝：注入平台与各后端的探测 / 路径，单测不依赖真实的 bwrap / landlock。 */
 export interface BackendHooks {
 	/** Test-only device discovery override; production reads the host /dev. */
 	discoverGpuDevices?: () => readonly string[];

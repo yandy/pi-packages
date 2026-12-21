@@ -45,6 +45,8 @@ interface Consumer {
 	command?: string;
 	/** 扩展自己 `pi.registerTool()` 注册的工具名；命令包也可以额外带工具。 */
 	tools?: readonly string[];
+	/** 这些平台上不做命令正向探针（例如扩展按设计保持空实现、不注册命令）；pack/install 仍验收。 */
+	skipCommandProbeOn?: readonly NodeJS.Platform[];
 }
 
 /**
@@ -68,7 +70,12 @@ const CONSUMERS: Consumer[] = [
 	{ dir: "pi-context-insight", command: "insight" },
 	// 显式通知协议的两个端点：pi-notify 消费、pi-sandbox 生产；命令探针证明 tarball 入口真的执行过。
 	{ dir: "pi-notify", command: "notify" },
-	{ dir: "pi-sandbox", command: "permission" },
+	{
+		dir: "pi-sandbox",
+		command: "permission",
+		// Windows 上空实现只注册 session_start 警告，不注册 /permission。
+		skipCommandProbeOn: ["win32"],
+	},
 ];
 
 const PACK_TIMEOUT_MS = 5 * 60_000;
@@ -488,7 +495,13 @@ async function checkConsumer(
 		log(`安装通过：${packageName} 装入隔离 agent 目录 ${join(agentDir, "npm", "node_modules", packageName)}`);
 
 		if (command !== undefined) {
-			await assertExtensionLoaded({ filterDir: dir, packageName, agentDir, command, log });
+			if (consumer.skipCommandProbeOn?.includes(process.platform) === true) {
+				log(
+					`skipping command "${command}" probe on ${process.platform}: unsupported empty implementation; pack/install checks still ran`,
+				);
+			} else {
+				await assertExtensionLoaded({ filterDir: dir, packageName, agentDir, command, log });
+			}
 		}
 		if (tools !== undefined && tools.length > 0) {
 			await assertToolsLoaded({ filterDir: dir, packageName, agentDir, tools, probeDir: tempRoot, log });
