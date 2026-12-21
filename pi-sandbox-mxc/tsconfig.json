@@ -1,0 +1,9 @@
+{
+	"extends": "../tsconfig.base.json",
+	"compilerOptions": {
+		// Independent Node helpers are ESM JavaScript with // @ts-check; type-check them too.
+		"allowJs": true,
+		"checkJs": true
+	},
+	"include": ["index.ts", "src/**/*.ts", "src/**/*.js"]
+}
