@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { CONFIG_DIR_NAME, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Backend, BackendHooks } from "../../src/backends";
-import { DEFAULT_SANDBOX_CONFIG, type SandboxConfig, getSandboxConfig, resetSandboxConfigCache } from "../../src/config";
+import {
+	DEFAULT_SANDBOX_CONFIG,
+	type SandboxConfig,
+	getSandboxConfig,
+	getWorkspaceSandboxConfig,
+	resetSandboxConfigCache,
+} from "../../src/config";
 import { resetConfigWarningStateForTests, takeConfigWarnings } from "../../src/config-warnings";
 import { readProjectTrusted, resolveWorkspaceConfig } from "../../src/workspace-config";
 
@@ -233,6 +239,34 @@ describe("resolveWorkspaceConfig", () => {
 		expect(result.config.mode).toBe("workspace-write");
 		expect(spawnSync).not.toHaveBeenCalled();
 		expect(existsSync(marker)).toBe(false);
+	});
+
+	it("keeps trusted project danger-full-access out of global and other workspace reads", () => {
+		const otherProject = join(dir, "other-project");
+		mkdirSync(otherProject);
+		writeProject({ mode: "danger-full-access" });
+
+		const enabledA = resolve({ selected: { runner: "bubblewrap", enforcement: "partial" } });
+		expect(enabledA.projectState).toBe("enabled");
+		expect(enabledA.config.mode).toBe("danger-full-access");
+
+		// @ts-expect-error Global reads reject project selectors; runtime callers must also be ignored.
+		getSandboxConfig({ cwd: projectDir, projectTrusted: true, projectLayerAllowed: true });
+		const globalAfterA = getSandboxConfig();
+		expect(globalAfterA.mode).toBe("read-only");
+
+		const untrustedB = resolve({ cwd: otherProject, projectTrusted: false, globalConfig: globalAfterA });
+		expect(untrustedB.projectState).toBe("untrusted");
+		expect(untrustedB.config.mode).toBe("read-only");
+		expect(
+			getWorkspaceSandboxConfig({ cwd: projectDir, projectTrusted: true, projectLayerAllowed: true }).mode,
+		).toBe("danger-full-access");
+		expect(
+			getWorkspaceSandboxConfig({ cwd: projectDir, projectTrusted: true, projectLayerAllowed: false }).mode,
+		).toBe("read-only");
+		expect(
+			getWorkspaceSandboxConfig({ cwd: otherProject, projectTrusted: false, projectLayerAllowed: true }).mode,
+		).toBe("read-only");
 	});
 
 	it("uses the isolated agent directory for the trusted project SettingsManager read", () => {

@@ -273,10 +273,15 @@ export function getWorkspaceSandboxConfig(deps: WorkspaceSandboxConfigDeps): San
 	return config;
 }
 
-/** Safe global entry point: invalid core fields fall back to constrained defaults without losing valid roots. */
-export function getSandboxConfig(deps: LoadSandboxConfigDeps = {}): SandboxConfig {
+export interface GlobalSandboxConfigDeps {
+	/** Selects host mechanism facts without probing; defaults to the running host. */
+	platform?: NodeJS.Platform;
+}
+
+/** Safe global-only entry point; project selectors are neither accepted nor forwarded. */
+export function getSandboxConfig(deps: GlobalSandboxConfigDeps = {}): SandboxConfig {
 	if (cachedConfig === undefined) {
-		const parts = loadSandboxConfigParts(deps);
+		const parts = loadSandboxConfigParts({ platform: deps.platform, projectTrusted: false });
 		cachedConfig = parts.ok
 			? { ...parts.core, extraWritableDirs: parts.extraWritableDirs }
 			: failSafeWorkspaceConfig(parts);
