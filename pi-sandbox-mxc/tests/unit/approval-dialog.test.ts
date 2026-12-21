@@ -125,15 +125,16 @@ describe("runApprovalDialog：非 TUI 的本地 deadline", () => {
 		expect(select.mock.calls[0][2]?.timeout).toBe(NON_TUI_APPROVAL_DEADLINE_MS);
 	});
 
-	it("mode() 抛错（stale ctx）按非 TUI 处理，不冒泡", async () => {
-		const { port } = fakePort({ mode: "rpc", select: async () => APPROVAL_ALLOW });
+	it("mode() 抛错（stale ctx）→ select 前 cancelled，不用 deadline 兜底授权", async () => {
+		const { port, select } = fakePort({ mode: "rpc", select: async () => APPROVAL_ALLOW });
 		const hostile: ApprovalDialogPort = {
 			mode: () => {
 				throw new Error("This extension ctx is stale");
 			},
 			select: port.select,
 		};
-		await expect(runApprovalDialog(hostile, REQUEST)).resolves.toEqual({ choice: APPROVAL_ALLOW });
+		await expect(runApprovalDialog(hostile, REQUEST)).resolves.toEqual({ choice: undefined });
+		expect(select).not.toHaveBeenCalled();
 	});
 });
 

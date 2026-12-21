@@ -38,13 +38,9 @@ export interface ApprovalDialogRequest {
 	denialReason?: DenialReasonPrompt;
 }
 
-/** 弹窗所在宿主是否需要本地 deadline。mode 现查抛错（stale ctx）按非 TUI —— 有上限才是 fail-closed 方向。 */
+/** 弹窗所在宿主是否需要本地 deadline。mode 缺失按非 TUI；mode() 抛错由调用方按 stale ctx 取消。 */
 function deadlineFor(port: ApprovalDialogPort): number | undefined {
-	try {
-		return port.mode() === "tui" ? undefined : NON_TUI_APPROVAL_DEADLINE_MS;
-	} catch {
-		return NON_TUI_APPROVAL_DEADLINE_MS;
-	}
+	return port.mode() === "tui" ? undefined : NON_TUI_APPROVAL_DEADLINE_MS;
 }
 
 /**
@@ -65,6 +61,13 @@ export async function runApprovalDialog(
 	externalSignal?: AbortSignal,
 ): Promise<EscalationDecision> {
 	if (externalSignal?.aborted === true) return { choice: undefined };
+	let timeout: number | undefined;
+	try {
+		timeout = deadlineFor(port);
+	} catch {
+		// A stale host context has no usable approval channel; a deadline alone cannot make it valid.
+		return { choice: undefined };
+	}
 	try {
 		port.announce?.(request.title);
 	} catch {
@@ -73,7 +76,7 @@ export async function runApprovalDialog(
 
 	const settlement = createDialogSettlement({
 		signal: externalSignal,
-		timeout: deadlineFor(port),
+		timeout,
 		// 审批挂起时不应阻止进程退出（TUI 关闭 / 宿主 shutdown）。
 		unrefTimer: true,
 	});

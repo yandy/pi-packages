@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NON_TUI_APPROVAL_DEADLINE_MS } from "../../src/approval-dialog";
 import { getDenialLedger, resetDenialLedgerForTests } from "../../src/denial-ledger";
 import {
+	type EscalationBroker,
 	getEscalationBroker,
 	type ParentApprovalChannel,
 	resetEscalationBrokerForTests,
@@ -17,8 +18,26 @@ import {
 function fakeChannel(sessionId: string, hasUI = true, choice: string | undefined = "Allow once", mode = "rpc") {
 	const select = vi.fn(async () => choice);
 	const input = vi.fn(async (_title: string, _placeholder?: string) => "because");
-	const channel: ParentApprovalChannel = { sessionId, hasUI: () => hasUI, mode: () => mode, select, input };
-	return { channel, select, input };
+	const announce = vi.fn();
+	const channel: ParentApprovalChannel = { sessionId, hasUI: () => hasUI, mode: () => mode, select, input, announce };
+	return {
+		channel,
+		select,
+		input,
+		announce,
+		setHasUI(value: boolean) {
+			hasUI = value;
+		},
+	};
+}
+
+/** request 的安全契约要求通道仍是当前注册对象；普通行为用例先完成这一前置条件。 */
+function requestFromRegisteredParent(
+	broker: EscalationBroker,
+	...args: Parameters<EscalationBroker["request"]>
+): ReturnType<EscalationBroker["request"]> {
+	broker.registerParent(args[0]);
+	return broker.request(...args);
 }
 
 afterEach(() => {
@@ -91,6 +110,30 @@ describe("shared subagent lifecycle contract", () => {
 		events.emit(SUBAGENT_CHILD_SESSION_CREATED, { sessionId: "later", parentSessionId: "parent" });
 		expect(broker.resolveChannel("later")).toBeNull();
 		expect(events.listeners.size).toBe(0);
+	});
+
+	it("缺失/非法 parent 的新事件撤销已有路由，后续审批不触达旧父", async () => {
+		const broker = getEscalationBroker();
+		const { channel, select, announce } = fakeChannel("parent");
+		broker.registerParent(channel);
+		const events = fakeEvents();
+		const unsubscribe = subscribeEscalationBroker(events, broker, getDenialLedger());
+
+		for (const parentSessionId of [undefined, 42, "   "] as const) {
+			events.emit(SUBAGENT_CHILD_SESSION_CREATED, { sessionId: "child", parentSessionId: "parent" });
+			expect(broker.resolveChannel("child")).toBe(channel);
+			events.emit(SUBAGENT_CHILD_SESSION_CREATED, { sessionId: "child", parentSessionId });
+
+			const current = broker.resolveChannel("child");
+			const decision = current === null
+				? { choice: undefined }
+				: await broker.request(current, "T", ["Deny", "Allow once"]);
+			expect(decision).toEqual({ choice: undefined });
+			expect(broker.resolveChannel("child")).toBeNull();
+		}
+		expect(select).not.toHaveBeenCalled();
+		expect(announce).not.toHaveBeenCalled();
+		unsubscribe();
 	});
 });
 
@@ -177,10 +220,12 @@ describe("resolveChannel（严格路由，spec §2 D3）", () => {
 		expect(broker.resolveChannel("s0")).toBeNull();
 	});
 
-	it("linkChild 缺 parentSessionId → 不建立 link", () => {
+	it("linkChild 缺 parentSessionId → 删除同一 child 已建立的 link", () => {
 		const broker = getEscalationBroker();
 		const { channel } = fakeChannel("parent-1");
 		broker.registerParent(channel);
+		broker.linkChild("child-1", "parent-1");
+		expect(broker.resolveChannel("child-1")).toBe(channel);
 		broker.linkChild("child-1", undefined);
 		expect(broker.resolveChannel("child-1")).toBeNull();
 	});
@@ -212,7 +257,7 @@ describe("request（并发结算 + abort）", () => {
 	it("透传 title/options，返回用户选择；无外部 signal 时仍传派生 signal 与 timeout", async () => {
 		const broker = getEscalationBroker();
 		const { channel, select } = fakeChannel("parent-1");
-		await expect(broker.request(channel, "T", ["Allow once", "Deny"])).resolves.toEqual({ choice: "Allow once" });
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Allow once", "Deny"])).resolves.toEqual({ choice: "Allow once" });
 		expect(select).toHaveBeenCalledTimes(1);
 		const opts = select.mock.calls[0][2];
 		expect(opts?.signal).toBeInstanceOf(AbortSignal);
@@ -228,7 +273,7 @@ describe("request（并发结算 + abort）", () => {
 			return "Deny";
 		});
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select };
-		await expect(broker.request(channel, "T", ["Allow once", "Deny"], ac.signal)).resolves.toEqual({ choice: "Deny" });
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Allow once", "Deny"], ac.signal)).resolves.toEqual({ choice: "Deny" });
 		expect(received).toBeInstanceOf(AbortSignal);
 		expect(received).not.toBe(ac.signal);
 	});
@@ -240,8 +285,8 @@ describe("request（并发结算 + abort）", () => {
 			releases.set(title, resolve);
 		}));
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select };
-		const first = broker.request(channel, "t1", ["Allow once", "Deny"]);
-		const second = broker.request(channel, "t2", ["Allow once", "Deny"]);
+		const first = requestFromRegisteredParent(broker, channel, "t1", ["Allow once", "Deny"]);
+		const second = requestFromRegisteredParent(broker, channel, "t2", ["Allow once", "Deny"]);
 		// 两个 select 都必须先进入在飞状态；任一请求等待另一个 settle 都会在这里超时。
 		await vi.waitFor(() => expect(releases.size).toBe(2));
 		const releaseFirst = releases.get("t1");
@@ -258,7 +303,7 @@ describe("request（并发结算 + abort）", () => {
 		const { channel, select } = fakeChannel("parent-1");
 		const ac = new AbortController();
 		ac.abort();
-		await expect(broker.request(channel, "T", ["Allow once"], ac.signal)).resolves.toEqual({ choice: undefined });
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Allow once"], ac.signal)).resolves.toEqual({ choice: undefined });
 		expect(select).not.toHaveBeenCalled();
 	});
 
@@ -273,7 +318,7 @@ describe("request（并发结算 + abort）", () => {
 				opts?.signal?.addEventListener("abort", () => resolve(undefined), { once: true });
 			}));
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select };
-		const pending = broker.request(channel, "T", ["Allow once", "Deny"], ac.signal);
+		const pending = requestFromRegisteredParent(broker, channel, "T", ["Allow once", "Deny"], ac.signal);
 		await vi.waitFor(() => expect(received).toBeInstanceOf(AbortSignal));
 		expect(received).not.toBe(ac.signal);
 		ac.abort();
@@ -287,7 +332,7 @@ describe("request（并发结算 + abort）", () => {
 			throw new Error("ui exploded");
 		});
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select };
-		await expect(broker.request(channel, "T", ["Allow once"])).resolves.toEqual({ choice: undefined });
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Allow once"])).resolves.toEqual({ choice: undefined });
 	});
 
 	it("一次 select 抛错不影响下一次请求", async () => {
@@ -299,8 +344,99 @@ describe("request（并发结算 + abort）", () => {
 			return "Allow once";
 		});
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select };
-		await expect(broker.request(channel, "t1", ["Allow once"])).resolves.toEqual({ choice: undefined });
-		await expect(broker.request(channel, "t2", ["Allow once"])).resolves.toEqual({ choice: "Allow once" });
+		await expect(requestFromRegisteredParent(broker, channel, "t1", ["Allow once"])).resolves.toEqual({ choice: undefined });
+		await expect(requestFromRegisteredParent(broker, channel, "t2", ["Allow once"])).resolves.toEqual({ choice: "Allow once" });
+	});
+});
+
+describe("request：父通道在 select 前与 Allow 前重验", () => {
+	const invalidations = ["unregister", "replace", "lose-ui"] as const;
+	type Invalidation = (typeof invalidations)[number];
+
+	function setup() {
+		const broker = getEscalationBroker();
+		const parent = fakeChannel("parent");
+		const replacement = fakeChannel("parent");
+		broker.registerParent(parent.channel);
+		broker.linkChild("child", "parent");
+		const channel = broker.resolveChannel("child");
+		if (channel === null) throw new Error("test parent must resolve before invalidation");
+		return {
+			broker,
+			parent,
+			replacement,
+			channel,
+			invalidate(kind: Invalidation) {
+				if (kind === "unregister") broker.unregisterParent("parent");
+				else if (kind === "replace") broker.registerParent(replacement.channel);
+				else parent.setHasUI(false);
+			},
+		};
+	}
+
+	for (const kind of invalidations) {
+		it(`${kind}：select 前失效 → cancelled，不公告、不打开任何父弹窗`, async () => {
+			const { broker, parent, replacement, channel, invalidate } = setup();
+			invalidate(kind);
+			await expect(broker.request(channel, "T", ["Deny", "Allow once"])).resolves.toEqual({ choice: undefined });
+			expect(parent.select).not.toHaveBeenCalled();
+			expect(parent.announce).not.toHaveBeenCalled();
+			expect(replacement.select).not.toHaveBeenCalled();
+			expect(replacement.announce).not.toHaveBeenCalled();
+		});
+
+		it(`${kind}：select 在飞时失效，迟到 Allow once 被丢弃`, async () => {
+			const { broker, parent, channel, invalidate } = setup();
+			let answer: ((value: string | undefined) => void) | undefined;
+			parent.select.mockImplementation(() => new Promise<string | undefined>((resolve) => {
+				answer = resolve;
+			}));
+			const pending = broker.request(channel, "T", ["Deny", "Allow once"]);
+			await vi.waitFor(() => expect(parent.select).toHaveBeenCalledTimes(1));
+			invalidate(kind);
+			if (answer === undefined) throw new Error("select must be pending before invalidation");
+			answer("Allow once");
+			await expect(pending).resolves.toEqual({ choice: undefined });
+		});
+	}
+
+	it("select 在飞时失效仍保留 Deny，不把拒绝改成取消", async () => {
+		const { broker, parent, channel } = setup();
+		let answer: ((value: string | undefined) => void) | undefined;
+		parent.select.mockImplementation(() => new Promise<string | undefined>((resolve) => {
+			answer = resolve;
+		}));
+		const pending = broker.request(channel, "T", ["Deny", "Allow once"]);
+		await vi.waitFor(() => expect(parent.select).toHaveBeenCalledTimes(1));
+		broker.unregisterParent("parent");
+		if (answer === undefined) throw new Error("select must be pending before invalidation");
+		answer("Deny");
+		await expect(pending).resolves.toEqual({ choice: "Deny" });
+	});
+
+	it("Allow once 返回前 mode() 开始抛错 → cancelled，不授权", async () => {
+		const broker = getEscalationBroker();
+		let stale = false;
+		let answer: ((value: string | undefined) => void) | undefined;
+		const select = vi.fn(() => new Promise<string | undefined>((resolve) => {
+			answer = resolve;
+		}));
+		const channel: ParentApprovalChannel = {
+			sessionId: "parent",
+			hasUI: () => true,
+			mode: () => {
+				if (stale) throw new Error("This extension ctx is stale");
+				return "rpc";
+			},
+			select,
+		};
+		broker.registerParent(channel);
+		const pending = broker.request(channel, "T", ["Deny", "Allow once"]);
+		await vi.waitFor(() => expect(select).toHaveBeenCalledTimes(1));
+		stale = true;
+		if (answer === undefined) throw new Error("select must be pending before stale mode");
+		answer("Allow once");
+		await expect(pending).resolves.toEqual({ choice: undefined });
 	});
 });
 
@@ -317,7 +453,7 @@ describe("request 的\"从不 reject\"契约：抛错取值器（review I1）", 
 				throw new Error("hostile input getter");
 			},
 		} as unknown as ParentApprovalChannel;
-		await expect(broker.request(channel, "T", ["Deny", "Allow once"], undefined, { title: "Why deny?", placeholder: "optional" }))
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Deny", "Allow once"], undefined, { title: "Why deny?", placeholder: "optional" }))
 			.resolves.toEqual({ choice: "Deny" });
 	});
 
@@ -331,12 +467,13 @@ describe("request 的\"从不 reject\"契约：抛错取值器（review I1）", 
 				throw new Error("hostile select getter");
 			},
 		} as unknown as ParentApprovalChannel;
-		await expect(broker.request(channel, "T", ["Deny", "Allow once"])).resolves.toEqual({ choice: undefined });
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Deny", "Allow once"])).resolves.toEqual({ choice: undefined });
 	});
 
-	it("通道 mode 是抛错取值器 → 按非 TUI 处理（有 deadline），请求照常结算", async () => {
+	it("通道 mode 是抛错取值器 → select 前取消，不公告、不授权", async () => {
 		const broker = getEscalationBroker();
 		const select = vi.fn(async () => "Allow once");
+		const announce = vi.fn();
 		const channel = {
 			sessionId: "p",
 			hasUI: () => true,
@@ -344,9 +481,11 @@ describe("request 的\"从不 reject\"契约：抛错取值器（review I1）", 
 				throw new Error("hostile mode getter");
 			},
 			select,
+			announce,
 		} as unknown as ParentApprovalChannel;
-		await expect(broker.request(channel, "T", ["Deny", "Allow once"])).resolves.toEqual({ choice: "Allow once" });
-		expect(select.mock.calls[0][2]?.timeout).toBe(NON_TUI_APPROVAL_DEADLINE_MS);
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Deny", "Allow once"])).resolves.toEqual({ choice: undefined });
+		expect(select).not.toHaveBeenCalled();
+		expect(announce).not.toHaveBeenCalled();
 	});
 });
 
@@ -359,7 +498,7 @@ describe("request 的\"从不 reject\"契约（病态输入，Minor 5）", () =>
 				throw new Error("hostile signal");
 			},
 		} as AbortSignal;
-		await expect(broker.request(channel, "T", ["Allow once"], hostile)).resolves.toEqual({ choice: undefined });
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Allow once"], hostile)).resolves.toEqual({ choice: undefined });
 	});
 });
 
@@ -369,7 +508,7 @@ describe("request：Deny 理由的两步式（select → input 串行）", () =>
 	it("Deny + denialReason + channel.input → 返回理由", async () => {
 		const broker = getEscalationBroker();
 		const { channel, input } = fakeChannel("p", true, "Deny");
-		await expect(broker.request(channel, "T", ["Allow once", "Deny"], undefined, reasonPrompt))
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Allow once", "Deny"], undefined, reasonPrompt))
 			.resolves.toEqual({ choice: "Deny", reason: "because" });
 		expect(input).toHaveBeenCalledTimes(1);
 		expect(input.mock.calls[0][0]).toBe("Why deny?");
@@ -380,7 +519,7 @@ describe("request：Deny 理由的两步式（select → input 串行）", () =>
 	it("Allow once → 不追问理由（input 零调用）", async () => {
 		const broker = getEscalationBroker();
 		const { channel, input } = fakeChannel("p", true, "Allow once");
-		await expect(broker.request(channel, "T", ["Allow once", "Deny"], undefined, reasonPrompt)).resolves.toEqual({ choice: "Allow once" });
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Allow once", "Deny"], undefined, reasonPrompt)).resolves.toEqual({ choice: "Allow once" });
 		expect(input).not.toHaveBeenCalled();
 	});
 
@@ -388,7 +527,7 @@ describe("request：Deny 理由的两步式（select → input 串行）", () =>
 		const broker = getEscalationBroker();
 		const select = vi.fn(async () => "Deny");
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select };
-		await expect(broker.request(channel, "T", ["Allow once", "Deny"], undefined, reasonPrompt)).resolves.toEqual({ choice: "Deny" });
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Allow once", "Deny"], undefined, reasonPrompt)).resolves.toEqual({ choice: "Deny" });
 	});
 
 	it("input 抛错 → 返回 { choice: 'Deny' }（理由异常不影响拒绝语义，fail-closed）", async () => {
@@ -398,7 +537,7 @@ describe("request：Deny 理由的两步式（select → input 串行）", () =>
 			throw new Error("ui exploded");
 		});
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select, input };
-		await expect(broker.request(channel, "T", ["Allow once", "Deny"], undefined, reasonPrompt)).resolves.toEqual({ choice: "Deny" });
+		await expect(requestFromRegisteredParent(broker, channel, "T", ["Allow once", "Deny"], undefined, reasonPrompt)).resolves.toEqual({ choice: "Deny" });
 	});
 
 	it("signal abort 透传到 input（在飞时关闭理由弹窗）", async () => {
@@ -411,7 +550,7 @@ describe("request：Deny 理由的两步式（select → input 串行）", () =>
 			return "ok";
 		});
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select, input };
-		await broker.request(channel, "T", ["Allow once", "Deny"], ac.signal, reasonPrompt);
+		await requestFromRegisteredParent(broker, channel, "T", ["Allow once", "Deny"], ac.signal, reasonPrompt);
 		expect(inputSignal).toBeInstanceOf(AbortSignal);
 		expect(inputSignal).not.toBe(ac.signal);
 		expect(inputSignal?.aborted).toBe(false);
@@ -432,8 +571,8 @@ describe("request：Deny 理由的两步式（select → input 串行）", () =>
 			return "Deny";
 		});
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select, input };
-		const first = broker.request(channel, "t1", ["Allow once", "Deny"], undefined, { title: "Why deny t1?" });
-		const second = broker.request(channel, "t2", ["Allow once", "Deny"], undefined, { title: "Why deny t2?" });
+		const first = requestFromRegisteredParent(broker, channel, "t1", ["Allow once", "Deny"], undefined, { title: "Why deny t1?" });
+		const second = requestFromRegisteredParent(broker, channel, "t2", ["Allow once", "Deny"], undefined, { title: "Why deny t2?" });
 		// 两个理由输入可同时处于在飞状态；这里不比较不同 request 的事件先后。
 		await vi.waitFor(() => expect(inputReleases.size).toBe(2));
 		for (const title of ["t1", "t2"]) {
@@ -457,7 +596,7 @@ describe("request：按父会话 mode 决定 deadline（issue #253）", () => {
 		const { channel, select } = fakeChannel("p", true, undefined);
 		select.mockImplementation(() => new Promise<string | undefined>(() => {}));
 		const state: { done: boolean; value: { choice: unknown } | undefined } = { done: false, value: undefined };
-		const pending = broker.request(channel, "T", ["Deny", "Allow once"]).then((value) => {
+		const pending = requestFromRegisteredParent(broker, channel, "T", ["Deny", "Allow once"]).then((value) => {
 			state.done = true;
 			state.value = value;
 			return value;
@@ -478,7 +617,7 @@ describe("request：按父会话 mode 决定 deadline（issue #253）", () => {
 			release = resolve;
 		}));
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "tui", select };
-		const pending = broker.request(channel, "T", ["Deny", "Allow once"]);
+		const pending = requestFromRegisteredParent(broker, channel, "T", ["Deny", "Allow once"]);
 		expect(select.mock.calls[0][2]?.timeout).toBeUndefined();
 		expect(vi.getTimerCount()).toBe(0);
 
@@ -499,7 +638,7 @@ describe("request：按父会话 mode 决定 deadline（issue #253）", () => {
 				}),
 		);
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select };
-		const pending = broker.request(channel, "T", ["Deny", "Allow once"]);
+		const pending = requestFromRegisteredParent(broker, channel, "T", ["Deny", "Allow once"]);
 		await vi.advanceTimersByTimeAsync(NON_TUI_APPROVAL_DEADLINE_MS);
 		await expect(pending).resolves.toEqual({ choice: undefined });
 	});
@@ -507,7 +646,7 @@ describe("request：按父会话 mode 决定 deadline（issue #253）", () => {
 	it("理由输入步也拿到同一套 timeout（每次弹窗各自 300 秒，共用同一个中断通道）", async () => {
 		const broker = getEscalationBroker();
 		const { channel, input } = fakeChannel("p", true, "Deny");
-		await broker.request(channel, "T", ["Deny", "Allow once"], undefined, { title: "Why deny?", placeholder: "optional" });
+		await requestFromRegisteredParent(broker, channel, "T", ["Deny", "Allow once"], undefined, { title: "Why deny?", placeholder: "optional" });
 		expect(input.mock.calls[0][2]?.timeout).toBe(NON_TUI_APPROVAL_DEADLINE_MS);
 	});
 
@@ -519,8 +658,8 @@ describe("request：按父会话 mode 决定 deadline（issue #253）", () => {
 			answers.set(title, resolve);
 		}));
 		const channel: ParentApprovalChannel = { sessionId: "p", hasUI: () => true, mode: () => "rpc", select };
-		const first = broker.request(channel, "t1", ["Deny", "Allow once"]);
-		const second = broker.request(channel, "t2", ["Deny", "Allow once"]);
+		const first = requestFromRegisteredParent(broker, channel, "t1", ["Deny", "Allow once"]);
+		const second = requestFromRegisteredParent(broker, channel, "t2", ["Deny", "Allow once"]);
 		await vi.waitFor(() => expect(answers.size).toBe(2));
 		await vi.advanceTimersByTimeAsync(NON_TUI_APPROVAL_DEADLINE_MS);
 		await expect(first).resolves.toEqual({ choice: undefined });

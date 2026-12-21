@@ -21,7 +21,7 @@ import {
 } from "@yandy0725/pi-shared/subagent-contract";
 import { type ApprovalDialogOptions, type ApprovalDialogPort, runApprovalDialog } from "./approval-dialog";
 import { type DenialLedger, getDenialLedger } from "./denial-ledger";
-import type { DenialReasonPrompt, EscalationDecision } from "./escalation";
+import { APPROVAL_ALLOW, type DenialReasonPrompt, type EscalationDecision } from "./escalation";
 
 /** 进程全局槽位键：带包名前缀，避免与其他扩展的 globalThis 使用相撞。 */
 const BROKER_KEY = Symbol.for("@yandy0725/pi-sandbox-mxc:escalation-broker");
@@ -71,13 +71,14 @@ export interface EscalationBroker {
 	registerParent(channel: ParentApprovalChannel): void;
 	/** 父实例在 session_shutdown 时注销。 */
 	unregisterParent(sessionId: string): void;
-	/** 由 `subagents:child:session-created` 驱动；parentSessionId 缺失时不建立 link。 */
+	/** 由 `subagents:child:session-created` 驱动；parentSessionId 缺失/非法时删除已有 link。 */
 	linkChild(childSessionId: string, parentSessionId: string | undefined): void;
 	/** 由 `subagents:child:disposed` 驱动。 */
 	unlinkChild(childSessionId: string): void;
 	/** 严格解析：沿 link 向上找第一个「已注册且 hasUI()」的祖先通道；找不到返回 null。 */
 	resolveChannel(childSessionId: string): ParentApprovalChannel | null;
-	/** 提交一次审批；本地 deadline / signal abort → choice 为 undefined，落进既有"取消"分支。
+	/** 提交一次审批；select 前及接受 Allow 前均重验注册身份、UI 与 mode。
+	 *  本地 deadline / signal abort / 通道失效 → choice 为 undefined，落进既有"取消"分支。
 	 *  从不 reject：父侧 UI 异常、病态 signal 一律按取消结算。 */
 	request(
 		channel: ParentApprovalChannel,
@@ -102,8 +103,12 @@ class InProcessEscalationBroker implements EscalationBroker {
 	}
 
 	linkChild(childSessionId: string, parentSessionId: string | undefined): void {
-		// 严格模式（D3）：没有父 id 就无从路由，不建立 link，也不做"唯一交互会话"兜底。
-		if (!childSessionId || !parentSessionId) return;
+		if (!childSessionId) return;
+		// 同一 child 的新事件若没有合法父 id，必须撤销旧路由，不能继续审批到 stale parent。
+		if (typeof parentSessionId !== "string" || parentSessionId.trim() === "") {
+			this.links.delete(childSessionId);
+			return;
+		}
 		this.links.set(childSessionId, parentSessionId);
 	}
 
@@ -124,6 +129,17 @@ class InProcessEscalationBroker implements EscalationBroker {
 			current = parentSessionId; // 中间会话无通道（depth ≥ 2）：继续向上
 		}
 		return null;
+	}
+
+	/** 解析时可用不等于请求时仍可用：注册替换、shutdown、UI 丢失与 stale mode 全部 fail-closed。 */
+	private isCurrentChannel(channel: ParentApprovalChannel): boolean {
+		try {
+			if (this.parents.get(channel.sessionId) !== channel || !hasUIOf(channel)) return false;
+			channel.mode();
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	request(
@@ -147,7 +163,11 @@ class InProcessEscalationBroker implements EscalationBroker {
 		};
 		const run = async (): Promise<EscalationDecision> => {
 			try {
-				return await runApprovalDialog(port, { title, options, denialReason }, signal);
+				if (!this.isCurrentChannel(channel)) return { choice: undefined };
+				const decision = await runApprovalDialog(port, { title, options, denialReason }, signal);
+				// Deny 保持原语义；只有授权必须证明弹窗回答时通道仍是同一个有效父会话。
+				if (decision.choice === APPROVAL_ALLOW && !this.isCurrentChannel(channel)) return { choice: undefined };
+				return decision;
 			} catch {
 				// 父侧 UI / 病态 signal 一律按"取消"处理（fail-closed），不让异常冒泡打断子代理的工具调用。
 				return { choice: undefined };
@@ -174,7 +194,8 @@ export interface EscalationEventBus {
 
 /**
  * Subscribe to the shared child-lifecycle wire contract. Malformed payloads never create a route;
- * disposal removes both the route and that child's unconsumed denial credentials.
+ * a valid child event with no valid parent revokes its old route. Disposal removes both the route
+ * and that child's unconsumed denial credentials.
  */
 export function subscribeEscalationBroker(
 	events: EscalationEventBus,
