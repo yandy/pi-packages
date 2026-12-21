@@ -1,6 +1,8 @@
 {
 	"extends": "../tsconfig.base.json",
 	"compilerOptions": {
+		// session-temp.ts can be loaded directly by native Node type stripping in worker threads.
+		"allowImportingTsExtensions": true,
 		// Independent Node helpers are ESM JavaScript with // @ts-check; type-check them too.
 		"allowJs": true,
 		"checkJs": true
