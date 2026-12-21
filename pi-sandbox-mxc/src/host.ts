@@ -54,6 +54,8 @@ export interface Host extends SharedHost {
 	readonly registerPowerShellTool: boolean;
 	/** The error thrown to the model when the shell is inside refusedShells. */
 	unsupportedShellError(shell: string): Error;
+	/** Terminate confined execution: POSIX signals the helper process group; Windows kills only the MXC helper. */
+	killConfinedHelper(child: import("node:child_process").ChildProcess, signal: NodeJS.Signals): void;
 	/** Base directory of the session temp root. */
 	tempBaseDir(): string;
 }
@@ -68,6 +70,8 @@ function createPosixHost(platform: NodeJS.Platform): Host {
 		refusedShells: [],
 		registerPowerShellTool: false,
 		unsupportedShellError: posixUnsupportedShellError,
+		// Confined and unconfined execution both own a detached process group on POSIX.
+		killConfinedHelper: shared.killTree,
 		tempBaseDir: () => shared.userTempDir("pi-sandbox-mxc"),
 	};
 }
@@ -80,9 +84,9 @@ function createWindowsHost(): Host {
 		refusedShells: ["bash"],
 		registerPowerShellTool: true,
 		unsupportedShellError: (shell) => new UnsupportedWindowsShellError(shell),
-		// The MXC helper owns the job/process tree. Killing only the helper is enough and avoids
-		// an extra taskkill path; POSIX continues to use the shared process-group implementation.
-		killTree: (child, signal) => {
+		// Confined mode kills only the helper: its MXC job owns and cleans the workload tree.
+		// Unconfined mode retains the shared killTree taskkill implementation and child fallback.
+		killConfinedHelper: (child, signal) => {
 			child.kill(signal);
 		},
 		tempBaseDir: () => shared.userTempDir("pi-sandbox-mxc"),

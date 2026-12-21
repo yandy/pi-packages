@@ -63,8 +63,12 @@ export function confine(
 	opts: ConfineOptions,
 ): ConfinedArgv {
 	const canonicalWorkspace = canonicalPath(workspaceRoot);
-	const protectedLexical = mode === "workspace-write" ? projectConfigDir(canonicalWorkspace) : null;
-	const protectedCanonical = mode === "workspace-write" ? canonicalProjectConfigDir(canonicalWorkspace) : null;
+	if (mode === "workspace-write" && /(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(workspaceRoot)) {
+		const unsafe = new ProtectedRootUnsafeError(workspaceRoot, "workspace path contains unsafe parent segments");
+		throw new SandboxUnavailableError(mode, unsafe.message);
+	}
+	const protectedLexical = mode === "workspace-write" ? projectConfigDir(workspaceRoot) : null;
+	const protectedCanonical = mode === "workspace-write" ? canonicalProjectConfigDir(workspaceRoot) : null;
 	const policy: RunnerPolicy = {
 		mode,
 		workspaceRoot: canonicalWorkspace,

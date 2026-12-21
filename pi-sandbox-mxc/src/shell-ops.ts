@@ -21,7 +21,7 @@ export interface ShellOpsOptions extends ConfineOptions {
 	workspaceRoot: string;
 	/** Translate a command string to the host shell's original argv. */
 	shell: (command: string) => readonly string[];
-	/** Host process-group and spawn behavior; Windows kills only the MXC helper. */
+	/** Host process-group/tree, confined-helper and spawn behavior. */
 	host?: Host;
 	/** Test seam; production uses node:child_process.spawn exactly once. */
 	spawnFn?: SpawnFn;
@@ -89,15 +89,19 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 					stderrTail = (stderrTail + chunk.toString("utf-8")).slice(-STDERR_TAIL_BYTES);
 				});
 
+				const terminate = (signal: NodeJS.Signals) => {
+					if (opts.mode === "danger-full-access") host.killTree(child, signal);
+					else host.killConfinedHelper(child, signal);
+				};
 				let timer: NodeJS.Timeout | undefined;
 				let timedOut = false;
 				if (execOpts.timeout !== undefined && execOpts.timeout > 0) {
 					timer = setTimeout(() => {
 						timedOut = true;
-						host.killTree(child, "SIGKILL");
+						terminate("SIGKILL");
 					}, execOpts.timeout * 1000);
 				}
-				const onAbort = () => host.killTree(child, "SIGTERM");
+				const onAbort = () => terminate("SIGTERM");
 				execOpts.signal?.addEventListener("abort", onAbort, { once: true });
 
 				const cleanup = () => {
@@ -111,6 +115,14 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 				});
 				child.on("close", (code) => {
 					cleanup();
+					if (timedOut) {
+						reject(new Error(`timeout:${execOpts.timeout}`));
+						return;
+					}
+					if (execOpts.signal?.aborted) {
+						reject(new Error("aborted"));
+						return;
+					}
 					if (confined && typeof code === "number" && code !== 0) {
 						const fatal = classifyRunnerFailure(code, stderrTail, confined.runnerFailureRules);
 						if (fatal !== undefined) {
@@ -128,16 +140,6 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 							execOpts.onData(
 								Buffer.from(`\n${sandboxDenialMarker(opts.mode)}\n${escalationHintMarker("command", opts.tempRoot)}\n`),
 							);
-						}
-					}
-					if (code === null) {
-						if (timedOut) {
-							reject(new Error(`timeout:${execOpts.timeout}`));
-							return;
-						}
-						if (execOpts.signal?.aborted) {
-							reject(new Error("aborted"));
-							return;
 						}
 					}
 					resolve({ exitCode: code });

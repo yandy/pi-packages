@@ -220,6 +220,74 @@ describe("createSandboxShellOps", () => {
 		expect(spawnFn).toHaveBeenCalledOnce();
 	});
 
+	it("rejects an aborted execution that closes with numeric code 0", async () => {
+		const { child, ops, onDenial, spawnFn } = confinedChild();
+		child.kill.mockImplementation(() => true);
+		const controller = new AbortController();
+		const promise = ops.exec("sleep", cwd, { onData: () => {}, signal: controller.signal });
+		await vi.waitFor(() => expect(spawnFn).toHaveBeenCalledOnce());
+		controller.abort();
+		await settle(child, 0);
+		await expect(promise).rejects.toThrowError("aborted");
+		expect(onDenial).not.toHaveBeenCalled();
+	});
+
+	it.each([125, 127])("rejects an aborted helper that closes with numeric code %i", async (code) => {
+		const { child, ops, onDenial, spawnFn } = confinedChild();
+		child.kill.mockImplementation(() => true);
+		const controller = new AbortController();
+		const promise = ops.exec("sleep", cwd, { onData: () => {}, signal: controller.signal });
+		await vi.waitFor(() => expect(spawnFn).toHaveBeenCalledOnce());
+		controller.abort();
+		child.stderr.write(
+			code === 125
+				? "sandbox-mxc-result-unknown: Permission denied while waiting"
+				: "sandbox-mxc-run: Permission denied during admission",
+		);
+		await settle(child, code);
+		await expect(promise).rejects.toThrowError("aborted");
+		expect(onDenial).not.toHaveBeenCalled();
+	});
+
+	it("rejects a timed-out execution that closes with a numeric denial code", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		child.kill.mockImplementation(() => true);
+		const promise = ops.exec("sleep", cwd, { onData: () => {}, timeout: 0.01 });
+		await vi.waitFor(() => expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL"));
+		child.stderr.write("Permission denied");
+		await settle(child, 1);
+		await expect(promise).rejects.toThrowError("timeout:0.01");
+		expect(onDenial).not.toHaveBeenCalled();
+	});
+
+	it.each(["danger-full-access", "workspace-write"] as const)(
+		"selects Windows termination by execution mode: %s",
+		async (mode) => {
+			const child = fakeChild();
+			const base = hostFor("win32");
+			const killTree = vi.fn(((_child: ChildProcess, _signal: NodeJS.Signals) => {}) satisfies Host["killTree"]);
+			const killConfinedHelper = vi.fn(
+				((_child: ChildProcess, _signal: NodeJS.Signals) => {}) satisfies Host["killConfinedHelper"],
+			);
+			const spawnFn = vi.fn(() => child as unknown as ChildProcess);
+			const ops = createSandboxShellOps(
+				options({ mode, host: { ...base, killTree, killConfinedHelper }, spawnFn }),
+			);
+			const controller = new AbortController();
+			const promise = ops.exec("sleep", cwd, { onData: () => {}, signal: controller.signal });
+			await vi.waitFor(() => expect(spawnFn).toHaveBeenCalledOnce());
+			controller.abort();
+			await settle(child, null);
+			await expect(promise).rejects.toThrowError("aborted");
+			expect(killTree).toHaveBeenCalledTimes(mode === "danger-full-access" ? 1 : 0);
+			expect(killConfinedHelper).toHaveBeenCalledTimes(mode === "workspace-write" ? 1 : 0);
+			expect(mode === "danger-full-access" ? killTree : killConfinedHelper).toHaveBeenCalledExactlyOnceWith(
+				child,
+				"SIGTERM",
+			);
+		},
+	);
+
 	it("preserves an external signal exit as null", async () => {
 		const { child, ops } = confinedChild();
 		const promise = ops.exec("sleep", cwd, { onData: () => {} });

@@ -76,13 +76,27 @@ describe("process control", () => {
 		return { pid, kill: vi.fn(() => true) } as unknown as ChildProcess & { kill: ReturnType<typeof vi.fn> };
 	}
 
-	it("win32 kills only the direct helper child; MXC closes the workload tree with it", () => {
+	it("win32 confined mode kills only the direct helper; MXC closes the workload tree with it", () => {
 		const windows = hostFor("win32");
 		expect(windows.spawnDetached).toBe(false);
 		const child = fakeChild(4242);
-		windows.killTree(child, "SIGKILL");
+		windows.killConfinedHelper(child, "SIGKILL");
 		expect(kill).not.toHaveBeenCalled();
 		expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+	});
+
+	it("win32 danger mode uses shared tree termination with direct-child fallback", () => {
+		const treeKill = vi.fn(() => true);
+		const windows = { ...hostFor("win32"), treeKill };
+		const child = fakeChild(4242);
+		windows.killTree(child, "SIGKILL");
+		expect(treeKill).toHaveBeenCalledExactlyOnceWith(4242, "SIGKILL");
+		expect(child.kill).not.toHaveBeenCalled();
+
+		treeKill.mockReturnValue(false);
+		windows.killTree(child, "SIGTERM");
+		expect(treeKill).toHaveBeenLastCalledWith(4242, "SIGTERM");
+		expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
 	});
 
 	it("posix kills the process group first and falls back to the child", () => {

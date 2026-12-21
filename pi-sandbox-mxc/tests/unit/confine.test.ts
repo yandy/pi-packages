@@ -1,7 +1,7 @@
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { backendFor, type BackendHooks } from "../../src/backends";
 import {
@@ -67,6 +67,37 @@ describe("confine", () => {
 		expect(result.argv.slice(-original.length - 1)).toEqual(["--", ...original]);
 		expect(result.enforcement).toBe("partial");
 		expect(result.runnerFailureRules).toEqual(backendFor("bubblewrap").failureRules);
+	});
+
+	it("preserves both protected spellings when the workspace itself is an alias", () => {
+		const workspaceAlias = join(root, "workspace-alias");
+		symlinkSync(workspace, workspaceAlias, process.platform === "win32" ? "junction" : "dir");
+		const result = confine(["bash", "-c", "true"], "workspace-write", workspaceAlias, {
+			tempRoot,
+			selected,
+			hooks,
+		});
+
+		const canonicalWorkspace = realpathSync.native(workspace);
+		expect(flagValue(result.argv, "--workspace")).toBe(canonicalWorkspace);
+		expect({
+			lexicalPath: flagValue(result.argv, "--protected"),
+			canonicalPath: flagValue(result.argv, "--protected-canonical"),
+		}).toEqual({
+			lexicalPath: join(workspaceAlias, CONFIG_DIR_NAME),
+			canonicalPath: join(canonicalWorkspace, CONFIG_DIR_NAME),
+		});
+	});
+
+	it("fails closed instead of lexically collapsing unsafe workspace parent segments", () => {
+		const unsafeWorkspace = `${workspace}${sep}..${sep}outside`;
+		expect(() =>
+			confine(["bash", "-c", "true"], "workspace-write", unsafeWorkspace, {
+				tempRoot,
+				selected,
+				hooks,
+			}),
+		).toThrowError(SandboxUnavailableError);
 	});
 
 	it("keeps read-only policy free of writable and protected-root grants", () => {
