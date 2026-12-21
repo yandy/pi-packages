@@ -51,7 +51,7 @@ pi install .
 
 | 宿主 | MXC 后端 | 要求与验收范围 | 文件系统 / 网络 / UI 差异 |
 |---|---|---|---|
-| Windows | ProcessContainer（`base-container`） | 需要受 MXC 支持且具备原生 PSEC 的 Windows 版本；同步 request probe 必须返回 `base-container`、确认 `baseContainerSupportsDenyPaths`，并满足 Node stdio 版本下限。本版本的新包测试与打包安装探针只在 Windows 执行；不在这里声称真实 MXC workload 验收。 | 受限模式仅 `powershell`。固定/可移动卷根、`SystemDrive` 以及策略路径所在盘符/UNC 根为只读；只给具体目录写授权。网络 egress、ingress、host loopback 全部允许。UI 启用但禁用剪贴板与输入注入；desktop isolation、`registryRead`、关闭桌面系统控制、系统设置为 none、关闭 IME。不自动授予内置 tool storage。`extraWritableDirs` 同时适用于受限 shell 与 write/edit。 |
+| Windows | ProcessContainer（`base-container`） | 需要受 MXC 支持且具备原生 PSEC 的 Windows 版本；同步 request probe 必须返回 `base-container`、确认 `baseContainerSupportsDenyPaths`，并满足 Node stdio 版本下限。0.1.0 的包测试、打包安装探针与真实 ProcessContainer workload 验收已在 Windows 11 build 26300、Node 26.14.0 上通过。真实套件覆盖授权根写入、根外读取与写拒绝、existing/missing/junction `.pi` 保护、nested RW 过滤、Node/PowerShell pipe 与退出码，以及 helper 终止后的 workload 进程树清理。 | 受限模式仅 `powershell`。固定/可移动卷根、`SystemDrive` 以及策略路径所在盘符/UNC 根为只读；只给具体目录写授权。网络 egress、ingress、host loopback 全部允许。UI 启用但禁用剪贴板与输入注入；desktop isolation、`registryRead`、关闭桌面系统控制、系统设置为 none、关闭 IME。不自动授予内置 tool storage。`extraWritableDirs` 同时适用于受限 shell 与 write/edit。 |
 | Linux | Bubblewrap | SDK 目标支持 x86-64/AArch64、bwrap >= 0.5 及 SDK 要求的 deny mount 能力；开放 outbound egress 还需要 Bubblewrap 网络工具链与受支持的 proxy enforcement。**0.1.0 未在真实 Linux 主机验收。** | `readonlyPaths: ["/"]` 保留“宿主其余位置可读”的语义；若该只读根或其它必需策略被拒绝，后端不可用，绝不静默退成 MXC 最小文件系统。**网络不是完整放行：允许 egress，拒绝 inbound ingress 与 host loopback。** 这是明确的后端限制；所需网络姿态无法满足时 fail-closed。Bubblewrap 禁止嵌套 user namespace，部分容器/浏览器 sandbox 工具需要自行调整。不声明额外 UI 能力。 |
 | macOS | Seatbelt | 需要 macOS 15+ 与 SDK 原生 Seatbelt 可执行资产，以 `getPlatformSupport()` 为准。**0.1.0 未在真实 macOS 主机验收。** | `readonlyPaths: ["/"]`，可写根模型与 Linux 相同。egress、ingress、host loopback 全部允许。进程树清理是 **best effort**。UI 可用但禁用剪贴板与输入注入；启用 `nestedPty`，关闭 Keychain 访问。 |
 
@@ -83,7 +83,7 @@ pi install .
 | 字段 | 默认值 | 语义 |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`、`workspace-write` 或 `danger-full-access`。非法值告警并回落默认值。 |
-| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限。非法值会使核心配置 fail-safe 到默认值并告警；同一命名空间中有效的 extra roots 仍保留。 |
+| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限。字段缺省或 JSON `null` 会静默采用 `5000`；其它非数字、非有限数或非正数值才告警并使核心配置 fail-safe 到默认值，同一命名空间中有效的 extra roots 仍保留。 |
 | `toolStorage` | `true` | 是否在 `workspace-write` 中检测并创建 POSIX 内置 tool-storage 根。`false` 关闭全部 profile。Windows 不授予任何内置存储，并在显式设为 `true` 时告警。 |
 | `extraWritableDirs` | `[]` | 已存在的绝对目录。`~`、`~/` 与 Windows `~\` 会展开到用户主目录；条目经 canonical 化和去重。缺失、相对或非目录条目逐项告警并忽略；非数组或含非字符串的数组整体忽略。 |
 
@@ -129,10 +129,10 @@ Linux/macOS 上，`workspace-write` 可自动检测并创建常见工具的存�
 
 - **拒绝快速通道：** 本会话中同类操作（shell command 或 file operation）已有真实拒绝记录时，可直接进入一次审批重试，不消耗主动额度。记录只消费一次。
 - **主动申请：** 没有匹配拒绝时，请求消耗进程级令牌桶中的 1 个令牌；父会话和所有子代理共享：容量 3，每 5 分钟补 1。Deny、取消和异常都不退还。额度为空时不弹窗，调用按当前模式继续，并附加限流说明。
-- 没有审批通道时 fail-closed，不执行任何动作，也不消耗主动令牌。子会话审批可转发到有关联的父会话 UI；没有通道时拒绝。
+- 没有审批通道时，在发出 `notify:request` 之前就 fail-closed，不执行任何动作，也不消耗主动令牌。子会话审批可转发到有关联的父会话 UI；没有通道时拒绝。
 - 只有逐字 **`Allow once`** 才批准。`Deny`、取消、异常、非预期 RPC 值和超时全部 fail-closed。Deny 后可选择输入一句理由，回传给模型。
 - 非 TUI 宿主的每个弹窗有 300 秒本地 deadline 和 abort 路径。客户端始终不回答时按取消结算，不会挂起整轮；到期后才到达的回答（包括迟到的 `Allow once`）会被丢弃。TUI 弹窗没有默认本地 deadline。
-- 首次审批会尽力发出 `notify:request` 事件，供通知扩展展示；投递失败不改变审批控制流。
+- 审批对话开始时会尽力发出 `notify:request` 事件，供通知扩展展示；投递失败不改变审批控制流。
 
 ## MXC 失败语义
 
@@ -156,9 +156,9 @@ Linux/macOS 上，`workspace-write` 可自动检测并创建常见工具的存�
 
 ## 验收边界
 
-仓库单元与集成套件覆盖三端 MXC request 策略、路径保护、配置、提权和 helper 生命周期；平台相关测试位于 `tests/win32/` 与 `tests/posix/`。跨平台 request 快照不是真机证据，被 skip 的平台测试也不算通过。
+仓库单元与集成套件覆盖三端 MXC request 策略、路径保护、配置、提权和 helper 生命周期。平台相关测试与按能力门禁的真实后端 e2e 入口位于 `tests/win32/` 与 `tests/posix/`。跨平台 request 快照、对另一平台测试做类型检查以及能力门禁 skip 都不是真机证据，被 skip 的测试也不算通过。
 
-当前 **0.1.0** 的验证边界是：新包测试与真实 tarball 安装/加载探针只在 **Windows** 执行。**Linux 与 macOS 尚未真机验收。** 这里也不声称完成真实 MXC workload 验收：打包安装探针证明发布物能加载、工具来自安装树，但不证明 workload 已在 MXC 内成功执行。
+**0.1.0** 的真机执行验收范围是 **Windows 11 build 26300、Node 26.14.0**：ProcessContainer 能力探针、真实 workload 验收、包测试与真实 tarball 安装/加载探针均通过。**Linux 与 macOS 尚未真机验收。** Bubblewrap 与 Seatbelt 的 e2e 入口已经提供，但在各自受支持的宿主上仍保持能力门禁且未执行。审批行为只有单元/集成验证，不声称完成真实模型驱动的交互审批会话。
 
 ## 开发
 
@@ -184,7 +184,7 @@ node scripts/check.ts packed-shared pi-sandbox-mxc
 | `select` + `input`（审批选择，以及 Deny 后的可选理由） | 必须有可用的 `hasUI` 通道。本地 deadline 依据 `mode === "tui"`；子会话审批转发到父会话时，使用**实际显示弹窗的父会话**的 `mode`。 | RPC 下以 `timeout` 和派生 abort signal 转发为 `extension_ui_request`；每个弹窗另有 300 秒本地 deadline。客户端不回答时按取消结算，不执行任何动作，迟到回答丢弃。print/JSON 没有 UI 通道，需要审批的请求直接 fail-closed，不执行。只有逐字 `Allow once` 才批准。 |
 | `notify`（缓冲的配置告警） | `session_start` 检查 `hasUI`；存在可用 `ctx.ui.notify` 时安装告警出口。`processHasUI()` 记录本进程是否曾出现 UI。 | RPC 下 `hasUI === true`，告警作为通知转发，客户端可能丢弃。print/JSON 下，若本进程从未出现 UI，缓冲告警写入 stderr；若进程已有过 TUI，无 UI 的子会话继续缓冲，而不是打印到父 TUI 上。 |
 | `notify`（`/permission` 状态与模式切换反馈） | 命令处理器无守卫，直接调用 `ctx.ui.notify`。 | fire-and-forget。RPC 可能丢弃通知；print/JSON 可能没有可见状态文本。有效的模式切换仍会进程级生效，即使确认消息不可见。 |
-| `notify:request` 事件（审批公告） | 无；通过 `pi.events` 尽力发送，不是直接调用 `ctx.ui.notify`。 | RPC/headless 下仍会发送事件。pi-notify 等通知扩展可以渲染；若没有监听器投递，审批行为不变。 |
+| `notify:request` 事件（审批公告） | 由可用审批通道门控；只有审批对话实际开始且未预先 abort 时才发送。 | RPC 直接审批及转发到父 UI 的子会话审批会发送。纯 headless 且没有审批通道的请求在发送前 fail-closed，不执行任何动作。pi-notify 等通知扩展可以展示已投递的事件；投递失败不改变审批控制流。 |
 
 ## License
 

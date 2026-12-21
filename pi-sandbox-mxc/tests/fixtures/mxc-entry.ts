@@ -5,11 +5,19 @@ export const MXC_RUNTIME_DIR = fileURLToPath(new URL("../../src/runtime/", impor
 export const MXC_RUNNER_ENTRY = fileURLToPath(new URL("../../src/runtime/mxc-runner-entry.js", import.meta.url));
 export const MXC_PROBE_ENTRY = fileURLToPath(new URL("../../src/runtime/mxc-probe-entry.js", import.meta.url));
 
-export function runMxcEntry(entry: string, args: string[] = [], input?: string) {
+export interface MxcEntryOptions {
+	cwd?: string;
+	env?: NodeJS.ProcessEnv;
+	timeout?: number;
+}
+
+export function runMxcEntry(entry: string, args: string[] = [], input?: string, options: MxcEntryOptions = {}) {
 	return spawnSync(process.execPath, [entry, ...args], {
+		cwd: options.cwd,
 		encoding: "utf8",
+		env: options.env,
 		input,
-		timeout: 10_000,
+		timeout: options.timeout ?? 10_000,
 		windowsHide: true,
 	});
 }
