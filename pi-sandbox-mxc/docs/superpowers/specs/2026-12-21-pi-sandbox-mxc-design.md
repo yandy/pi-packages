@@ -5,7 +5,7 @@
 
 ## 1. 意图
 
-新建公开 Extension Package `@yandy0725/pi-sandbox-mxc`，目录 `pi-sandbox-mxc`。它是可独立安装、独立配置和独立发布的完整 pi 扩展，以 `@microsoft/mxc-sdk` 作为唯一的受限命令执行机制，提供与 `@yandy0725/pi-sandbox` 相同的核心用户工作流。
+新建公开 Extension Package `@yandy0725/pi-sandbox-mxc`，目录 `pi-sandbox-mxc`。它是可独立安装和发布的完整 pi 扩展，以 `@microsoft/mxc-sdk` 作为唯一的受限命令执行机制，提供与 `@yandy0725/pi-sandbox` 相同的核心用户工作流。两个扩展共用 `extensionSettings.pi-sandbox`，使用户切换扩展时无需迁移配置。
 
 首版在代码上覆盖 Windows、Linux、macOS，分别使用 ProcessContainer、Bubblewrap、Seatbelt。当前验收只要求 Windows 真机跑通；Linux 与 macOS 交付实现、策略单测和环境门控的集成测试，但不标记为已经真机验收。
 
@@ -40,7 +40,8 @@
 - 任一受限路径因异常、缺依赖或能力不明而裸跑原命令。
 - workload spawn 尝试后自动重试，造成重复副作用。
 - 为追求表面一致而静默缩小网络、文件或进程清理语义。
-- 读取 `extensionSettings.pi-sandbox`、复用其全局状态键或 temp 目录，造成两个扩展互相污染。
+- 复用 `pi-sandbox` 的全局状态键或 temp 目录，造成两个扩展的运行时状态互相污染。
+- 执行共享配置中的 `runnerCommand`，或让 `runnerFailureSignatures` 替代本包的 MXC 失败契约。
 - 把模型可见提示词当成强制边界，或通过改写缓存目录规避审批。
 
 ## 3. 已确定约束与外部事实
@@ -79,7 +80,7 @@ MXC Bubblewrap 默认是最小文件系统，并拒绝 `ingress.default: "allow"
 
 ### 方案 B：独立完整 Extension
 
-`pi-sandbox-mxc` 自己装配完整用户工作流和三端 MXC 后端，与 `pi-sandbox` 互斥。优点是配置、发布、后端语义和故障边界独立，不改变 `pi-sandbox` 的 POSIX 默认行为；代价是通用安全逻辑需要移植并承担同步维护成本。
+`pi-sandbox-mxc` 自己装配完整用户工作流和三端 MXC 后端，与 `pi-sandbox` 互斥。优点是发布、后端语义和故障边界独立，不改变 `pi-sandbox` 的 POSIX 默认行为，同时通过共享配置命名空间降低切换成本；代价是通用安全逻辑需要移植并承担同步维护成本。
 
 **选择方案 B。** 通用模块与相关测试一起移植，复用 `pi-shared` 已有机制；不做边界模糊的半共享 core，也不从本包 import `pi-sandbox` 内部路径。
 
@@ -99,12 +100,12 @@ Windows 受限模式仅支持 `powershell`。`bash` 以 `exposure: "hidden"` 注
 
 ### 5.2 配置
 
-命名空间为 `extensionSettings.pi-sandbox-mxc`，不得读取 `pi-sandbox` 的配置。
+命名空间与 `pi-sandbox` 共用 `extensionSettings.pi-sandbox`。共享范围仅限配置文件和下列同义字段；运行时配置缓存、permission、denial、broker、limiter 与 temp 仍由两个扩展各自持有。用户停用其中一个扩展、启用另一个后，无需迁移或改写这部分配置。
 
 ```json
 {
   "extensionSettings": {
-    "pi-sandbox-mxc": {
+    "pi-sandbox": {
       "mode": "workspace-write",
       "probeTimeoutMs": 5000,
       "toolStorage": true,
@@ -120,6 +121,8 @@ Windows 受限模式仅支持 `powershell`。`bash` 以 `exposure: "hidden"` 注
 | `probeTimeoutMs` | `5000` | host/request probe 的正数毫秒上限 |
 | `toolStorage` | `true` | POSIX 自动检测并开放内置存储；Windows 不自动授予 |
 | `extraWritableDirs` | `[]` | 已存在绝对目录；支持 `~` / `~/`（Windows 含 `~\`），非法条目逐项告警并忽略 |
+
+`runnerCommand` 与 `runnerFailureSignatures` 是 `pi-sandbox` 的非 MXC 后端协议。本包发现任一字面非 null 字段时发出一次配置告警并忽略二者：不校验或执行其中的 runner，不用它们替换 MXC failure rules，也不让其它共享字段连带失效。切换扩展后仍由 MXC 唯一决定受限执行与失败分类；这一行为必须写入切换文档和配置测试。
 
 全局与可信项目层沿用 `pi-sandbox` 的分离读取和缓存模型：先依据全局配置判断实际后端能力，只有项目可信且后端能保护项目配置目录时才接受整个项目命名空间；否则整个项目命名空间忽略，防止项目配置借 `danger-full-access` 自举。全局使用宿主 `SettingsManager.getGlobalSettings()` 且 `projectTrusted: false`。`pi-package-spec.md` 中目前只允许 `pi-sandbox` 使用该例外的条文需要同步泛化到本包，普通扩展规则不变。
 
@@ -311,6 +314,7 @@ README 中英双版必须包含平台矩阵，至少公开：
 - host probe 异常、超时、空输出、畸形与矛盾字段均不可用。
 - spawn 前失败、spawn 后失败、exit 127/125、正常退出码、wait/dispose。
 - spawn 尝试后零重试；timeout/abort 终止 helper。
+- 与 `pi-sandbox` 使用同一配置快照时共享字段解释一致；`runnerCommand` / `runnerFailureSignatures` 告警且从不执行。
 - 全局/项目配置合并、项目不可信或后端不支持时整层忽略、坏配置 fail-safe。
 - temp 生命周期、双轨提权、限流、父子转发、RPC deadline 和迟到应答。
 - `tests/architecture.test.ts`、`tests/prompt-meta.test.ts` 与 manifest/发布物检查。
@@ -339,4 +343,4 @@ README 中英双版必须包含平台矩阵，至少公开：
 - 测试文件的具体组织与 fixtures；
 - 不进入模型上下文或安全协议的内部错误包装。
 
-不得自行改变：包名与配置命名空间、三端后端范围、无 ACL、无裸跑/无重试、独立状态与 temp、项目配置防自举、公开后端差异、Windows-only 本次真机验收口径。
+不得自行改变：包名、共享 `extensionSettings.pi-sandbox` 命名空间、三端后端范围、无 ACL、无裸跑/无重试、独立运行时状态与 temp、项目配置防自举、公开后端差异、Windows-only 本次真机验收口径。
