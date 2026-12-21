@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
@@ -22,7 +23,6 @@ const SYSTEM_ROOT = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Win
 const SYSTEM_DRIVE = process.env.SystemDrive ?? process.env.SYSTEMDRIVE ?? "C:";
 const SYSTEM_32 = join(SYSTEM_ROOT, "System32");
 const POWERSHELL = join(SYSTEM_32, "WindowsPowerShell", "v1.0", "powershell.exe");
-const TASKKILL = join(SYSTEM_32, "taskkill.exe");
 
 interface Capability {
 	available: boolean;
@@ -127,7 +127,26 @@ let outside = "";
 let protectedRoot = "";
 let environment: Record<string, string> = {};
 const activeHelpers = new Set<ChildProcess>();
-const activeWorkloadPids = new Set<number>();
+
+interface ProcessIdentity {
+	pid: number;
+	nonce: string;
+	/** Exact FILETIME-derived ticks used to validate the open handle. */
+	creationTicks: string;
+	/** CIM ticks used only for fresh process-list identity checks. */
+	cimCreationTicks: string;
+	executablePath: string;
+}
+
+interface ProcessRecord {
+	processId: number;
+	creationTicks: string;
+	handleCreationTicks: string;
+	commandLine: string;
+	executablePath: string;
+}
+
+const activeWorkloadIdentities = new Set<ProcessIdentity>();
 
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), "sandbox-mxc-win32-e2e-"));
@@ -140,13 +159,175 @@ beforeEach(() => {
 	environment = isolatedEnvironment(root, sessionTemp);
 });
 
-function isRunning(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code !== "ESRCH";
+function runIdentityPowerShell(script: string, extraEnv: Record<string, string>, input?: string): string {
+	const result = spawnSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {
+		encoding: "utf8",
+		env: {
+			PATH: [SYSTEM_32, dirname(POWERSHELL)].join(";"),
+			PSMODULEPATH: join(SYSTEM_ROOT, "System32", "WindowsPowerShell", "v1.0", "Modules"),
+			SYSTEMROOT: SYSTEM_ROOT,
+			...extraEnv,
+		},
+		input,
+		timeout: 10_000,
+		windowsHide: true,
+	});
+	if (result.error !== undefined || result.status !== 0) {
+		throw new Error(`process identity PowerShell failed: ${result.error?.message ?? result.stderr}`);
 	}
+	return result.stdout.trim();
+}
+
+/** CIM command-line + creation time identify the original process; a bare PID never does. */
+function queryProcesses(pids: readonly number[]): ProcessRecord[] {
+	if (pids.length === 0) return [];
+	const output = runIdentityPowerShell(`
+$ErrorActionPreference = "Stop"
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class MxcE2eQueryNative {
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+}
+"@
+$wanted = $env:MXC_E2E_QUERY_PIDS.Split(",") | ForEach-Object { [int]$_ }
+$records = foreach ($targetProcessId in $wanted) {
+  $item = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $targetProcessId"
+  if ($null -ne $item) {
+    $handleTicks = ""
+    $queryHandle = [MxcE2eQueryNative]::OpenProcess(0x1000, $false, $targetProcessId)
+    if ($queryHandle -ne [IntPtr]::Zero) {
+      try {
+        $creation = 0L; $exit = 0L; $kernel = 0L; $user = 0L
+        if ([MxcE2eQueryNative]::GetProcessTimes($queryHandle, [ref]$creation, [ref]$exit, [ref]$kernel, [ref]$user)) {
+          $handleTicks = [DateTime]::FromFileTimeUtc($creation).Ticks.ToString()
+        }
+      } finally {
+        [void][MxcE2eQueryNative]::CloseHandle($queryHandle)
+      }
+    }
+    [PSCustomObject]@{
+      processId = [int]$item.ProcessId
+      creationTicks = ([DateTimeOffset]$item.CreationDate).UtcDateTime.Ticks.ToString()
+      handleCreationTicks = $handleTicks
+      commandLine = [string]$item.CommandLine
+      executablePath = [string]$item.ExecutablePath
+    }
+  }
+}
+ConvertTo-Json -InputObject @($records) -Compress
+`, { MXC_E2E_QUERY_PIDS: pids.join(",") });
+	const parsed = JSON.parse(output) as ProcessRecord[];
+	expect(Array.isArray(parsed)).toBe(true);
+	return parsed;
+}
+
+function isOriginalProcess(identity: ProcessIdentity, record: ProcessRecord | undefined): boolean {
+	return record !== undefined
+		&& record.creationTicks === identity.cimCreationTicks
+		&& record.commandLine.includes(identity.nonce)
+		&& record.executablePath.toLowerCase() === identity.executablePath.toLowerCase();
+}
+
+function captureWorkloadIdentities(pids: readonly number[], nonce: string): ProcessIdentity[] {
+	const records = queryProcesses(pids);
+	return pids.map((pid) => {
+		const record = records.find((candidate) => candidate.processId === pid);
+		expect(record, `CIM identity for workload pid ${pid}`).toBeDefined();
+		expect(record?.commandLine).toContain(nonce);
+		expect(record?.executablePath.toLowerCase()).toBe(process.execPath.toLowerCase());
+		expect(record?.creationTicks).toMatch(/^\d+$/u);
+		expect(record?.handleCreationTicks).toMatch(/^\d+$/u);
+		return {
+			pid,
+			nonce,
+			creationTicks: record?.handleCreationTicks ?? "",
+			cimCreationTicks: record?.creationTicks ?? "",
+			executablePath: record?.executablePath ?? "",
+		};
+	});
+}
+
+function originalProcessStates(identities: readonly ProcessIdentity[]): boolean[] {
+	const records = queryProcesses(identities.map((identity) => identity.pid));
+	return identities.map((identity) => isOriginalProcess(
+		identity,
+		records.find((candidate) => candidate.processId === identity.pid),
+	));
+}
+
+/**
+ * Fail-safe cleanup without taskkill: OpenProcess may resolve a reused PID, so creation time is
+ * checked again on that exact handle before TerminateProcess. A mismatch is never signalled.
+ */
+function terminateVerifiedWorkloads(identities: readonly ProcessIdentity[]): string[] {
+	if (identities.length === 0) return [];
+	const output = runIdentityPowerShell(`
+$ErrorActionPreference = "Stop"
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class MxcE2eProcessNative {
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern bool TerminateProcess(IntPtr process, uint exitCode);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+}
+"@
+$identities = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$results = foreach ($identity in $identities) {
+  $status = "unverified"
+  $detail = ""
+  $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($identity.pid)"
+  if ($null -eq $current) {
+    $status = "exited"
+  } else {
+    $currentTicks = ([DateTimeOffset]$current.CreationDate).UtcDateTime.Ticks
+    $identityMatches = ($currentTicks -eq [long]$identity.cimCreationTicks) -and ([string]$current.CommandLine).Contains([string]$identity.nonce) -and ([string]$current.ExecutablePath -ieq [string]$identity.executablePath)
+    if (-not $identityMatches) {
+      $status = "identity-mismatch"
+    } else {
+      $handle = [MxcE2eProcessNative]::OpenProcess(0x1001, $false, [int]$identity.pid)
+      if ($handle -eq [IntPtr]::Zero) {
+        $status = "open-failed"
+        $detail = [Runtime.InteropServices.Marshal]::GetLastWin32Error().ToString()
+      } else {
+        try {
+          $creation = 0L; $exit = 0L; $kernel = 0L; $user = 0L
+          if (-not [MxcE2eProcessNative]::GetProcessTimes($handle, [ref]$creation, [ref]$exit, [ref]$kernel, [ref]$user)) {
+            $status = "query-handle-failed"
+            $detail = [Runtime.InteropServices.Marshal]::GetLastWin32Error().ToString()
+          } elseif ([DateTime]::FromFileTimeUtc($creation).Ticks -ne [long]$identity.creationTicks) {
+            $status = "identity-mismatch"
+          } elseif ([MxcE2eProcessNative]::TerminateProcess($handle, 1)) {
+            $status = "terminated"
+          } else {
+            $status = "terminate-failed"
+            $detail = [Runtime.InteropServices.Marshal]::GetLastWin32Error().ToString()
+          }
+        } finally {
+          [void][MxcE2eProcessNative]::CloseHandle($handle)
+        }
+      }
+    }
+  }
+  [PSCustomObject]@{ processId = [int]$identity.pid; status = $status; detail = $detail }
+}
+ConvertTo-Json -InputObject @($results) -Compress
+`, {}, JSON.stringify(identities));
+	const results = JSON.parse(output) as { processId: number; status: string; detail: string }[];
+	const failures: string[] = [];
+	for (const result of results) {
+		if (["exited", "identity-mismatch", "terminated"].includes(result.status)) continue;
+		const identity = identities.find((candidate) => candidate.pid === result.processId);
+		const stillOriginal = identity !== undefined && originalProcessStates([identity])[0] === true;
+		if (stillOriginal || !["open-failed", "query-handle-failed", "terminate-failed"].includes(result.status)) {
+			failures.push(`pid ${result.processId}: ${result.status} (${result.detail}); no unverified PID was killed`);
+		}
+	}
+	return failures;
 }
 
 async function waitForChildExit(child: ChildProcess, timeoutMs = 10_000): Promise<void> {
@@ -180,18 +361,10 @@ afterEach(async () => {
 		await waitForChildExit(child).catch(() => undefined);
 	}
 	activeHelpers.clear();
-	for (const pid of activeWorkloadPids) {
-		if (isRunning(pid)) {
-			spawnSync(TASKKILL, ["/PID", String(pid), "/T", "/F"], {
-				env: { PATH: SYSTEM_32, SYSTEMROOT: SYSTEM_ROOT },
-				stdio: "ignore",
-				timeout: 5000,
-				windowsHide: true,
-			});
-		}
-	}
-	activeWorkloadPids.clear();
+	const cleanupFailures = terminateVerifiedWorkloads([...activeWorkloadIdentities]);
+	activeWorkloadIdentities.clear();
 	if (root.length > 0) rmSync(root, { recursive: true, force: true });
+	expect(cleanupFailures, "safe workload cleanup without killing reused PIDs").toEqual([]);
 });
 
 interface RunOptions {
@@ -272,6 +445,7 @@ function startMxc(source: string, args: string[]): RunningMxc {
 async function verifyTreeTermination(signal: NodeJS.Signals): Promise<void> {
 	const pidFile = join(workspace, "tree-pids.json");
 	const heartbeat = join(workspace, "grandchild-heartbeat.txt");
+	const nonce = randomUUID();
 	const grandchildSource = `
 const fs = require("node:fs");
 const file = process.argv[1];
@@ -283,7 +457,7 @@ process.stdout.write("grandchild-ready\\n");
 	const parentSource = `
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
-const grandchild = spawn(process.execPath, ["-e", process.argv[3], process.argv[2]], {
+const grandchild = spawn(process.execPath, ["-e", process.argv[3], process.argv[2], process.argv[4]], {
   stdio: ["ignore", "pipe", "inherit"],
 });
 grandchild.stdout.once("data", () => {
@@ -292,7 +466,7 @@ grandchild.stdout.once("data", () => {
 });
 setInterval(() => {}, 1000);
 `;
-	const running = startMxc(parentSource, [pidFile, heartbeat, grandchildSource]);
+	const running = startMxc(parentSource, [pidFile, heartbeat, grandchildSource, nonce]);
 	await waitFor(() => {
 		if (running.error !== undefined) throw running.error;
 		if (running.child.exitCode !== null || running.child.signalCode !== null) {
@@ -303,17 +477,24 @@ setInterval(() => {}, 1000);
 	const pids = JSON.parse(readFileSync(pidFile, "utf8")) as { parent: number; grandchild: number };
 	expect(Number.isInteger(pids.parent)).toBe(true);
 	expect(Number.isInteger(pids.grandchild)).toBe(true);
-	activeWorkloadPids.add(pids.parent);
-	activeWorkloadPids.add(pids.grandchild);
+	const identities = captureWorkloadIdentities([pids.parent, pids.grandchild], nonce);
+	for (const identity of identities) activeWorkloadIdentities.add(identity);
+	const heartbeatBeforeSignal = readFileSync(heartbeat, "utf8");
+	await waitFor(
+		() => readFileSync(heartbeat, "utf8") !== heartbeatBeforeSignal,
+		"fresh grandchild heartbeat before signalling the helper",
+		2000,
+	);
+	expect(originalProcessStates(identities)).toEqual([true, true]);
 	expect(running.child.kill(signal)).toBe(true);
 	await waitForChildExit(running.child, 15_000);
 	await waitFor(
-		() => !isRunning(pids.parent) && !isRunning(pids.grandchild),
-		`ProcessContainer to reap workload tree after ${signal}`,
+		() => originalProcessStates(identities).every((running) => !running),
+		`ProcessContainer to reap the identified workload tree after ${signal}`,
 		20_000,
 	);
-	activeWorkloadPids.delete(pids.parent);
-	activeWorkloadPids.delete(pids.grandchild);
+	expect(originalProcessStates(identities)).toEqual([false, false]);
+	for (const identity of identities) activeWorkloadIdentities.delete(identity);
 	const stoppedHeartbeat = readFileSync(heartbeat, "utf8");
 	// This fixed window is a negative assertion: a live grandchild rewrites the file every 100ms.
 	await delay(350);
@@ -321,6 +502,31 @@ setInterval(() => {}, 1000);
 }
 
 describe.skipIf(!MXC.available)(`real Windows ProcessContainer acceptance (${MXC.reason})`, () => {
+	it("failure cleanup leaves a mismatched identity alive and terminates only the verified handle", async () => {
+		const nonce = randomUUID();
+		const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", nonce], {
+			cwd: workspace,
+			env: environment,
+			stdio: "ignore",
+			windowsHide: true,
+		});
+		activeHelpers.add(child);
+		child.once("exit", () => { activeHelpers.delete(child); });
+		await waitFor(
+			() => child.pid !== undefined && queryProcesses([child.pid]).some((record) => record.commandLine.includes(nonce)),
+			"CIM visibility of the cleanup fixture",
+			5000,
+		);
+		if (child.pid === undefined) throw new Error("cleanup fixture has no PID");
+		const [identity] = captureWorkloadIdentities([child.pid], nonce);
+		const mismatched = { ...identity, creationTicks: identity.creationTicks === "1" ? "2" : "1" };
+		expect(terminateVerifiedWorkloads([mismatched])).toEqual([]);
+		expect(originalProcessStates([identity])).toEqual([true]);
+		expect(terminateVerifiedWorkloads([identity])).toEqual([]);
+		await waitForChildExit(child, 5000);
+		expect(originalProcessStates([identity])).toEqual([false]);
+	}, TEST_TIMEOUT);
+
 	it("writes all granted roots and preserves Node/PowerShell grandchild pipes, stderr and exit code", () => {
 		const source = `
 const fs = require("node:fs");

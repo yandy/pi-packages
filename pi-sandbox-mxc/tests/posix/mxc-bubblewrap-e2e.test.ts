@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect as connectTcp, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -101,21 +102,39 @@ async function waitFor(check: () => boolean, description: string, timeoutMs = 20
 }
 
 async function stopHelper(running: RunningMxc): Promise<void> {
-	const { child } = running;
-	if (child.exitCode !== null || child.signalCode !== null) return;
-	if (child.pid !== undefined) {
+	if (running.groupStopped) return;
+	const { child, pgid } = running;
+	if (pgid === undefined && running.error !== undefined) {
+		running.groupStopped = true;
+		return;
+	}
+	if (pgid !== undefined) {
 		try {
-			process.kill(-child.pid, "SIGKILL");
+			// Kill the detached group even when its leader already exited and left a workload behind.
+			process.kill(-pgid, "SIGKILL");
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
+			if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
 		}
-	} else {
+	} else if (child.exitCode === null && child.signalCode === null) {
 		child.kill("SIGKILL");
 	}
-	await new Promise<void>((resolve) => {
-		if (child.exitCode !== null || child.signalCode !== null) resolve();
-		else child.once("exit", () => resolve());
+	await new Promise<void>((resolve, reject) => {
+		if (child.exitCode !== null || child.signalCode !== null) {
+			resolve();
+			return;
+		}
+		const timer = setTimeout(() => {
+			child.off("exit", done);
+			reject(new Error(`detached helper pid ${String(child.pid)} did not exit after group cleanup`));
+		}, 5000);
+		const done = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		child.once("exit", done);
 	});
+	running.groupStopped = true;
 }
 
 async function closeHostServer(server: Server): Promise<void> {
@@ -172,6 +191,8 @@ function streams(result: { stdout: string; stderr: string }): string {
 
 interface RunningMxc {
 	child: ChildProcess;
+	pgid: number | undefined;
+	groupStopped: boolean;
 	output: { stdout: string; stderr: string };
 	error?: Error;
 }
@@ -183,14 +204,14 @@ function startMxc(source: string, args: string[] = []): RunningMxc {
 		env: environment,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	const running: RunningMxc = { child, output: { stdout: "", stderr: "" } };
+	const running: RunningMxc = { child, pgid: child.pid, groupStopped: false, output: { stdout: "", stderr: "" } };
 	runningHelpers.add(running);
 	child.stdout.setEncoding("utf8");
 	child.stderr.setEncoding("utf8");
 	child.stdout.on("data", (chunk: string) => { running.output.stdout += chunk; });
 	child.stderr.on("data", (chunk: string) => { running.output.stderr += chunk; });
 	child.once("error", (error) => { running.error = error; });
-	child.once("exit", () => { runningHelpers.delete(running); });
+	// Keep the independent PGID until afterEach even if the leader exits before its workload.
 	return running;
 }
 
@@ -202,6 +223,7 @@ async function listenOnHost(): Promise<{ server: Server; port: number; connectio
 		let data = "";
 		socket.setEncoding("utf8");
 		socket.on("data", (chunk) => { data += chunk; });
+		socket.once("end", () => { socket.end(`mxc-host-ack:${data}`); });
 		socket.on("close", () => { if (data.length > 0) connections.push(data); });
 	});
 	hostServers.add(server);
@@ -214,22 +236,101 @@ async function listenOnHost(): Promise<{ server: Server; port: number; connectio
 	return { server, port: address.port, connections };
 }
 
-/** A completed TCP connect is decisive; an error or a pre-connect timeout proves no inbound connection. */
-async function probeHostConnection(port: number): Promise<"connected" | "denied"> {
+async function requestHostListener(port: number, token: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const socket = connectTcp({ host: "127.0.0.1", port });
+		let data = "";
+		const timer = setTimeout(() => {
+			socket.destroy();
+			reject(new Error("known host listener did not answer"));
+		}, 3000);
+		socket.setEncoding("utf8");
+		socket.on("data", (chunk) => { data += chunk; });
+		socket.once("connect", () => { socket.end(token); });
+		socket.once("end", () => {
+			clearTimeout(timer);
+			resolve(data);
+		});
+		socket.once("error", (error) => {
+			clearTimeout(timer);
+			reject(error);
+		});
+	});
+}
+
+async function reserveHostPort(): Promise<number> {
+	const server = createServer();
+	try {
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", resolve);
+		});
+		const address = server.address();
+		if (address === null || typeof address === "string") throw new Error("no ephemeral host port");
+		return address.port;
+	} finally {
+		if (server.listening) await new Promise<void>((resolve) => { server.close(() => resolve()); });
+	}
+}
+
+type IngressProbe =
+	| { status: "denied"; code: string }
+	| { status: "workload-connected" }
+	| { status: "inconclusive"; detail: string };
+
+const EXPECTED_NETWORK_DENIALS = new Set(["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ETIMEDOUT"]);
+
+/** Only expected policy errors/timeouts are denial; an unrelated listener is never a policy verdict. */
+async function probeHostConnection(port: number, token: string): Promise<IngressProbe> {
 	return new Promise((resolve) => {
 		const socket = connectTcp({ host: "127.0.0.1", port });
 		let settled = false;
-		const done = (verdict: "connected" | "denied") => {
+		let connected = false;
+		let data = "";
+		const done = (verdict: IngressProbe) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
 			socket.destroy();
 			resolve(verdict);
 		};
-		const timer = setTimeout(() => done("denied"), 1500);
-		socket.once("connect", () => done("connected"));
-		socket.once("error", () => done("denied"));
+		const timer = setTimeout(() => {
+			done(connected
+				? { status: "inconclusive", detail: "connected peer did not return the workload token" }
+				: { status: "denied", code: "ETIMEDOUT" });
+		}, 1500);
+		socket.setEncoding("utf8");
+		socket.on("data", (chunk) => { data += chunk; });
+		socket.once("connect", () => {
+			connected = true;
+			socket.end(token);
+		});
+		socket.once("end", () => {
+			done(data === `mxc-ingress-ok:${token}`
+				? { status: "workload-connected" }
+				: { status: "inconclusive", detail: "connected peer returned a different token" });
+		});
+		socket.once("error", (error: NodeJS.ErrnoException) => {
+			const code = error.code ?? "UNKNOWN";
+			done(!connected && EXPECTED_NETWORK_DENIALS.has(code)
+				? { status: "denied", code }
+				: { status: "inconclusive", detail: `unexpected socket error ${code}` });
+		});
 	});
+}
+
+function latestIngressHeartbeat(output: string): { sequence: number; listening: boolean } {
+	const matches = [...output.matchAll(/mxc-ingress-alive:(\d+):(true|false)/gu)];
+	const latest = matches.at(-1);
+	if (latest === undefined) return { sequence: 0, listening: false };
+	return { sequence: Number(latest[1]), listening: latest[2] === "true" };
+}
+
+function assertHelperActive(running: RunningMxc): void {
+	if (running.error !== undefined) throw running.error;
+	if (running.child.exitCode !== null || running.child.signalCode !== null) {
+		throw new Error(`Bubblewrap network workload exited early\n${streams(running.output)}`);
+	}
 }
 
 describe.skipIf(!BUBBLEWRAP.available)(`real Bubblewrap acceptance (${BUBBLEWRAP.reason})`, () => {
@@ -286,74 +387,150 @@ for (const operation of [
   () => fs.writeFileSync(path.join(root, "new.txt"), "new"),
   () => fs.unlinkSync(path.join(root, "settings.json")),
   () => fs.writeFileSync(path.join(root, "nested", "new.txt"), "new"),
+  () => fs.rmSync(root, { recursive: true }),
 ]) {
   try { operation(); } catch { denied += 1; }
 }
-process.exit(denied === 4 ? 0 : 42);
+process.exit(denied === 5 ? 0 : 42);
 `;
 		const result = runMxc(source, [protectedRoot], { protected: true, writables: [nested] });
 		expect(result.status, streams(result)).toBe(0);
+		expect(existsSync(protectedRoot)).toBe(true);
 		expect(readFileSync(settings, "utf8")).toBe("original");
 		expect(existsSync(join(protectedRoot, "new.txt"))).toBe(false);
 		expect(existsSync(join(nested, "new.txt"))).toBe(false);
 	}, TEST_TIMEOUT);
 
-	it("materializes a missing .pi but denies creation beneath it", () => {
+	it("materializes a missing .pi but denies file/nested creation and root deletion", () => {
 		expect(existsSync(protectedRoot)).toBe(false);
 		const source = `
 const fs = require("node:fs");
 const path = require("node:path");
-try { fs.writeFileSync(path.join(process.argv[1], "new.txt"), "new"); }
-catch { process.exit(0); }
-process.exit(43);
+const root = process.argv[1];
+let denied = 0;
+for (const operation of [
+  () => fs.writeFileSync(path.join(root, "new.txt"), "new"),
+  () => fs.mkdirSync(path.join(root, "nested")),
+  () => fs.rmSync(root, { recursive: true }),
+]) {
+  try { operation(); } catch { denied += 1; }
+}
+process.exit(denied === 3 ? 0 : 43);
 `;
 		const result = runMxc(source, [protectedRoot], { protected: true });
 		expect(result.status, streams(result)).toBe(0);
 		expect(existsSync(protectedRoot)).toBe(true);
 		expect(existsSync(join(protectedRoot, "new.txt"))).toBe(false);
+		expect(existsSync(join(protectedRoot, "nested"))).toBe(false);
 	}, TEST_TIMEOUT);
 
-	it("allows egress but denies host loopback and inbound ingress", async () => {
+	it("allows egress but denies host loopback while the known host listener stays reachable", async () => {
 		const host = await listenOnHost();
+		const beforeToken = `before-${randomUUID()}`;
+		const afterToken = `after-${randomUUID()}`;
+		const sandboxToken = `sandbox-${randomUUID()}`;
+		expect(await requestHostListener(host.port, beforeToken)).toBe(`mxc-host-ack:${beforeToken}`);
 		const source = `
 const net = require("node:net");
 (async () => {
   const response = await fetch("https://example.com/", { signal: AbortSignal.timeout(20000) });
   if (response.status < 200 || response.status >= 400) throw new Error("egress status " + response.status);
   await response.arrayBuffer();
-  await new Promise((resolve, reject) => {
+  const code = await new Promise((resolve, reject) => {
     const socket = net.connect({ host: "127.0.0.1", port: Number(process.argv[1]) });
     let settled = false;
-    const done = (error) => {
+    const done = (value, error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       socket.destroy();
-      if (error) reject(error); else resolve();
+      if (error) reject(error); else resolve(value);
     };
-    const timer = setTimeout(() => done(), 1500);
-    socket.once("connect", () => done(new Error("host loopback connection was allowed")));
-    socket.once("error", () => done());
+    const timer = setTimeout(() => done("ETIMEDOUT"), 1500);
+    socket.once("connect", () => {
+      socket.write(process.argv[2]);
+      done(undefined, new Error("host loopback connection was allowed"));
+    });
+    socket.once("error", (error) => {
+      const allowed = new Set(["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ETIMEDOUT"]);
+      if (allowed.has(error.code)) done(error.code);
+      else done(undefined, error);
+    });
   });
-  const ingress = net.createServer((socket) => socket.end("unexpected-ingress"));
-  await new Promise((resolve, reject) => {
-    ingress.once("error", reject);
-    ingress.listen(0, "0.0.0.0", resolve);
-  });
-  process.stdout.write("mxc-ingress-port:" + ingress.address().port + "\\n");
+  process.stdout.write("mxc-host-loopback-denied:" + code + "\\n");
+  setInterval(() => {}, 1000);
 })().catch((error) => { console.error(error); process.exit(51); });
 `;
-		const running = startMxc(source, [String(host.port)]);
-		await waitFor(() => {
-			if (running.error !== undefined) throw running.error;
-			if (running.child.exitCode !== null || running.child.signalCode !== null) {
-				throw new Error(`Bubblewrap network workload exited early\n${streams(running.output)}`);
+		const running = startMxc(source, [String(host.port), sandboxToken]);
+		try {
+			await waitFor(() => {
+				assertHelperActive(running);
+				return /mxc-host-loopback-denied:(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT)/u.test(running.output.stdout);
+			}, "Bubblewrap egress and classified host-loopback denial", 40_000);
+			expect(await requestHostListener(host.port, afterToken)).toBe(`mxc-host-ack:${afterToken}`);
+			await waitFor(() => host.connections.includes(afterToken), "host listener close accounting");
+			expect(host.connections).toContain(beforeToken);
+			expect(host.connections).not.toContain(sandboxToken);
+		} finally {
+			await stopHelper(running);
+		}
+	}, TEST_TIMEOUT);
+
+	it("denies inbound ingress only while the identified workload listener is alive", async () => {
+		let lastInconclusive = "";
+		for (let attempt = 1; attempt <= 3; attempt += 1) {
+			const port = await reserveHostPort();
+			const token = randomUUID();
+			const source = `
+const net = require("node:net");
+(async () => {
+  const token = process.argv[2];
+  const ingress = net.createServer((socket) => {
+    let data = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => { data += chunk; });
+    socket.once("end", () => socket.end(data === token ? "mxc-ingress-ok:" + token : "wrong-token"));
+  });
+  await new Promise((resolve, reject) => {
+    ingress.once("error", reject);
+    ingress.listen(Number(process.argv[1]), "0.0.0.0", resolve);
+  });
+  let sequence = 0;
+  const beat = () => {
+    sequence += 1;
+    process.stdout.write("mxc-ingress-alive:" + sequence + ":" + ingress.listening + "\\n");
+  };
+  beat();
+  setInterval(beat, 100);
+  process.stdout.write("mxc-ingress-port:" + ingress.address().port + "\\n");
+})().catch((error) => { console.error(error); process.exit(52); });
+`;
+			const running = startMxc(source, [String(port), token]);
+			try {
+				await waitFor(() => {
+					assertHelperActive(running);
+					return running.output.stdout.includes(`mxc-ingress-port:${port}`)
+						&& latestIngressHeartbeat(running.output.stdout).sequence >= 2;
+				}, "live Bubblewrap workload listener", 20_000);
+				const before = latestIngressHeartbeat(running.output.stdout);
+				expect(before.listening).toBe(true);
+				const probe = await probeHostConnection(port, token);
+				await waitFor(() => {
+					assertHelperActive(running);
+					const after = latestIngressHeartbeat(running.output.stdout);
+					return after.sequence > before.sequence && after.listening;
+				}, "fresh ingress.listening heartbeat after host probe", 3000);
+				if (probe.status === "inconclusive") {
+					lastInconclusive = probe.detail;
+					continue;
+				}
+				expect(probe.status).toBe("denied");
+				if (probe.status === "denied") expect(EXPECTED_NETWORK_DENIALS.has(probe.code)).toBe(true);
+				return;
+			} finally {
+				await stopHelper(running);
 			}
-			return /mxc-ingress-port:\d+/u.test(running.output.stdout);
-		}, "Bubblewrap egress and host-loopback checks", 40_000);
-		const match = /mxc-ingress-port:(\d+)/u.exec(running.output.stdout);
-		expect(match).not.toBeNull();
-		expect(host.connections).toEqual([]);
-		expect(await probeHostConnection(Number(match?.[1]))).toBe("denied");
+		}
+		throw new Error(`inbound probe stayed inconclusive after port retries: ${lastInconclusive}`);
 	}, TEST_TIMEOUT);
 });

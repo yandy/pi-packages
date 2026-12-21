@@ -289,31 +289,41 @@ for (const operation of [
   () => fs.writeFileSync(path.join(root, "new.txt"), "new"),
   () => fs.unlinkSync(path.join(root, "settings.json")),
   () => fs.writeFileSync(path.join(root, "nested", "new.txt"), "new"),
+  () => fs.rmSync(root, { recursive: true }),
 ]) {
   try { operation(); } catch { denied += 1; }
 }
-process.exit(denied === 4 ? 0 : 42);
+process.exit(denied === 5 ? 0 : 42);
 `;
 		const result = runMxc(source, [protectedRoot], { protected: true, writables: [nested] });
 		expect(result.status, streams(result)).toBe(0);
+		expect(existsSync(protectedRoot)).toBe(true);
 		expect(readFileSync(settings, "utf8")).toBe("original");
 		expect(existsSync(join(protectedRoot, "new.txt"))).toBe(false);
 		expect(existsSync(join(nested, "new.txt"))).toBe(false);
 	}, TEST_TIMEOUT);
 
-	it("materializes a missing .pi but denies creation beneath it", () => {
+	it("materializes a missing .pi but denies file/nested creation and root deletion", () => {
 		expect(existsSync(protectedRoot)).toBe(false);
 		const source = `
 const fs = require("node:fs");
 const path = require("node:path");
-try { fs.writeFileSync(path.join(process.argv[1], "new.txt"), "new"); }
-catch { process.exit(0); }
-process.exit(43);
+const root = process.argv[1];
+let denied = 0;
+for (const operation of [
+  () => fs.writeFileSync(path.join(root, "new.txt"), "new"),
+  () => fs.mkdirSync(path.join(root, "nested")),
+  () => fs.rmSync(root, { recursive: true }),
+]) {
+  try { operation(); } catch { denied += 1; }
+}
+process.exit(denied === 3 ? 0 : 43);
 `;
 		const result = runMxc(source, [protectedRoot], { protected: true });
 		expect(result.status, streams(result)).toBe(0);
 		expect(existsSync(protectedRoot)).toBe(true);
 		expect(existsSync(join(protectedRoot, "new.txt"))).toBe(false);
+		expect(existsSync(join(protectedRoot, "nested"))).toBe(false);
 	}, TEST_TIMEOUT);
 
 	it("allows egress, host loopback and inbound ingress on a supported host", async () => {
