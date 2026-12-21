@@ -12,6 +12,9 @@
 		"directory": "pi-sandbox"
 	},
 	"type": "module",
+	"os": [
+		"!win32"
+	],
 	"keywords": [
 		"pi-package"
 	],

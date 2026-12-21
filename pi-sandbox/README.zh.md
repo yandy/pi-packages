@@ -31,9 +31,9 @@ bash 命令被包装进平台沙箱 runner 后在本地 spawn（**路径透明**
 
 ### 不支持 Windows
 
-Windows 不是受支持平台。本版本在 Windows 上是**空实现**：不注册任何工具或命令，也不注册技能或事件订阅，只在会话开始时警告一次。内建 `bash`、`powershell`、`write`、`edit` 因此保持**未受限**。有可用 UI 时警告经 `notify` 发送；`pi -p` / JSON 模式仅在本进程从未出现 UI 时写到 stderr；无 UI 的子会话保持静默，避免覆盖父会话 TUI。RPC 客户端可能丢弃通知，因此本 README 是持久告知渠道。
+Windows 不是受支持平台。本包声明 `os: ["!win32"]`，在 Windows 上通过 npm 正常安装会以 `EBADPLATFORM` 失败。若通过 `--force` 强制安装或从开发检出运行，本版本仍是**空实现**：不注册任何工具或命令，也不注册技能或事件订阅，只在会话开始时警告一次。内建 `bash`、`powershell`、`write`、`edit` 因此保持**未受限**。有可用 UI 时警告经 `notify` 发送；`pi -p` / JSON 模式仅在本进程从未出现 UI 时写到 stderr；无 UI 的子会话保持静默，避免覆盖父会话 TUI。RPC 客户端可能丢弃通知，因此本 README 是持久告知渠道。
 
-后续版本会通过 npm 的 `os` 字段阻止 Windows 安装。在该限制生效前，不要为了沙箱隔离而在 Windows 上安装 pi-sandbox；请卸载它，或改用 Linux/macOS 运行 pi。
+未声明该 `os` 限制的旧 2.x 版本仍可在 Windows 安装，并会保持未激活且发出警告。不要指望它们提供沙箱隔离；请卸载，或改用 Linux/macOS 运行 pi。
 
 #### 清理旧版 Windows 安装
 

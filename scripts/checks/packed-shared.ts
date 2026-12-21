@@ -7,9 +7,10 @@
  * 得到，缺 `bundleDependencies`、漏打包源码、宿主副本混进 tarball 这些问题只有装出来的包才会
  * 暴露；而 `pnpm pack` 成功本身也不证明扩展能加载——所以最后一步必须让 pi 自己报告命令/工具。
  *
- * 两类探针：有 slash command 的扩展用 RPC 的 `get_commands`；纯工具包用临时 probe 扩展在同一
+ * 两类正向探针：有 slash command 的扩展用 RPC 的 `get_commands`；纯工具包用临时 probe 扩展在同一
  * 真实 pi 进程里读 `pi.getAllTools()`（Pi 1.5.0 RPC 没有 `get_tools`）。两者都要求来源路径
- * 位于隔离的安装目录内。
+ * 位于隔离的安装目录内。声明 os 限制的消费方在不兼容平台上改为断言 install 以 EBADPLATFORM
+ * 和预期的 os 标记被拒绝；此时没有安装树，也不执行正向探针。
  *
  * 用法：
  *   node scripts/check.ts packed-shared               # 依次检查全部消费方
@@ -45,8 +46,8 @@ interface Consumer {
 	command?: string;
 	/** 扩展自己 `pi.registerTool()` 注册的工具名；命令包也可以额外带工具。 */
 	tools?: readonly string[];
-	/** 这些平台上不做命令正向探针（例如扩展按设计保持空实现、不注册命令）；pack/install 仍验收。 */
-	skipCommandProbeOn?: readonly NodeJS.Platform[];
+	/** 这些平台上预期 install 因 os/cpu 不兼容被拒绝；用于验证安装限制确实生效。 */
+	expectInstallRejectionOn?: readonly NodeJS.Platform[];
 }
 
 /**
@@ -73,8 +74,8 @@ const CONSUMERS: Consumer[] = [
 	{
 		dir: "pi-sandbox",
 		command: "permission",
-		// Windows 上空实现只注册 session_start 警告，不注册 /permission。
-		skipCommandProbeOn: ["win32"],
+		// package.json 的 os: ["!win32"] 必须让 Windows 安装以 EBADPLATFORM 失败。
+		expectInstallRejectionOn: ["win32"],
 	},
 ];
 
@@ -418,11 +419,11 @@ async function assertToolsLoaded({
 /** 消费方的探针描述，用于日志与最终摘要（不假设每个消费方都有 command）。 */
 function probeLabel(consumer: Consumer): string {
 	const parts: string[] = [];
-	if (consumer.command !== undefined) {
-		const skipped = consumer.skipCommandProbeOn?.includes(process.platform) === true;
-		parts.push(`命令 "${consumer.command}"${skipped ? "（本平台跳过 RPC 探针）" : ""}`);
-	}
+	if (consumer.command !== undefined) parts.push(`命令 "${consumer.command}"`);
 	for (const tool of consumer.tools ?? []) parts.push(`工具 "${tool}"`);
+	if (consumer.expectInstallRejectionOn?.includes(process.platform) === true) {
+		parts.push("install 预期拒绝（EBADPLATFORM !win32）");
+	}
 	return parts.join(" + ");
 }
 
@@ -485,11 +486,30 @@ async function checkConsumer(
 		// 只写 `npm:file:<native-path>` 时它会把整个 file spec 当成包名，每次启动都重装且永不加载。
 		// 原生路径不做 URL percent-encoding：npm 不会解码路径中的 `%7E` 等转义，会因此找不到文件。
 		const installSpec = buildPackedInstallSpec(packageName, tarballPath);
-		const install = await runPnpm(["--filter", dir, "exec", "pi", "install", installSpec], {
+		const installArgs = ["--filter", dir, "exec", "pi", "install", installSpec];
+		const installOptions = {
 			cwd: repoRoot,
 			env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
 			timeoutMs: INSTALL_TIMEOUT_MS,
-		});
+		} as const;
+		if (consumer.expectInstallRejectionOn?.includes(process.platform) === true) {
+			let rejection: unknown;
+			try {
+				await runPnpm(installArgs, installOptions);
+			} catch (error) {
+				rejection = error;
+			}
+			if (rejection === undefined) {
+				throw new StepError(`pi install 在 ${process.platform} 上意外成功；os 安装限制可能已失效`);
+			}
+			const message = rejection instanceof Error ? rejection.message : String(rejection);
+			if (!message.includes("EBADPLATFORM") || !message.includes("!win32")) {
+				throw new StepError(`预期 pi install 因 EBADPLATFORM !win32 被拒绝，实际错误：\n${message}`);
+			}
+			log(`安装按预期被拒绝：${packageName} 在 ${process.platform} 上不兼容（EBADPLATFORM !win32）`);
+			return [];
+		}
+		const install = await runPnpm(installArgs, installOptions);
 		const installedManifest = join(agentDir, "npm", "node_modules", packageName, "package.json");
 		if (!existsSync(installedManifest)) {
 			const output = [install.stdout, install.stderr].filter(Boolean).join("\n").trim();
@@ -498,13 +518,7 @@ async function checkConsumer(
 		log(`安装通过：${packageName} 装入隔离 agent 目录 ${join(agentDir, "npm", "node_modules", packageName)}`);
 
 		if (command !== undefined) {
-			if (consumer.skipCommandProbeOn?.includes(process.platform) === true) {
-				log(
-					`skipping command "${command}" probe on ${process.platform}: unsupported empty implementation; pack/install checks still ran`,
-				);
-			} else {
-				await assertExtensionLoaded({ filterDir: dir, packageName, agentDir, command, log });
-			}
+			await assertExtensionLoaded({ filterDir: dir, packageName, agentDir, command, log });
 		}
 		if (tools !== undefined && tools.length > 0) {
 			await assertToolsLoaded({ filterDir: dir, packageName, agentDir, tools, probeDir: tempRoot, log });
@@ -586,7 +600,7 @@ export async function runPackedShared(args: string[]): Promise<number> {
 	if (consumers.length > 0) {
 		console.log(
 			`打包发布物检查通过：${consumers.map((entry) => `${entry.dir} → ${probeLabel(entry)}`).join("、")} ` +
-				"的 tarball 都带上了共享包与全部导出目标，pack/install 验收通过；未跳过的探针由真实 pi 进程从安装目录加载。",
+				"的 tarball 都带上了共享包与全部导出目标，pack 与平台预期的 install 验收通过；成功安装平台上的命令/工具探针由真实 pi 进程从安装目录加载。",
 		);
 	}
 	return 0;
