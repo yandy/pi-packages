@@ -93,10 +93,10 @@ export function validateSandboxConfig(raw: Record<string, unknown>, source: stri
 	};
 }
 
-/** `~` / `~/…` / win32 `~\…` → 家目录；不支持 `~user`，其余原样返回。 */
+/** `~` / `~/…` → 家目录；不支持 `~user`，其余原样返回。 */
 function expandHome(entry: string): string {
 	if (entry === "~") return homedir();
-	if (entry.startsWith("~/") || entry.startsWith("~\\")) return join(homedir(), entry.slice(2));
+	if (entry.startsWith("~/")) return join(homedir(), entry.slice(2));
 	return entry;
 }
 

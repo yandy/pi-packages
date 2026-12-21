@@ -7,8 +7,7 @@ import { hostFor as sharedHostFor, type Host as SharedHost } from "@yandy0725/pi
  */
 
 export type { DirContext, DirConventions, PathSemantics } from "@yandy0725/pi-shared/host";
-// `win32Paths` is re-exported only while the remaining fence tests are being trimmed.
-export { posixPaths, win32Paths } from "@yandy0725/pi-shared/host";
+export { posixPaths } from "@yandy0725/pi-shared/host";
 
 /** Host adapter: the shared operating-system facts plus sandbox-specific policy. */
 export interface Host extends SharedHost {

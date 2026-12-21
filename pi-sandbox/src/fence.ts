@@ -62,17 +62,9 @@ export function canonicalizeTarget(path: string): string {
 type FileIdentity = { dev: bigint | number; ino: bigint | number };
 
 /**
- * 身份的精确化：win32 的 NTFS FileId 是 64 位（16 位序列号 + 48 位 MFT 记录号），同一父目录下
- * 相邻目录只差 1；`Stats.ino` 的 number 形态超过 `2^53` 后按偶舍入——真机 CI 上 `outside` 的真身
- * `…C5` 与 `fake-tmp` 的 `…C4` 都被显示成 `14355223812536772`（2026-10-05 由围栏自检捕获），
- * 身份回退于是把围栏外判成授予根，fail-open。故身份比较一律经 BigInt。
- *
- * number 形态只在注入/异常宿主出现（生产一律 `{ bigint: true }` 读取），且只有
- * `Number.isSafeInteger` 内的值才保证未被舍入——不精确即身份未知，不得用于判等。
- *
- * 注：number 分支在生产路径不可达，但**不是死代码**——它是注入/异常宿主（mock fs、忽略
- * options 的宿主）降级返回 number 身份时的 fail-closed 护栏，由 `fence.test.ts` 的「零身份」
- * 与「已舍入 number 按未知」两条用例钉住。删掉它会让那类宿主直接 fail-open。
+ * 身份比较一律经 BigInt。number 形态只在注入/异常宿主出现（生产一律 `{ bigint: true }` 读取），
+ * 且只有 `Number.isSafeInteger` 内的值才保证未被舍入——不精确即身份未知，不得用于判等。
+ * number 分支是 mock fs 或忽略 options 的宿主降级返回 number 身份时的 fail-closed 护栏。
  */
 function exact(value: bigint | number): bigint | undefined {
 	if (typeof value === "bigint") return value;
@@ -84,25 +76,19 @@ function sameIdentity(a: FileIdentity, b: FileIdentity): boolean {
 	const bIno = exact(b.ino);
 	const aDev = exact(a.dev);
 	const bDev = exact(b.dev);
-	// 身份未知 ≠ 身份相同：libuv 的 Windows stat 回退（目录句柄被 Defender/索引器瞬时占用时）
-	// 给出 ino/dev = 0 的“未知身份”，`0 === 0` 会把两个不同目录判成同一（2026-10-04 真机 CI
-	// 捕获）。零身份、以及无法精确化为 BigInt 的身份，两侧任一命中都一律不匹配。
+	// 身份未知 ≠ 身份相同：零身份以及无法精确化为 BigInt 的身份，两侧任一命中都一律不匹配。
 	if (aIno === undefined || bIno === undefined || aDev === undefined || bDev === undefined) return false;
 	if (aIno === 0n || bIno === 0n) return false;
 	return aIno === bIno && aDev === bDev;
 }
 
 /**
- * 身份读取：`{ bigint: true }` 拿到完整 64 位 FileId，避开 `Stats.ino` 的 number 精度陷阱。
- * 注入/异常宿主即使忽略 options 返回 number 形态，也只有 `Number.isSafeInteger` 内的值会参与判等
- * （see `exact`）——已舍入的 number 身份按未知处理，不可能再撞成“同一目录”。
+ * 身份读取：`{ bigint: true }` 保留完整 ino/dev，避开 number 精度陷阱。注入/异常宿主即使返回
+ * number 形态，也只有安全整数会参与判等；已舍入的值按未知处理。
  */
 function readIdentity(path: string): FileIdentity {
 	return statSync(path, { bigint: true });
 }
-
-/** 盘符相对路径（"C:" / "C:work"）：语义依赖 per-drive CWD，是歧义路径，不得进入围栏判定。 */
-const DRIVE_RELATIVE_PATH = /^[A-Za-z]:(?![\\/])/;
 
 /**
  * containment 判定：词法快路径处理常规 canonical 拼写；词法不命中时沿 target 的存在祖先向上 walk，
@@ -114,9 +100,6 @@ export function isWithinRoots(
 	roots: readonly string[],
 	paths: PathSemantics = detectHost().paths,
 ): boolean {
-	// 大小写不敏感的语义里，盘符相对路径按 per-drive CWD 解析，结果随进程 CWD 漂移；
-	// 围栏判定必须确定，故一律视为不在任何授予根内。
-	if (!paths.caseSensitive && DRIVE_RELATIVE_PATH.test(target)) return false;
 	for (const root of roots) {
 		if (paths.isSameOrUnder(target, root)) return true;
 	}
