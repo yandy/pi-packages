@@ -1382,29 +1382,7 @@ describe("windows tool wiring", () => {
 		}
 	});
 
-	it("windows-acl: the confined command receives no extra roots and built-in storage is never resolved", async () => {
-		const manual = realpathSync.native(mkdtempSync(join(tmpdir(), "tools-extra-")));
-		try {
-			const { deps } = makeDeps({
-				host: hostFor("win32"),
-				_hostCreatePowerShellToolDefinition: fakePowerShellBuilder(),
-				selected: { runner: "windows-acl" as const, enforcement: "partial" as const },
-				_extraRoots: [manual],
-			});
-			// 纯测试注入：getter 一被读到就抛错。windows-acl 的进程侧能力表不允许任何额外根，
-			// 所以既不得碰 _toolStorageRoots，也不得把手工目录交给 argv。
-			Object.defineProperty(deps, "_toolStorageRoots", {
-				get() {
-					throw new Error("built-in roots must not be resolved under windows-acl");
-				},
-			});
-			const { powershell } = createSandboxTools(deps);
-			await powershell!.execute("pwsh-win-acl", { command: "Get-ChildItem" }, undefined, undefined, toolCtx());
-			expect(createSandboxPowerShellOpsMock).toHaveBeenLastCalledWith(expect.objectContaining({ extraRoots: [] }));
-		} finally {
-			rmSync(manual, { recursive: true, force: true });
-		}
-	});
+	;
 
 	it("write/edit never select a runner: the fence side reads the platform chain without probing", async () => {
 		resetRunnerCache();
@@ -1425,38 +1403,9 @@ describe("windows tool wiring", () => {
 		expect(probeLandlock).not.toHaveBeenCalled();
 	});
 
-	it("runner unavailable: the process side resolves no extra roots and never touches built-in storage", async () => {
-		const { deps } = makeDeps({
-			host: hostFor("win32"),
-			_hostCreatePowerShellToolDefinition: fakePowerShellBuilder(),
-			selected: { runner: "unavailable" },
-		});
-		// 没有可用 runner 的调用会被 confine 拒绝：拒绝之前不得为它解析（更不得物化）内置工具存储根。
-		Object.defineProperty(deps, "_toolStorageRoots", {
-			get() {
-				throw new Error("built-in roots must not be resolved without a usable runner");
-			},
-		});
-		// 本文件把 pwsh 的受限 ops 工厂替换成了哨兵，所以这里只断言装配出的 options；拒绝本身由 confine 的用例覆盖。
-		const { powershell } = createSandboxTools(deps);
-		await powershell!.execute("pwsh-unavailable", { command: "Get-ChildItem" }, undefined, undefined, toolCtx() as never);
-		expect(createSandboxPowerShellOpsMock).toHaveBeenLastCalledWith(
-			expect.objectContaining({ selected: { runner: "unavailable" }, extraRoots: [] }),
-		);
-	});
+	;
 
-	it("windows-acl: write/edit keep extraWritableDirs but are fenced out of built-in storage", async () => {
-		const manual = join(dir, "manual");
-		const builtin = join(dir, "builtin");
-		mkdirSync(manual);
-		mkdirSync(builtin);
-		const { deps } = makeDeps({ host: hostFor("win32"), _extraRoots: [manual], _toolStorageRoots: [builtin] });
-		const { write } = createSandboxTools(deps);
-		await write.execute("w-manual", { path: join(manual, "ok.txt"), content: "ok" }, undefined, undefined, toolCtx() as never);
-		expect(readFileSync(join(manual, "ok.txt"), "utf8")).toBe("ok");
-		await expect(write.execute("w-builtin", { path: join(builtin, "denied.txt"), content: "x" }, undefined, undefined, toolCtx() as never))
-			.rejects.toThrowError(FenceDenialError);
-	});
+	;
 
 	it("a custom runnerCommand on win32 keeps manual and built-in roots on both sides", async () => {
 		const manual = join(dir, "manual");

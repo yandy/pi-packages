@@ -68,7 +68,7 @@ factory 在任何配置读取、temp 创建、runner 探测和工具注册之前
 - 警告文案至少包含：pi-sandbox 不再支持 Windows；扩展未激活；内建 bash/powershell/write/edit 未被沙箱限制；卸载扩展或改用 Linux/macOS。
 - 警告路由：可读取到可用 `ctx.ui.notify` 时发送 `warning`，成功后标记本进程出现过 UI；无 UI、`ctx.mode` 为 `print` / `json` 且本进程从未出现 UI 时写 `console.warn`；其它无 UI 会话（典型为父会话是 TUI 的子会话）静默，避免覆盖父界面；任何 ctx/notify 异常都不得影响会话。
 - 每个扩展实例最多在自己的 `session_start` 中警告一次；不使用跨会话 warning sink，避免子会话经父会话 sink 重复通知。
-- 删除 `readActiveTools`、`shellStatusLine`、powershell 注册、后端 `contribute` 循环与技能路径注册；保留 `readHasUI`、配置告警和所有 POSIX 逻辑。
+- 删除 `readActiveTools`、`shellStatusLine` 与 powershell 注册；保留后端 `contribute` 循环、`resources_discover` / `skillPathsFor`、`/permission` 的通用状态扩展点，以及 `readHasUI`、配置告警和所有 POSIX 逻辑。
 
 `bash-ops.ts` / `shell-ops.ts` / `confine.ts`：
 
@@ -105,8 +105,8 @@ factory 在任何配置读取、temp 创建、runner 探测和工具注册之前
 
 ### 5.3 通用代码与测试清理
 
-- `src/backends/index.ts` / `types.ts`：移除 `windows-acl` kind、Windows/koffi hooks，以及只由该后端生产的 `skillPaths`、`contribute`、`extraWritableStatusSuffix`、`toolStorageStatusLine`、`toolStorageIgnoredWarning`；删除 `skillPathsFor`。保留 `supportsProjectConfig`、额外根能力与 selection/governance。
-- `src/config.ts`：删除 toolStorage ignored-warning 分支及不再需要的 `LoadSandboxConfigDeps.platform`；删除 `~\` home 展开。`resolveWorkspaceConfig` 用于 runner selection/governance 的 platform 保留。
+- `src/backends/index.ts` / `types.ts`：只移除 `windows-acl` kind 与 Windows/koffi 专属 hooks。`skillPaths`、`contribute`、`extraWritableStatusSuffix`、`toolStorageStatusLine`、`toolStorageIgnoredWarning` 与 `skillPathsFor` 是通用扩展点，全部保留，即使当前没有后端提供这些值。`supportsProjectConfig`、额外根能力与 selection/governance 不变。
+- `src/config.ts`：保留 toolStorage ignored-warning 查询与 `LoadSandboxConfigDeps.platform` 通用注入，`getSandboxConfig({ platform })` 调用签名不变。只删除 Windows 专属测试与 `~\` home 展开（后者在路径清理任务中处理）。`resolveWorkspaceConfig` 的 platform 同样保留。
 - `src/fence.ts`：删除驱动器相对路径与大小写不敏感 containment 特判；保留 inode/device 身份未知、精度丢失等通用 fail-closed 防护。
 - `src/session-temp.ts`：只清理 Windows 布局注释；rename/删除重试等通用容错保留。
 - `src/tool-storage/`：`ToolStoragePlatform` 去掉 `win32`；删除 AppData、PATHEXT/大小写环境探测、`.cmd` / `.ps1` / `gradlew.bat` / `mvnw.cmd` / `Scripts` 等 Windows 入口与 pnpm Windows lock root。Linux/macOS 检测、override、materialize 与 containment 不变；保留 `detect.ts` 现有的 platform 类型断言，不新增映射分支。

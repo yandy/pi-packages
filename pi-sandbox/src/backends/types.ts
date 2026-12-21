@@ -6,14 +6,10 @@ import type { ConfinedSandboxMode } from "../policy";
  */
 
 export type SandboxEnforcement = "full" | "partial";
-export type RunnerKind = "bwrap" | "landlock" | "seatbelt" | "windows-acl";
+export type RunnerKind = "bwrap" | "landlock" | "seatbelt";
 export type SelectedRunner = { runner: RunnerKind; enforcement: SandboxEnforcement } | { runner: "unavailable" };
 
-/**
- * 额外可写根的授予能力。判定输入有两个：授予面（进程 argv / 围栏）与本包在该面上的策略
- * （按后端声明一次）。windows-acl 两侧都不授予内置工具存储：共享存储上的 Low 完整性标签会沿目录
- * 传播，把沙箱外的可执行文件一起打上标签。
- */
+/** 额外可写根的授予能力：进程 argv 与进程内 write/edit 围栏分别声明。 */
 export interface ExtraRootCapability {
 	toolStorage: boolean;
 	configuredDirs: boolean;
@@ -60,14 +56,6 @@ export interface BackendHooks {
 	probeLandlock?: (launcher: string, timeoutMs: number) => SandboxEnforcement | "unusable";
 	launcherPath?: () => string;
 	seatbeltExec?: string;
-	/** 覆盖 win32 rung 的前置检查结论（测试注入）；返回 undefined 表示该 rung 不可用。 */
-	windowsAclRung?: () => { node: string; runner: string } | undefined;
-	/** 注入 win32 的 node 可执行文件；存在即权威（显式 undefined = 模拟探测不到 node），不再跑真实探测。 */
-	nodeExecutable?: string;
-	/** 覆盖 win32 runner 入口文件路径。 */
-	windowsRunnerPath?: string;
-	/** 覆盖 koffi 可解析性探测。 */
-	koffiResolvable?: () => boolean;
 }
 
 /**

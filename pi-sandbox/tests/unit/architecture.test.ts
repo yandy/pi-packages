@@ -7,13 +7,13 @@ import { describe, expect, it } from "vitest";
 import { listGenericSources, scanPlatformBranching } from "../../../scripts/lib/architecture-guard.ts";
 
 /**
- * 宿主适配器（src/host.ts）与后端定义（src/backends/、src/win32/）是平台知识的全部落点。
+ * 宿主适配器（src/host.ts）与后端定义（src/backends/）是平台知识的全部落点。
  * 通用层不得读取 `process.platform` / `process.arch`、不得与平台名或后端名做比较、不得绕过适配器
  * 直接使用 `node:path` 的平台专用实现。
  */
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
-const ADAPTER_PATHS = ["src/host.ts", "src/backends", "src/win32"];
-const MECHANISM_NAMES = ["bwrap", "landlock", "seatbelt", "windows-acl"];
+const ADAPTER_PATHS = ["src/host.ts", "src/backends"];
+const MECHANISM_NAMES = ["bwrap", "landlock", "seatbelt"];
 
 describe("host/backend boundary", () => {
 	it("the generic layer is scanned (the list is not empty by accident)", () => {
@@ -40,6 +40,6 @@ describe("host/backend boundary", () => {
 
 	it("every backend declares at least one platform and the registry is the selection order", () => {
 		const source = readFileSync(join(PACKAGE, "src/backends/index.ts"), "utf8");
-		expect(source).toMatch(/BACKENDS:\s*readonly PlatformBackend\[\] = \[bwrapBackend, landlockBackend, seatbeltBackend, windowsAclBackend\]/u);
+		expect(source).toMatch(/BACKENDS:\s*readonly PlatformBackend\[\] = \[bwrapBackend, landlockBackend, seatbeltBackend\]/u);
 	});
 });

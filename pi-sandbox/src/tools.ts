@@ -581,8 +581,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	}
 
 	/** 文件类工具与围栏共用同一份可写根推导，防止围栏与授予语义漂移。
-	 *  围栏侧按**平台链**而不是实际选中的 runner 判定（spec §3）：win32 无自定义 runner 时
-	 *  围栏就是 windows-acl 的口径（配置目录保留、内置存储不授予），而不是 bwrap 的全授予。 */
+	 *  围栏侧按**平台链**而不是实际选中的 runner 判定（spec §3），且不做 runner 探测。 */
 	const fencePolicyOf = (prepared: PreparedCall): FencePolicy => ({
 		mode: prepared.mode,
 		workspaceRoot: prepared.workspaceRoot,

@@ -28,12 +28,9 @@ function registeredToolNames(): string[] {
 		: ["bash", "edit", "write"];
 }
 
-/**
- * 命令注册面：win32 上多一条 `/sandbox-release`（由 windows-acl 后端定义的 contribute 注册）。
- * 与 `registeredToolNames()` 同理按运行中的宿主推导；注册顺序固定为 /permission 在前。
- */
+/** 命令注册面：注册顺序固定为 /permission 在前。 */
 function registeredCommandNames(): string[] {
-	return process.platform === "win32" ? ["permission", "sandbox-release"] : ["permission"];
+	return ["permission"];
 }
 
 let dir: string;
@@ -367,39 +364,9 @@ describe("tool storage status", () => {
 		expect(await readPermissionStatus(project)).toContain("tool storage: auto (none detected) (inactive: read-only)");
 	});
 
-	it("win32 without a custom runner: tool storage is reported as not granted and nothing is detected", async () => {
-		writeSandboxSettings({ toolStorage: true });
-		writeFileSync(join(bin, "uv"), "");
-		chmodSync(join(bin, "uv"), 0o755);
-		vi.stubEnv("PATH", bin);
-		const { fakePi, commandHandlers } = makeFakePi();
-		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never, { host: hostFor("win32") });
-		const notify = vi.fn();
-		await commandHandlers.permission.handler("", { ui: { notify }, cwd: project });
-		expect(String(notify.mock.calls[0]?.[0])).toContain("tool storage: not granted on Windows (inactive: danger-full-access)");
-		expect(String(notify.mock.calls[0]?.[0])).not.toContain("auto (uv)");
-	});
+	;
 
-	it("win32 without a custom runner: extra writable dirs are file-tools-only in workspace-write", async () => {
-		const extra = mkdtempSync(join(tmpdir(), "permission-extra-"));
-		try {
-			writeSandboxSettings({ mode: "workspace-write", extraWritableDirs: [extra] });
-			vi.resetModules();
-			const { fakePi, commandHandlers } = makeFakePi();
-			(await import("../../index")).createSandboxExtension(fakePi as never, { host: hostFor("win32") });
-			const notify = vi.fn();
-			await commandHandlers.permission.handler("", { ui: { notify }, cwd: project });
-			const text = String(notify.mock.calls[0]?.[0]);
-			expect(text).toContain(
-				`extra writable: ${realpathSync.native(extra)} (file tools only on Windows — confined commands are denied)`,
-			);
-			expect(text).toContain("tool storage: not granted on Windows");
-			expect(text).not.toContain("(inactive");
-		} finally {
-			rmSync(extra, { recursive: true, force: true });
-		}
-	});
+	;
 
 	it("win32 with a custom runner keeps the auto line", async () => {
 		vi.resetModules();
@@ -682,19 +649,7 @@ describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
 		expect(text).not.toContain("(not activated)");
 	});
 
-	it("registers /sandbox-release only on win32", async () => {
-		const made: [string, string[]][] = [];
-		for (const platform of ["win32", "linux"] as const) {
-			vi.resetModules();
-			const fake = makeFakePi();
-			(await import("../../index")).createSandboxExtension(fake.fakePi as never, { host: hostFor(platform) });
-			made.push([platform, fake.commands]);
-		}
-		expect(made).toEqual([
-			["win32", ["permission", "sandbox-release"]],
-			["linux", ["permission"]],
-		]);
-	});
+	;
 
 	it("陈旧 ctx：getActiveTools 抛错 → /permission 不抛且状态行标注 activation unknown", async () => {
 		const { fakePi, commandHandlers } = makeFakePiWithActiveTools(() => {
