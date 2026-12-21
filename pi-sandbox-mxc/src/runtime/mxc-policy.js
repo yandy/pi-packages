@@ -157,6 +157,14 @@ function normalizeWindowsVolumeRoot(value, label) {
 	return root;
 }
 
+/** @param {string} label @param {string} value */
+function assertWindowsWriteRoot(label, value) {
+	const root = path.win32.parse(value).root;
+	if (value.toLowerCase() === root.toLowerCase()) {
+		throw policyError(`${label} must not be a Windows volume or UNC share root: ${value}`);
+	}
+}
+
 /**
  * @param {ContainerRequestInput} input
  * @returns {NonNullable<ContainerRequest["filesystem"]>}
@@ -166,10 +174,18 @@ function buildWindowsFilesystemPolicy(input) {
 	if (input.volumeRoots === undefined) {
 		throw policyError("ProcessContainer requires volumeRoots from the narrow drive enumerator");
 	}
+	if (input.volumeRoots.length === 0) {
+		throw policyError("ProcessContainer requires non-empty volumeRoots from the narrow drive enumerator");
+	}
 	const workspace = normalizeWindowsPath("workspaceRoot", input.workspaceRoot);
 	const temp = normalizeWindowsPath("tempRoot", input.tempRoot);
 	const cwd = normalizeWindowsPath("workingDirectory", input.workingDirectory);
 	const extras = input.extraRoots.map((value) => normalizeWindowsPath("extra root", value));
+	if (input.mode === "workspace-write") {
+		assertWindowsWriteRoot("workspaceRoot", workspace);
+		assertWindowsWriteRoot("tempRoot", temp);
+		for (const value of extras) assertWindowsWriteRoot("extra root", value);
+	}
 	/** @type {ProtectedProjectRoot | undefined} */
 	let protectedRoot;
 	if (input.protectedProjectRoot !== undefined) {

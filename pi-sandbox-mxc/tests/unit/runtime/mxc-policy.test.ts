@@ -276,6 +276,26 @@ describe("ProcessContainer request policy", () => {
 		expect(buildFilesystemPolicy({ ...windowsInput, mode: "read-only" }).readwritePaths).toEqual([]);
 	});
 
+	it.each([
+		{ label: "workspaceRoot", override: { workspaceRoot: "c:\\" } },
+		{ label: "tempRoot", override: { tempRoot: "\\\\Server\\Share\\" } },
+		{ label: "extra root", override: { extraRoots: ["E:\\"] } },
+	])("rejects a Windows volume/share root supplied as $label in workspace-write", ({ override }) => {
+		const input = { ...windowsInput, ...override };
+		expect(() => buildFilesystemPolicy(input)).toThrow(
+			/sandbox-mxc startup policy: .*must not be a Windows volume or UNC share root/,
+		);
+		expect(() => buildContainerRequest(input)).toThrow(
+			/sandbox-mxc startup policy: .*must not be a Windows volume or UNC share root/,
+		);
+	});
+
+	it("rejects empty volume discovery instead of returning a partial policy", () => {
+		const input = { ...windowsInput, volumeRoots: [] };
+		expect(() => buildFilesystemPolicy(input)).toThrow(/sandbox-mxc startup policy: .*non-empty volumeRoots/);
+		expect(() => buildContainerRequest(input)).toThrow(/sandbox-mxc startup policy: .*non-empty volumeRoots/);
+	});
+
 	it.each(["SYSTEMROOT", "LOCALAPPDATA"])("fails closed when %s is missing", (required) => {
 		const environment = { ...windowsInput.environment };
 		for (const key of Object.keys(environment)) {

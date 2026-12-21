@@ -62,6 +62,21 @@ describe("listReadonlyVolumeRoots", () => {
 		expect(native.load).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		{ type: 0, label: "DRIVE_UNKNOWN" },
+		{ type: 1, label: "DRIVE_NO_ROOT_DIR" },
+		{ type: 99, label: "an unrecognized value" },
+	])("fails closed when GetDriveTypeW returns $label ($type)", ({ type }) => {
+		native.getLogicalDrives.mockReturnValue((1 << 2) | (1 << 3));
+		native.getDriveType.mockReturnValue(type);
+
+		expect(() => listReadonlyVolumeRoots({ SystemDrive: "C:" })).toThrow(
+			/sandbox-mxc startup policy: GetDriveTypeW/,
+		);
+		expect(native.getDriveType).toHaveBeenCalledTimes(1);
+		expect(native.getDriveType).toHaveBeenCalledWith("D:\\");
+	});
+
 	it("fails closed when SystemDrive is absent or the drive mask reports failure", () => {
 		expect(() => listReadonlyVolumeRoots({}, { getLogicalDrives: vi.fn(), getDriveType: vi.fn() })).toThrow(
 			/SystemDrive/,
