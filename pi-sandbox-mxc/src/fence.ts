@@ -1,9 +1,11 @@
-import { lstatSync, readlinkSync, realpathSync, statSync, type Stats } from "node:fs";
-import { basename, dirname, join, resolve as resolvePath } from "node:path";
+import { statSync } from "node:fs";
+import { dirname, resolve as resolvePath } from "node:path";
 import { escalationHintMarker, protectedPathHintMarker, sandboxDenialMarker } from "./escalation";
 import { type PathSemantics, detectHost } from "./host";
-import { writableRoots, type SandboxMode } from "./policy";
+import { canonicalizeTarget, writableRoots, type SandboxMode } from "./policy";
 import { canonicalProjectConfigDir, projectConfigDir } from "./protected";
+
+export { canonicalizeTarget };
 
 /** fs 写围栏拒绝：message 携带模型可见的双行标记。 */
 export class FenceDenialError extends Error {
@@ -18,42 +20,6 @@ export class ProtectedPathDenialError extends FenceDenialError {
 	constructor(path: string, mode: SandboxMode, tempRoot: string) {
 		super(path, mode, tempRoot, protectedPathHintMarker("operation"));
 		this.name = "ProtectedPathDenialError";
-	}
-}
-
-/**
- * 写目标的 canonical 化：解析最深已存在祖先的 symlink，保留不存在的尾部拼写。
- * 直接 realpath 整条路径会对尚不存在的写目标失败；不解析祖先则会被
- * ws/link → /etc 式 symlink 逃逸（词法前缀命中 ws/ 但实际落在围栏外）。
- * realpath 失败处先 lstat 区分“悬空 symlink”与“真缺失”——悬空 symlink 必须继续跟随
- * （readlink，相对目标对 dirname 解析），否则内核写入时仍会跟随 symlink 逃逸；
- * ELOOP 守卫 40 次后回退词法拼写（此时内核写入同样 ELOOP，检查与落点无分歧）。
- */
-export function canonicalizeTarget(path: string): string {
-	let current = resolvePath(path);
-	const tail: string[] = [];
-	let symlinkGuard = 0;
-	for (;;) {
-		try {
-			const real = realpathSync.native(current);
-			return tail.length === 0 ? real : join(real, ...tail.reverse());
-		} catch {
-			let lst: Stats | undefined;
-			try {
-				lst = lstatSync(current);
-			} catch {
-				lst = undefined;
-			}
-			if (lst?.isSymbolicLink()) {
-				if (++symlinkGuard > 40) return resolvePath(path);
-				current = resolvePath(dirname(current), readlinkSync(current));
-				continue;
-			}
-			const parent = dirname(current);
-			if (parent === current) return resolvePath(path);
-			tail.push(basename(current));
-			current = parent;
-		}
 	}
 }
 
@@ -143,7 +109,8 @@ export interface FencePolicy {
  * 同步校验一个写路径。danger-full-access 放行；read-only 全拒；workspace-write 要求
  * canonicalizeTarget 后落在 writableRoots（workspace + 会话 temp 根 + extraRoots）内。
  * 项目配置目录在 workspace-write 下始终拒绝，extra roots 不能覆盖该保护。
- * 违规抛 FenceDenialError。调用方传入已对 cwd 解析的路径；resolvePath 兜底相对路径。
+ * 违规抛 FenceDenialError。调用方应传入已对 cwd 解析的绝对路径，并将同一字符串用于检查与写入；
+ * canonicalizeTarget 不会预先折叠绝对路径中的 `..`，而是按文件系统顺序解析链接与 dot-dot。
  */
 export function assertWriteAllowed(absPath: string, policy: FencePolicy): void {
 	if (policy.mode === "danger-full-access") return;

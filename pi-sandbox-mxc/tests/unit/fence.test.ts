@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	assertWriteAllowed,
@@ -38,8 +38,10 @@ describe("canonicalizeTarget", () => {
 		expect(canonicalizeTarget(join(ws, "a", "b"))).toBe(join(ws, "a", "b"));
 	});
 
-	it("collapses .. lexically against the real ancestor", () => {
-		expect(canonicalizeTarget(join(ws, "sub", "..", "f"))).toBe(join(ws, "f"));
+	it("collapses raw .. segments against the real ancestor", () => {
+		const rawTarget = `${ws}${sep}sub${sep}..${sep}f`;
+		expect(rawTarget).toContain(`${sep}..${sep}`);
+		expect(canonicalizeTarget(rawTarget)).toBe(join(ws, "f"));
 	});
 });
 

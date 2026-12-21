@@ -1,6 +1,6 @@
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
-import { canonicalPath } from "./policy";
+import { canonicalizeTarget } from "./policy";
 
 /** Test seams for deriving the project configuration directory. */
 export interface ProtectedPathHooks {
@@ -27,10 +27,15 @@ export function projectConfigDir(workspaceRoot: string, hooks: ProtectedPathHook
 	return name === null ? null : join(workspaceRoot, name);
 }
 
-/** Realpath form used after symlink resolution; missing paths keep their spelling. */
+/**
+ * Canonical form used after symlink resolution. Resolve the deepest existing workspace ancestor
+ * before appending the one-segment config name, then resolve the complete root again. This keeps
+ * a missing config directory protected when the policy's workspace spelling is a link alias.
+ */
 export function canonicalProjectConfigDir(workspaceRoot: string, hooks: ProtectedPathHooks = {}): string | null {
-	const root = projectConfigDir(workspaceRoot, hooks);
-	return root === null ? null : canonicalPath(root);
+	const name = protectedConfigDirName(hooks);
+	if (name === null) return null;
+	return canonicalizeTarget(join(canonicalizeTarget(workspaceRoot), name));
 }
 
 /** A backend cannot safely mount/protect a symlink destination; fail closed before spawn. */

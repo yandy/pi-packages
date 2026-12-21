@@ -1,6 +1,6 @@
 // POSIX-only real symlink cases. Windows runs the equivalent directory-junction coverage in
 // tests/win32/fence.test.ts; neither file uses per-case platform skips.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -39,6 +39,15 @@ describe("symlink escape resistance", () => {
 		expect(() => assertWriteAllowed(join(ws, "link", "newfile.txt"), wsWrite)).toThrow(FenceDenialError);
 	});
 
+	it("resolves a raw link/../ target in filesystem order before checking", () => {
+		const child = join(outside, "child");
+		mkdirSync(child);
+		symlinkSync(child, join(ws, "link"), "dir");
+		const rawTarget = `${ws}/link/../outside-file`;
+		expect(() => assertWriteAllowed(rawTarget, wsWrite)).toThrow(FenceDenialError);
+		expect(canonicalizeTarget(rawTarget)).toBe(join(outside, "outside-file"));
+	});
+
 	it("does not treat a dangling symlink as a safe missing target", () => {
 		symlinkSync(join(outside, "future-file"), join(ws, "dangling"));
 		expect(() => assertWriteAllowed(join(ws, "dangling"), wsWrite)).toThrow(FenceDenialError);
@@ -75,6 +84,21 @@ describe("symlink escape resistance", () => {
 });
 
 describe("project config symlink aliases", () => {
+	it("denies a missing config root through the real workspace and another alias", () => {
+		const workspaceAlias = join(dir, "workspace-alias");
+		const anotherAlias = join(dir, "another-workspace-alias");
+		symlinkSync(ws, workspaceAlias, "dir");
+		symlinkSync(ws, anotherAlias, "dir");
+		const policy = { ...wsWrite, workspaceRoot: workspaceAlias };
+		expect(existsSync(join(ws, ".pi"))).toBe(false);
+		expect(() => assertWriteAllowed(join(ws, ".pi", "settings.json"), policy)).toThrow(
+			ProtectedPathDenialError,
+		);
+		expect(() => assertWriteAllowed(join(anotherAlias, ".pi", "settings.json"), policy)).toThrow(
+			ProtectedPathDenialError,
+		);
+	});
+
 	it("follows a symlink from a workspace alias into the config directory", () => {
 		mkdirSync(join(ws, ".pi"), { recursive: true });
 		symlinkSync(join(ws, ".pi"), join(ws, "link-to-pi"), "dir");

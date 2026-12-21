@@ -1,4 +1,6 @@
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -29,9 +31,11 @@ describe("projectConfigDir", () => {
 });
 
 describe("canonicalProjectConfigDir", () => {
-	it("keeps a missing config directory spelling", () => {
-		expect(canonicalProjectConfigDir("/ws", { configDirName: "missing-config" })).toBe(
-			join("/ws", "missing-config"),
+	it("keeps missing workspace and config tails beneath the real existing ancestor", () => {
+		const existingAncestor = realpathSync.native(tmpdir());
+		const workspaceRoot = join(existingAncestor, "missing-workspace");
+		expect(canonicalProjectConfigDir(workspaceRoot, { configDirName: "missing-config" })).toBe(
+			join(workspaceRoot, "missing-config"),
 		);
 	});
 

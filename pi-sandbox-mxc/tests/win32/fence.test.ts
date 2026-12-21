@@ -1,7 +1,7 @@
 // Windows-specific real link coverage. Directory junctions need no elevation, unlike true
 // symlinks on this host, so they exercise the same canonicalization and identity paths without
 // weakening the POSIX symlink tests in tests/posix.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -52,6 +52,21 @@ describe("junction escape resistance", () => {
 });
 
 describe("project config junction aliases", () => {
+	it("denies a missing config root through the real workspace and another alias", () => {
+		const workspaceAlias = join(dir, "workspace-alias");
+		const anotherAlias = join(dir, "another-workspace-alias");
+		symlinkSync(ws, workspaceAlias, "junction");
+		symlinkSync(ws, anotherAlias, "junction");
+		const policy = { ...wsWrite, workspaceRoot: workspaceAlias };
+		expect(existsSync(join(ws, ".pi"))).toBe(false);
+		expect(() => assertWriteAllowed(join(ws, ".pi", "settings.json"), policy)).toThrow(
+			ProtectedPathDenialError,
+		);
+		expect(() => assertWriteAllowed(join(anotherAlias, ".pi", "settings.json"), policy)).toThrow(
+			ProtectedPathDenialError,
+		);
+	});
+
 	it("follows a junction from a workspace alias into the config directory", () => {
 		mkdirSync(join(ws, ".pi"), { recursive: true });
 		symlinkSync(join(ws, ".pi"), join(ws, "link-to-pi"), "junction");
