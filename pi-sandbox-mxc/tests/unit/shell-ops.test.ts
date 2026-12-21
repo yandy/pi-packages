@@ -1,0 +1,229 @@
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import type { BackendHooks } from "../../src/backends";
+import { SandboxUnavailableError } from "../../src/confine";
+import { escalationHintMarker, sandboxDenialMarker } from "../../src/escalation";
+import { hostFor, type Host } from "../../src/host";
+import { createSandboxShellOps, type ShellOpsOptions } from "../../src/shell-ops";
+
+type FakeChild = EventEmitter & {
+	stdout: PassThrough;
+	stderr: PassThrough;
+	kill: ReturnType<typeof vi.fn>;
+};
+
+function fakeChild(): FakeChild {
+	const child = new EventEmitter() as FakeChild;
+	child.stdout = new PassThrough();
+	child.stderr = new PassThrough();
+	child.kill = vi.fn((signal?: string) => {
+		queueMicrotask(() => child.emit("close", null, signal ?? "SIGTERM"));
+		return true;
+	});
+	return child;
+}
+
+async function settle(child: FakeChild, code: number | null): Promise<void> {
+	await vi.waitFor(() => {
+		expect(child.listenerCount("close")).toBeGreaterThan(0);
+	});
+	child.emit("close", code, code === null ? "SIGKILL" : undefined);
+}
+
+const cwd = mkdtempSync(join(tmpdir(), "sandbox-mxc-shell-ops-"));
+const workspaceRoot = join(cwd, "workspace");
+const tempRoot = join(cwd, "session-temp");
+const selected = { runner: "bubblewrap", enforcement: "partial" } as const;
+const hooks: BackendHooks = {
+	platform: "linux",
+	nodeExecutable: "/usr/bin/node",
+	runnerPath: "/pkg/mxc-runner.js",
+	probePath: "/pkg/mxc-probe.js",
+	existsSync: () => true,
+};
+
+afterAll(() => {
+	rmSync(cwd, { recursive: true, force: true });
+});
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
+function options(overrides: Partial<ShellOpsOptions> = {}): ShellOpsOptions {
+	return {
+		mode: "workspace-write",
+		workspaceRoot,
+		tempRoot,
+		host: hostFor("linux"),
+		selected,
+		hooks,
+		shell: (command) => ["bash", "-c", command],
+		...overrides,
+	};
+}
+
+function confinedChild(mode: ShellOpsOptions["mode"] = "workspace-write") {
+	const child = fakeChild();
+	const spawnFn = vi.fn(() => child as unknown as ChildProcess);
+	const onDenial = vi.fn();
+	const ops = createSandboxShellOps(options({ mode, spawnFn, onDenial }));
+	return { child, spawnFn, onDenial, ops };
+}
+
+describe("createSandboxShellOps", () => {
+	it("danger-full-access bypasses selection and probing and spawns raw argv", async () => {
+		const child = fakeChild();
+		const spawnFn = vi.fn(() => child as unknown as ChildProcess);
+		const probe = vi.fn(() => ({ usable: true }));
+		const existsSync = vi.fn(() => true);
+		const ops = createSandboxShellOps(
+			options({
+				mode: "danger-full-access",
+				selected: undefined,
+				spawnFn,
+				hooks: { ...hooks, probe, existsSync },
+			}),
+		);
+		const promise = ops.exec("echo raw", cwd, { onData: () => {} });
+		await settle(child, 0);
+		await expect(promise).resolves.toEqual({ exitCode: 0 });
+		expect(spawnFn).toHaveBeenCalledExactlyOnceWith("bash", ["-c", "echo raw"], expect.objectContaining({ cwd }));
+		expect(probe).not.toHaveBeenCalled();
+		expect(existsSync).not.toHaveBeenCalled();
+	});
+
+	it("unavailable selection rejects before spawn", async () => {
+		const spawnFn = vi.fn(() => fakeChild() as unknown as ChildProcess);
+		const ops = createSandboxShellOps(options({ mode: "read-only", selected: { runner: "unavailable" }, spawnFn }));
+		await expect(ops.exec("true", cwd, { onData: () => {} })).rejects.toThrowError(SandboxUnavailableError);
+		expect(spawnFn).not.toHaveBeenCalled();
+	});
+
+	it("streams stdout/stderr and preserves a nonzero workload exit code", async () => {
+		const { child, ops } = confinedChild();
+		const chunks: Buffer[] = [];
+		const promise = ops.exec("work", cwd, { onData: (chunk) => chunks.push(chunk) });
+		child.stdout.write("out");
+		child.stderr.write("err");
+		await settle(child, 42);
+		await expect(promise).resolves.toEqual({ exitCode: 42 });
+		expect(chunks.map((chunk) => chunk.toString()).join("")).toBe("outerr");
+	});
+
+	it("sets the same session temp environment in every mode, after caller env", async () => {
+		vi.stubEnv("TMPDIR", "/host/tmpdir");
+		for (const mode of ["read-only", "workspace-write", "danger-full-access"] as const) {
+			const { child, ops, spawnFn } = confinedChild(mode);
+			const promise = ops.exec("true", cwd, {
+				onData: () => {},
+				env: { TMP: "/caller/tmp", TEMP: "/caller/temp", KEEP: "yes" },
+			});
+			await settle(child, 0);
+			await promise;
+			const spawnOptions = spawnFn.mock.calls[0]?.[2];
+			expect(spawnOptions?.env, mode).toMatchObject({
+				TMPDIR: tempRoot,
+				TMP: tempRoot,
+				TEMP: tempRoot,
+				KEEP: "yes",
+			});
+		}
+	});
+
+	it("labels a denial without changing the workload exit code", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const chunks: Buffer[] = [];
+		const promise = ops.exec("touch /etc/x", cwd, { onData: (chunk) => chunks.push(chunk) });
+		child.stderr.write("touch: Permission denied");
+		await settle(child, 1);
+		await expect(promise).resolves.toEqual({ exitCode: 1 });
+		expect(onDenial).toHaveBeenCalledOnce();
+		const output = chunks.map((chunk) => chunk.toString()).join("");
+		expect(output).toContain(sandboxDenialMarker("workspace-write"));
+		expect(output).toContain(escalationHintMarker("command", tempRoot));
+	});
+
+	it("bounds classification to the final 8KiB of stderr", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const promise = ops.exec("old failure", cwd, { onData: () => {} });
+		child.stderr.write(`Permission denied\n${"x".repeat(8192)}`);
+		await settle(child, 1);
+		await expect(promise).resolves.toEqual({ exitCode: 1 });
+		expect(onDenial).not.toHaveBeenCalled();
+	});
+
+	it("classifies 127 before denial and reports only unconfirmed startup", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const promise = ops.exec("not admitted", cwd, { onData: () => {} });
+		child.stderr.write("sandbox-mxc-run: Access is denied during admission");
+		await settle(child, 127);
+		await expect(promise).rejects.toThrowError(SandboxUnavailableError);
+		await expect(promise).rejects.toThrow(/not reliably started/iu);
+		expect(onDenial).not.toHaveBeenCalled();
+	});
+
+	it("classifies 125 before denial without claiming that nothing ran", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const promise = ops.exec("result lost", cwd, { onData: () => {} });
+		child.stderr.write("sandbox-mxc-result-unknown: Permission denied while waiting");
+		await settle(child, 125);
+		let thrown: unknown;
+		try {
+			await promise;
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(SandboxUnavailableError);
+		const message = (thrown as Error).message;
+		expect(message).toMatch(/terminal result.*unknown/iu);
+		expect(message).toMatch(/may have run/iu);
+		expect(message).not.toMatch(/NOT executed|nothing ran|not reliably started/iu);
+		expect(onDenial).not.toHaveBeenCalled();
+	});
+
+	it("uses one outer timeout to kill through the host adapter and rejects timeout:N", async () => {
+		const child = fakeChild();
+		const base = hostFor("linux");
+		const killTree = vi.fn(((target, signal) => base.killTree(target, signal)) satisfies Host["killTree"]);
+		const host = { ...base, killTree };
+		const spawnFn = vi.fn(() => child as unknown as ChildProcess);
+		const ops = createSandboxShellOps(options({ mode: "danger-full-access", host, spawnFn }));
+		await expect(ops.exec("sleep", cwd, { onData: () => {}, timeout: 0.01 })).rejects.toThrow("timeout:0.01");
+		expect(killTree).toHaveBeenCalledExactlyOnceWith(child, "SIGKILL");
+	});
+
+	it("aborts through host killTree and an already-aborted call never spawns", async () => {
+		const child = fakeChild();
+		const base = hostFor("linux");
+		const killTree = vi.fn(((target, signal) => base.killTree(target, signal)) satisfies Host["killTree"]);
+		const spawnFn = vi.fn(() => child as unknown as ChildProcess);
+		const ops = createSandboxShellOps(
+			options({ mode: "danger-full-access", host: { ...base, killTree }, spawnFn }),
+		);
+		const controller = new AbortController();
+		const promise = ops.exec("sleep", cwd, { onData: () => {}, signal: controller.signal });
+		await vi.waitFor(() => expect(spawnFn).toHaveBeenCalledOnce());
+		controller.abort();
+		await expect(promise).rejects.toThrow("aborted");
+		expect(killTree).toHaveBeenCalledExactlyOnceWith(child, "SIGTERM");
+
+		const alreadyAborted = new AbortController();
+		alreadyAborted.abort();
+		await expect(
+			ops.exec("true", cwd, { onData: () => {}, signal: alreadyAborted.signal }),
+		).rejects.toThrow("aborted");
+		expect(spawnFn).toHaveBeenCalledOnce();
+	});
+
+	it("preserves an external signal exit as null", async () => {
+		const { child, ops } = confinedChild();
+		const promise = ops.exec("sleep", cwd, { onData: () => {} });
+		await settle(child, null);
+		await expect(promise).resolves.toEqual({ exitCode: null });
+	});
+});
