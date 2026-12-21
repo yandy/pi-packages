@@ -115,7 +115,7 @@ pi install .
 ```
 
 - 目录在第一次实际工具调用时创建。`/permission` 只显示路径，不创建。temp 准备失败会阻止命令或文件写入。
-- 三档模式下的每个模型 shell 命令（包括提权重试）都把 `TMPDIR`、`TMP`、`TEMP` 指向该目录。`read-only` 下目录存在但不可写。宿主自身的 temp 目录对受限命令仍只读，因此硬编码 `/tmp` 或 `%TEMP%` 会被拒绝；应使用 `$TMPDIR` / `mktemp` 或申请提权。
+- 三档模式下的每个模型 shell 命令（包括提权重试）都把 `TMPDIR`、`TMP`、`TEMP` 指向该目录。`read-only` 下目录存在但不可写。在受限模式（`read-only` 与 `workspace-write`）下，覆盖这些变量并不会把写权限授予原始宿主 temp（`/tmp`、宿主原来的 `$TMPDIR`，或 `%TEMP%` 对应的原始 Windows temp 目录）：它只是把命令重定向到会话 temp 根，并不会让原始宿主 temp 本身可写。硬编码的宿主 temp 路径若位于会话 temp 根和其它已授权可写根之外，就会被拒绝，除非 `extraWritableDirs` 条目或其它策略授权覆盖该路径；`danger-full-access` 则绕过 MXC 沙箱限制。应改用被覆盖后的值：POSIX shell 可用 `$TMPDIR` 或 `mktemp`；Windows PowerShell 必须用 `$env:TEMP` 或 `$env:TMPDIR`（`$TMPDIR` 只是普通 PowerShell 变量，`%TEMP%` 也不是 PowerShell 的环境变量展开语法）。
 - `/reload` 保留目录；普通 session shutdown 尽力删除。崩溃残留由位于可写会话目录之外的 pid 标记辅助清扫：pid 已不存在或标记超过 7 天后可被清理。
 - 不自动迁移或搬迁全局缓存。工具提示词要求模型不得通过环境变量或 flag 把缓存/数据目录搬进工作区，除非用户明确要求。
 
