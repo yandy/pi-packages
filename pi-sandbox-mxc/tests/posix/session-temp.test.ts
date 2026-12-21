@@ -22,7 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createSessionTemp, SessionTempError } from "../../src/session-temp";
+import { createSessionTemp, SessionTempError, sessionTempKey } from "../../src/session-temp";
 
 let dir: string;
 /** 注入的基目录：用例开始时尚不存在，由 ensure 创建。 */
@@ -43,21 +43,22 @@ describe("ensure", () => {
 		const st = createSessionTemp({ _baseDir: base });
 		st.ensure("sess-1");
 		expect(modeOf(base)).toBe(0o700);
-		expect(modeOf(join(base, "sess-1"))).toBe(0o700);
+		expect(modeOf(join(base, sessionTempKey("sess-1")))).toBe(0o700);
 	});
 	it("refreshes an existing marker in place without rewriting its content", () => {
 		// 就地 truncate 重写会留下「空标记」窗口：并发清扫方读到空内容即判失效并删掉活跃会话目录。
 		// 把标记设为只读——任何重写都会 EACCES，而 utimes 刷新 mtime 不需要写权限。
 		const st = createSessionTemp({ _baseDir: base });
 		st.ensure("sess-1");
-		const marker = join(base, ".sess-1.pid");
+		const key = sessionTempKey("sess-1");
+		const marker = join(base, `.${key}.pid`);
 		chmodSync(marker, 0o400);
 		const old = new Date(Date.now() - 1000);
 		utimesSync(marker, old, old);
 		expect(() => st.ensure("sess-1")).not.toThrow();
 		expect(statSync(marker).mtimeMs).toBeGreaterThan(old.getTime());
 		expect(readFileSync(marker, "utf-8")).toBe(String(process.pid));
-		expect(entriesOf(base)).toEqual([".sess-1.pid", "sess-1"]); // 没有遗留的临时文件
+		expect(entriesOf(base)).toEqual([`.${key}.pid`, key].sort()); // 没有遗留的临时文件
 	});
 });
 

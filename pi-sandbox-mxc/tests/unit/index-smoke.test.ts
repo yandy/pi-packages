@@ -15,7 +15,7 @@ import { getEscalationBroker, resetEscalationBrokerForTests } from "../../src/es
 import { hostFor } from "../../src/host";
 import { processPermissionState } from "../../src/permission";
 import { resetProactiveEscalationLimiterForTests } from "../../src/proactive-escalation-limiter";
-import { createSessionTemp } from "../../src/session-temp";
+import { createSessionTemp, sessionTempKey } from "../../src/session-temp";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
 
 let dir: string;
@@ -266,7 +266,7 @@ describe("session shutdown", () => {
 		first.hooks.session_start({ type: "session_start" }, parentCtx("reload-session"));
 		getEscalationBroker().linkChild("child-1", "reload-session");
 		const root = firstTemp.ensure("reload-session");
-		const marker = join(base, ".reload-session.pid");
+		const marker = join(base, `.${sessionTempKey("reload-session")}.pid`);
 		writeFileSync(join(root, "keep.txt"), "ok");
 		first.hooks.session_shutdown({ type: "session_shutdown", reason: "reload" }, {});
 		expect(readFileSync(join(root, "keep.txt"), "utf-8")).toBe("ok");
@@ -281,6 +281,42 @@ describe("session shutdown", () => {
 		second.hooks.session_shutdown({ type: "session_shutdown", reason: "quit" }, {});
 		expect(existsSync(root)).toBe(false);
 		expect(existsSync(marker)).toBe(false);
+	});
+
+	it("does not let a colliding ordinary session adopt or delete the reloaded session's temp", () => {
+		const base = join(dir, "session-temp-collision");
+		const sessionA = "a/b";
+		const sessionB = "a\\b";
+		const firstTemp = createSessionTemp({ _baseDir: base, _uid: null });
+		const first = makeFakePi();
+		createSandboxMxcExtension(first.fakePi as never, { host: hostFor("linux"), sessionTemp: firstTemp });
+		first.hooks.session_start({ type: "session_start" }, parentCtx(sessionA));
+		const rootA = firstTemp.ensure(sessionA);
+		const markerA = join(base, `.${sessionTempKey(sessionA)}.pid`);
+		writeFileSync(join(rootA, "active.txt"), "session A");
+		first.hooks.session_shutdown({ type: "session_shutdown", reason: "reload" }, {});
+
+		const replacementTemp = createSessionTemp({ _baseDir: base, _uid: null });
+		const replacement = makeFakePi();
+		createSandboxMxcExtension(replacement.fakePi as never, {
+			host: hostFor("linux"),
+			sessionTemp: replacementTemp,
+		});
+		replacement.hooks.session_start({ type: "session_start", reason: "reload" }, parentCtx(sessionA));
+
+		const otherTemp = createSessionTemp({ _baseDir: base, _uid: null });
+		const other = makeFakePi();
+		createSandboxMxcExtension(other.fakePi as never, { host: hostFor("linux"), sessionTemp: otherTemp });
+		other.hooks.session_start({ type: "session_start" }, parentCtx(sessionB));
+		other.hooks.session_shutdown({ type: "session_shutdown", reason: "quit" }, {});
+
+		const payload = existsSync(join(rootA, "active.txt")) ? readFileSync(join(rootA, "active.txt"), "utf-8") : null;
+		const markerSurvives = existsSync(markerA);
+		replacement.hooks.session_shutdown({ type: "session_shutdown", reason: "quit" }, {});
+		expect(payload).toBe("session A");
+		expect(markerSurvives).toBe(true);
+		expect(existsSync(rootA)).toBe(false);
+		expect(existsSync(markerA)).toBe(false);
 	});
 
 	it("does not let a stale reload owner delete the replacement owner's active temp", () => {
@@ -299,7 +335,7 @@ describe("session shutdown", () => {
 		second.hooks.session_start({ type: "session_start", reason: "reload" }, parentCtx("reload-session"));
 		first.hooks.session_shutdown({ type: "session_shutdown", reason: "quit" }, {});
 		expect(readFileSync(join(root, "active.txt"), "utf-8")).toBe("new owner");
-		expect(existsSync(join(base, ".reload-session.pid"))).toBe(true);
+		expect(existsSync(join(base, `.${sessionTempKey("reload-session")}.pid`))).toBe(true);
 
 		second.hooks.session_shutdown({ type: "session_shutdown", reason: "quit" }, {});
 		expect(existsSync(root)).toBe(false);

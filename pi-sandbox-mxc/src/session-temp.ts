@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	lstatSync,
@@ -52,13 +53,16 @@ export class SessionTempError extends Error {
 }
 
 /**
- * 会话目录名：会话 id 中 `[^\w.-]` 折叠为 `_` 并截断到 100 字符；拿不到会话 id 时为 `process-<pid>`。
+ * 会话目录名：可读前缀将会话 id 中 `[^\w.-]` 折叠为 `_` 并截断到 100 字符，再附完整原始
+ * session id 的 SHA-256，避免清洗或截断让不同会话共用目录；拿不到会话 id 时为 `process-<pid>`。
  * 结果永不以点开头：点开头的名字是标记（`.<key>.pid`）与清扫忽略项的命名空间。
  */
 export function sessionTempKey(sessionId: string | null, pid: number = process.pid): string {
 	if (sessionId === null) return `process-${pid}`;
-	const key = sessionId.replace(/[^\w.-]+/g, "_").slice(0, 100);
-	return key.replace(/^\.+/, (dots) => "_".repeat(dots.length)) || "session";
+	const readable = sessionId.replace(/[^\w.-]+/g, "_").slice(0, 100);
+	const prefix = readable.replace(/^\.+/, (dots) => "_".repeat(dots.length)) || "session";
+	const digest = createHash("sha256").update(sessionId, "utf16le").digest("hex");
+	return `${prefix}-${digest}`;
 }
 
 /** 基目录：跟随 pi 进程的 os.tmpdir()（内存盘还是磁盘沿用宿主的 temp 策略）；布局约定来自宿主适配器。 */
@@ -133,6 +137,7 @@ function readPid(marker: string): number | undefined {
 interface SessionTempOwnershipRecord {
 	readonly baseDir: string;
 	readonly key: string;
+	readonly sessionId: string | null;
 	readonly owner: object;
 }
 
@@ -146,7 +151,7 @@ function readOwnershipStore(): SessionTempOwnershipStore | undefined {
 	return value instanceof Map ? (value as SessionTempOwnershipStore) : undefined;
 }
 
-function ownershipFor(
+function ownershipAt(
 	store: SessionTempOwnershipStore,
 	baseDir: string,
 	key: string,
@@ -156,6 +161,7 @@ function ownershipFor(
 		record === undefined ||
 		record.baseDir !== baseDir ||
 		record.key !== key ||
+		(typeof record.sessionId !== "string" && record.sessionId !== null) ||
 		typeof record.owner !== "object" ||
 		record.owner === null
 	) {
@@ -164,8 +170,18 @@ function ownershipFor(
 	return record;
 }
 
+function ownershipFor(
+	store: SessionTempOwnershipStore,
+	baseDir: string,
+	key: string,
+	sessionId: string | null,
+): SessionTempOwnershipRecord | undefined {
+	const record = ownershipAt(store, baseDir, key);
+	return record?.sessionId === sessionId ? record : undefined;
+}
+
 /**
- * 每个扩展实例（每个会话）一个：`created` 只记本实例 ensure 或安全接管的键。
+ * 每个扩展实例（每个会话）一个：`created` 只记本实例 ensure 或安全接管的键与原始会话身份。
  * reload 通过本包 globalThis 槽位移交所有权；stale owner 与全局记录里的路径都无权触发删除。
  */
 export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
@@ -173,7 +189,7 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 	const isAlive = deps._isAlive ?? defaultIsAlive;
 	const now = deps._now ?? Date.now;
 	const uid = deps._uid === undefined ? detectHost().uid : deps._uid;
-	const created = new Set<string>();
+	const created = new Map<string, string | null>();
 	const owner = {};
 	let retired = false;
 	let swept = false;
@@ -303,26 +319,28 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 		}
 	}
 
-	function setOwnership(store: SessionTempOwnershipStore, key: string): void {
+	function setOwnership(store: SessionTempOwnershipStore, key: string, sessionId: string | null): void {
 		let sessions = store.get(baseDir);
 		if (sessions === undefined) {
 			sessions = new Map();
 			store.set(baseDir, sessions);
 		}
-		sessions.set(key, { baseDir, key, owner });
+		sessions.set(key, { baseDir, key, sessionId, owner });
 	}
 
 	/** 首次工具调用也能接管 reload 遗留记录，即使 session_start 的会话 id 不可得。 */
-	function claimRetained(key: string): void {
+	function claimRetained(key: string, sessionId: string | null): void {
 		const store = readOwnershipStore();
-		if (store !== undefined && ownershipFor(store, baseDir, key) !== undefined) setOwnership(store, key);
+		if (store !== undefined && ownershipFor(store, baseDir, key, sessionId) !== undefined) {
+			setOwnership(store, key, sessionId);
+		}
 	}
 
 	function adopt(sessionId: string | null): void {
 		const store = readOwnershipStore();
 		if (store === undefined) return;
 		const key = sessionTempKey(sessionId);
-		if (ownershipFor(store, baseDir, key) === undefined) return;
+		if (ownershipFor(store, baseDir, key, sessionId) === undefined) return;
 		const root = rootOf(key);
 		const marker = markerOf(key);
 		try {
@@ -334,8 +352,8 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 		} catch {
 			return;
 		}
-		setOwnership(store, key);
-		created.add(key);
+		setOwnership(store, key, sessionId);
+		created.set(key, sessionId);
 	}
 
 	function retain(): void {
@@ -347,10 +365,12 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 		if (existing === undefined) {
 			(globalThis as Record<symbol, unknown>)[SESSION_TEMP_OWNERSHIP_KEY] = store;
 		}
-		for (const key of created) {
-			const record = ownershipFor(store, baseDir, key);
-			// 迟到的 retain 不得抢回已由 replacement 取得的所有权。
-			if (record === undefined || record.owner === owner) setOwnership(store, key);
+		for (const [key, sessionId] of created) {
+			const record = ownershipAt(store, baseDir, key);
+			// 迟到的 retain 不得抢回已由 replacement 取得的所有权，也不能改写原始会话身份。
+			if (record === undefined || (record.owner === owner && record.sessionId === sessionId)) {
+				setOwnership(store, key, sessionId);
+			}
 		}
 	}
 
@@ -379,8 +399,8 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 			// 标记随本进程退出后的下一次清扫一起消失。
 			writeMarker(markerOf(key), rootOf(key));
 			ensureDir(rootOf(key));
-			claimRetained(key);
-			created.add(key);
+			claimRetained(key, sessionId);
+			created.set(key, sessionId);
 			return rootOf(key);
 		},
 		dispose() {
@@ -389,9 +409,9 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 				return;
 			}
 			const store = readOwnershipStore();
-			for (const key of created) {
-				const record = store === undefined ? undefined : ownershipFor(store, baseDir, key);
-				if (record !== undefined && record.owner !== owner) continue;
+			for (const [key, sessionId] of created) {
+				const record = store === undefined ? undefined : ownershipAt(store, baseDir, key);
+				if (record !== undefined && (record.owner !== owner || record.sessionId !== sessionId)) continue;
 				remove(markerOf(key));
 				remove(rootOf(key));
 				if (record !== undefined) forgetOwnership(store, key);

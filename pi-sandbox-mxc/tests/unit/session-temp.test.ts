@@ -38,6 +38,11 @@ afterEach(() => {
 });
 
 const entriesOf = (path: string) => readdirSync(path).sort();
+const sessionEntries = (...sessionIds: string[]) =>
+	sessionIds.flatMap((sessionId) => {
+		const key = sessionTempKey(sessionId);
+		return [`.${key}.pid`, key];
+	}).sort();
 
 /** 摆一个既有会话目录，可带 pid 标记与标记年龄。 */
 function plant(key: string, options: { pid?: number; ageMs?: number } = {}): void {
@@ -53,19 +58,24 @@ function plant(key: string, options: { pid?: number; ageMs?: number } = {}): voi
 }
 
 describe("sessionTempKey", () => {
-	it("keeps word characters, dots and dashes and folds everything else into _", () => {
-		expect(sessionTempKey("01a23702-55dd_7692.bf4e", 1)).toBe("01a23702-55dd_7692.bf4e");
-		expect(sessionTempKey("a/b\\c:d e/f", 1)).toBe("a_b_c_d_e_f");
+	it("keeps a readable sanitized prefix and appends a hash of the full raw id", () => {
+		expect(sessionTempKey("01a23702-55dd_7692.bf4e", 1)).toMatch(
+			/^01a23702-55dd_7692\.bf4e-[0-9a-f]{64}$/u,
+		);
+		expect(sessionTempKey("a/b\\c:d e/f", 1)).toMatch(/^a_b_c_d_e_f-[0-9a-f]{64}$/u);
+		expect(sessionTempKey("a/b", 1)).not.toBe(sessionTempKey("a\\b", 1));
 	});
-	it("caps the key at 100 characters", () => {
-		expect(sessionTempKey("x".repeat(300), 1)).toHaveLength(100);
+	it("caps the readable prefix at 100 characters before appending the full SHA-256", () => {
+		const key = sessionTempKey("x".repeat(300), 1);
+		expect(key.slice(0, 100)).toBe("x".repeat(100));
+		expect(key.slice(100)).toMatch(/^-[0-9a-f]{64}$/u);
 	});
 	it("falls back to process-<pid> without a session id", () => {
 		expect(sessionTempKey(null, 4242)).toBe("process-4242");
 	});
 	it("never yields a key that starts with a dot (the marker namespace stays separate)", () => {
-		expect(sessionTempKey(".hidden", 1)).toBe("_hidden");
-		expect(sessionTempKey("///", 1)).toBe("_");
+		expect(sessionTempKey(".hidden", 1)).toMatch(/^_hidden-[0-9a-f]{64}$/u);
+		expect(sessionTempKey("///", 1)).toMatch(/^_[-][0-9a-f]{64}$/u);
 	});
 });
 
@@ -89,7 +99,7 @@ describe("sessionTempEnv", () => {
 describe("path", () => {
 	it("derives <base>/<key> without touching the filesystem", () => {
 		const st = createSessionTemp({ _baseDir: base });
-		expect(st.path("sess-1")).toBe(join(base, "sess-1"));
+		expect(st.path("sess-1")).toBe(join(base, sessionTempKey("sess-1")));
 		expect(st.path(null)).toBe(join(base, `process-${process.pid}`));
 		expect(existsSync(base)).toBe(false);
 	});
@@ -98,22 +108,23 @@ describe("path", () => {
 describe("ensure", () => {
 	it("creates the base dir and the session dir, with the pid marker as a sibling of the dir", () => {
 		const st = createSessionTemp({ _baseDir: base });
-		expect(st.ensure("sess-1")).toBe(join(base, "sess-1"));
+		const key = sessionTempKey("sess-1");
+		expect(st.ensure("sess-1")).toBe(join(base, key));
 		expect(lstatSync(base).isDirectory() && !lstatSync(base).isSymbolicLink()).toBe(true);
-		expect(lstatSync(join(base, "sess-1")).isDirectory()).toBe(true);
-		expect(readFileSync(join(base, ".sess-1.pid"), "utf-8")).toBe(String(process.pid));
-		expect(existsSync(join(base, "sess-1", ".sess-1.pid"))).toBe(false);
-		expect(entriesOf(base)).toEqual([".sess-1.pid", "sess-1"]);
+		expect(lstatSync(join(base, key)).isDirectory()).toBe(true);
+		expect(readFileSync(join(base, `.${key}.pid`), "utf-8")).toBe(String(process.pid));
+		expect(existsSync(join(base, key, `.${key}.pid`))).toBe(false);
+		expect(entriesOf(base)).toEqual(sessionEntries("sess-1"));
 	});
 	it("is idempotent and refreshes the marker mtime on every call", () => {
 		const st = createSessionTemp({ _baseDir: base });
 		st.ensure("sess-1");
-		const marker = join(base, ".sess-1.pid");
+		const marker = join(base, `.${sessionTempKey("sess-1")}.pid`);
 		const old = new Date(Date.now() - SESSION_TEMP_MAX_AGE_MS - 1000);
 		utimesSync(marker, old, old);
 		st.ensure("sess-1");
 		expect(statSync(marker).mtimeMs).toBeGreaterThan(old.getTime());
-		expect(entriesOf(base)).toEqual([".sess-1.pid", "sess-1"]);
+		expect(entriesOf(base)).toEqual(sessionEntries("sess-1"));
 	});
 	it("re-creates a session dir the confined command deleted", () => {
 		const st = createSessionTemp({ _baseDir: base });
@@ -121,6 +132,20 @@ describe("ensure", () => {
 		rmSync(root, { recursive: true, force: true });
 		expect(st.ensure("sess-1")).toBe(root);
 		expect(lstatSync(root).isDirectory()).toBe(true);
+	});
+	it("gives raw session ids with the same sanitized prefix distinct roots and cleanup ownership", () => {
+		const first = createSessionTemp({ _baseDir: base });
+		const second = createSessionTemp({ _baseDir: base });
+		const rootA = first.ensure("a/b");
+		writeFileSync(join(rootA, "active.txt"), "session A");
+		const rootB = second.ensure("a\\b");
+
+		expect(rootB).not.toBe(rootA);
+		second.dispose();
+		expect(readFileSync(join(rootA, "active.txt"), "utf-8")).toBe("session A");
+		expect(existsSync(rootB)).toBe(false);
+		first.dispose();
+		expect(existsSync(rootA)).toBe(false);
 	});
 });
 
@@ -149,7 +174,7 @@ describe("reload retention and namespace isolation", () => {
 
 		expect(existsSync(join(sandboxBase, "old"))).toBe(true);
 		expect(existsSync(join(sandboxBase, ".old.pid"))).toBe(true);
-		expect(existsSync(join(mxcBase, "live"))).toBe(true);
+		expect(existsSync(join(mxcBase, sessionTempKey("live")))).toBe(true);
 		st.dispose();
 	});
 });
@@ -179,13 +204,13 @@ describe("sweep on the first ensure of an instance", () => {
 		plant("dead", { pid: 999_999 });
 		const st = createSessionTemp({ _baseDir: base, _isAlive: () => false });
 		st.ensure("live");
-		expect(entriesOf(base)).toEqual([".live.pid", "live"]);
+		expect(entriesOf(base)).toEqual(sessionEntries("live"));
 	});
 	it("keeps a live session whose marker is fresh", () => {
 		mkdirSync(base);
 		plant("alive", { pid: process.pid });
 		createSessionTemp({ _baseDir: base, _isAlive: () => true }).ensure("live");
-		expect(entriesOf(base)).toEqual([".alive.pid", ".live.pid", "alive", "live"]);
+		expect(entriesOf(base)).toEqual([".alive.pid", "alive", ...sessionEntries("live")].sort());
 	});
 	it("removes a live session whose marker is older than 7 days", () => {
 		mkdirSync(base);
@@ -201,13 +226,13 @@ describe("sweep on the first ensure of an instance", () => {
 		mkdirSync(join(base, "nomarker"));
 		writeFileSync(join(base, ".orphan.pid"), "not-a-pid");
 		createSessionTemp({ _baseDir: base }).ensure("live");
-		expect(entriesOf(base)).toEqual([".live.pid", "live"]);
+		expect(entriesOf(base)).toEqual(sessionEntries("live"));
 	});
 	it("keeps a fresh live marker whose dir does not exist yet (another process mid-creation)", () => {
 		mkdirSync(base);
 		writeFileSync(join(base, ".starting.pid"), String(process.pid));
 		createSessionTemp({ _baseDir: base }).ensure("live");
-		expect(entriesOf(base)).toEqual([".live.pid", ".starting.pid", "live"]);
+		expect(entriesOf(base)).toEqual([".starting.pid", ...sessionEntries("live")].sort());
 	});
 	it("sweeps once per instance: a session that dies later is kept until the next instance", () => {
 		let alive = true;
@@ -224,11 +249,11 @@ describe("sweep on the first ensure of an instance", () => {
 	it("a new process adopting a dead session's dir replaces its marker and leaves no staging file", () => {
 		mkdirSync(base);
 		// 重启后旧 pid 被另一个活进程复用：清扫不会碰它，由 ensure 原子替换标记后接管。
-		plant("adopted", { pid: process.ppid });
+		plant(sessionTempKey("adopted"), { pid: process.ppid });
 		createSessionTemp({ _baseDir: base }).ensure("adopted");
-		expect(readFileSync(join(base, ".adopted.pid"), "utf-8")).toBe(String(process.pid));
-		expect(existsSync(join(base, "adopted", "f.txt"))).toBe(true);
-		expect(entriesOf(base)).toEqual([".adopted.pid", "adopted"]);
+		expect(readFileSync(join(base, `.${sessionTempKey("adopted")}.pid`), "utf-8")).toBe(String(process.pid));
+		expect(existsSync(join(base, sessionTempKey("adopted"), "f.txt"))).toBe(true);
+		expect(entriesOf(base)).toEqual(sessionEntries("adopted"));
 	});
 	it("sweeps staging files left by a dead process and keeps a live one's", () => {
 		mkdirSync(base);
@@ -251,8 +276,8 @@ describe("sweep on the first ensure of an instance", () => {
 describe("fail-closed", () => {
 	it("does not rewrite an existing marker in place when atomic rename fails", async () => {
 		mkdirSync(base);
-		plant("taken", { pid: 4242 });
-		const marker = join(base, ".taken.pid");
+		plant(sessionTempKey("taken"), { pid: 4242 });
+		const marker = join(base, `.${sessionTempKey("taken")}.pid`);
 		const markerMtime = statSync(marker).mtimeMs;
 		vi.resetModules();
 		vi.doMock("node:fs", async (importOriginal) => {
@@ -274,9 +299,9 @@ describe("fail-closed", () => {
 			expect(() => st.ensure("taken")).toThrow(RenameFailureError);
 			expect(readFileSync(marker, "utf-8")).toBe("4242");
 			expect(statSync(marker).mtimeMs).toBe(markerMtime);
-			expect(readFileSync(join(base, "taken", "f.txt"), "utf-8")).toBe("x");
+			expect(readFileSync(join(base, sessionTempKey("taken"), "f.txt"), "utf-8")).toBe("x");
 			expect(existsSync(`${marker}.${process.pid}.tmp`)).toBe(false);
-			expect(entriesOf(base)).toEqual([".taken.pid", "taken"]);
+			expect(entriesOf(base)).toEqual(sessionEntries("taken"));
 		} finally {
 			vi.doUnmock("node:fs");
 			vi.resetModules();
@@ -380,6 +405,6 @@ describe("concurrent sweep vs ensure", () => {
 		if (workerError !== undefined) throw workerError;
 		expect(sweeps).toBeGreaterThan(0);
 		expect(result, result?.error).toEqual({ ok: true });
-		expect(existsSync(join(base, "a", "payload.txt"))).toBe(true);
+		expect(existsSync(join(base, sessionTempKey("a"), "payload.txt"))).toBe(true);
 	}, 60_000);
 });
