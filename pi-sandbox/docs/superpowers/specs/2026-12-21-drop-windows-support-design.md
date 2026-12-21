@@ -109,7 +109,7 @@ factory 在任何配置读取、temp 创建、runner 探测和工具注册之前
 - `src/config.ts`：保留 toolStorage ignored-warning 查询与 `LoadSandboxConfigDeps.platform` 通用注入，`getSandboxConfig({ platform })` 调用签名不变。只删除 Windows 专属测试与 `~\` home 展开（后者在路径清理任务中处理）。`resolveWorkspaceConfig` 的 platform 同样保留。
 - `src/fence.ts`：删除驱动器相对路径与大小写不敏感 containment 特判；保留 inode/device 身份未知、精度丢失等通用 fail-closed 防护。
 - `src/session-temp.ts`：只清理 Windows 布局注释；rename/删除重试等通用容错保留。
-- `src/tool-storage/`：`ToolStoragePlatform` 去掉 `win32`；删除 AppData、PATHEXT/大小写环境探测、`.cmd` / `.ps1` / `gradlew.bat` / `mvnw.cmd` / `Scripts` 等 Windows 入口与 pnpm Windows lock root。Linux/macOS 检测、override、materialize 与 containment 不变；保留 `detect.ts` 现有的 platform 类型断言，不新增映射分支。
+- `src/tool-storage/`：`ToolStoragePlatform` 保持通用 `NodeJS.Platform`，不做平台字面量收窄；删除 AppData、PATHEXT/大小写环境探测、`.cmd` / `.ps1` / `gradlew.bat` / `mvnw.cmd` / `Scripts` 等 Windows 入口与 pnpm Windows lock root。Linux/macOS 检测、override、materialize 与 containment 不变；没有缓存目录约定的平台返回空根而不是抛错。保留 `detect.ts` 现有的 platform 类型断言，不新增映射分支。
 - `package.json`：description 去掉 `windows-acl`；`files` 去掉 `resources/`；删除 `koffi`；保留 `@deepseek-ai/node-addon-system`。
 - `tsconfig.json`：删除 `allowJs` / `checkJs` 与 `src/win32/**/*.js` include。
 - `vitest.config.ts`：删除 `tests/win32/**` 排除项；保留 Windows 本机排除 `tests/posix/**`。

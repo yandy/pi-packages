@@ -84,13 +84,13 @@ export default defineConfig({
 | 目录 | 放什么 | 平台过滤 |
 |---|---|---|
 | `tests/` | 跨平台：纯逻辑、注入宿主适配器或依赖的用例（pi-sandbox 的跨平台用例放在它的 `tests/unit/` 下） | 两个平台都跑 |
-| `tests/win32/` | 只有 Windows 才有意义：真实入口进程（spawn `runner.js` / `release.js`）、真实 Win32 API 与 ACL 改写、win32 路径 / 分隔符语义、真机 e2e | 非 Windows 上整目录排除 |
+| `tests/win32/` | 只有 Windows 才有意义：真实 Windows 进程与系统 API、ACL/WinRT 等系统行为、win32 路径 / 分隔符语义、真机 e2e（如 pi-shared、pi-notify） | 非 Windows 上整目录排除 |
 | `tests/posix/` | 只有 POSIX 才成立：`symlink`、`chmod` 权限位、可执行位与 `XDG_RUNTIME_DIR` 语义 | Windows 上整目录排除 |
-| `tests/fixtures/` | 共享夹具（假 ACL 绑定表、PowerShell 解析、按宿主选择 symlink 或 junction 的目录链接） | — |
+| `tests/fixtures/` | 共享夹具（按各包需要提供进程、脚本、目录链接或平台数据构造器） | — |
 
 规则：一个文件的平台假设必须能由它所在目录单独回答；新增平台相关用例时把文件放进对应目录，而不是加 `skipIf`。全部 `tests/**` 里已没有任何按平台跳过的用例；仅存的 `skipIf` 都只对应与平台无关的环境条件（`process.getuid?.() === 0`、confinement runner 不可用、Bun 运行时）。
 
-反例（2026-12，pi-sandbox #327）：一条入口用例留在跨平台文件里、只靠 `it.skipIf` 之外的写法自保，ubuntu 上真的 spawn 了 `release.js`；该入口先解析 Win32 绑定表，非 Windows 上只往 stderr 写签名行、stdout 为空，`JSON.parse("")` 抛错——只有 CI 的 Linux 腿会红，本机 Windows 永远看不到。
+反例：平台专属的独立入口不能被跨平台测试文件直接 import 或 spawn；否则另一平台 CI 会在模块解析、进程启动或输出解析阶段失败。这类用例应放进对应平台目录，跨平台文件只测试通用逻辑与注入后的适配器行为。
 
 覆盖另一平台的分支靠**注入适配器**，不靠改写 `process.platform`：向入口注入宿主适配器（`host: hostFor("win32")`、`createSandboxExtension(pi, { host })`、`loadSandboxConfig({ platform })`），后端链用 `hooks.platform` 覆盖。注入决定的是后端归属与词法路径语义，不改变宿主的真实文件系统：需要另一平台的分支或词法语义的用例放 `tests/`，依赖真实系统行为（ACL、大小写不敏感的文件系统、junction、权限位）的用例放 `tests/win32/`、`tests/posix/`。
 
