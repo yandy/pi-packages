@@ -35,3 +35,65 @@ export interface ContainerRequestInput extends RunnerPolicy {
 	environment: Readonly<Record<string, string | undefined>>;
 	volumeRoots?: readonly string[];
 }
+
+export type SandboxEnforcement = "full" | "partial";
+
+/** A single host has exactly one MXC candidate; there is no alternate runner. */
+export type SelectedRunner =
+	| { readonly runner: Backend; readonly enforcement: SandboxEnforcement }
+	| { readonly runner: "unavailable" };
+
+export interface ExtraRootCapability {
+	readonly toolStorage: boolean;
+	readonly configuredDirs: boolean;
+}
+
+export interface RunnerFailureRule {
+	readonly allowedExitCodes?: readonly number[];
+	readonly fatalSignatures: readonly string[];
+	readonly informationalLines?: readonly string[];
+}
+
+/** Strictly projected, safe output from the standalone host/request probe. */
+export interface MxcProbeVerdict {
+	readonly usable: boolean;
+	readonly detail?: string;
+}
+
+export interface MxcNodeRuntimeVersionFacts {
+	readonly node?: string;
+	readonly bun?: string;
+}
+
+/** Test seams for helper resolution and the synchronous child-process probe boundary. */
+export interface BackendHooks {
+	readonly platform?: NodeJS.Platform;
+	readonly nodeExecutable?: string;
+	readonly runnerPath?: string;
+	readonly probePath?: string;
+	readonly runtimeVersions?: MxcNodeRuntimeVersionFacts;
+	readonly existsSync?: (path: string) => boolean;
+	readonly probe?: (backend: Backend, timeoutMs: number) => MxcProbeVerdict;
+	readonly spawnSync?: typeof import("node:child_process").spawnSync;
+}
+
+export type BackendPreparation =
+	| { readonly ok: true; readonly argvPrefix: (policy: RunnerPolicy) => string[] }
+	| { readonly ok: false; readonly detail: string };
+
+/** Mechanism facts plus the two generic runtime operations used by selection and confinement. */
+export interface PlatformBackend {
+	readonly kind: Backend;
+	readonly platforms: readonly NodeJS.Platform[];
+	readonly enforcement: SandboxEnforcement;
+	readonly supportsProjectConfig: boolean;
+	readonly processExtraRoots: ExtraRootCapability;
+	readonly fenceExtraRoots: ExtraRootCapability;
+	readonly denialSignatures: readonly string[];
+	readonly failureRules: readonly RunnerFailureRule[];
+	readonly discoversGpuDevices: boolean;
+	readonly toolStorageStatusLine?: string;
+	readonly toolStorageIgnoredWarning?: string;
+	prepare(hooks: BackendHooks): BackendPreparation;
+	probe(hooks: BackendHooks, timeoutMs: number): SandboxEnforcement | "unusable";
+}

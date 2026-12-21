@@ -1,0 +1,290 @@
+import { describe, expect, it, vi } from "vitest";
+import { mxcRunnerMain, parseMxcArgs, prepareProtectedRoot } from "../../../src/runtime/mxc-runner.js";
+
+const WINDOWS_ENV = {
+	SystemRoot: "C:\\Windows",
+	localappdata: "C:\\Users\\test\\AppData\\Local",
+	SystemDrive: "C:",
+	PRIVATE_VALUE: "environment-secret",
+};
+
+function windowsArgs(extra: string[] = [], command = ["node.exe", "-e", "0"]) {
+	return [
+		"--backend", "processcontainer",
+		"--workspace", "C:\\work",
+		"--temp", "D:\\Temp\\session",
+		"--mode", "workspace-write",
+		...extra,
+		"--", ...command,
+	];
+}
+
+function linuxArgs(command = ["node", "-e", "0"]) {
+	return [
+		"--backend", "bubblewrap",
+		"--workspace", "/work",
+		"--temp", "/tmp/session",
+		"--mode", "workspace-write",
+		"--", ...command,
+	];
+}
+
+function makeDeps(overrides: {
+	spawnError?: unknown;
+	waitError?: unknown;
+	waitResult?: unknown;
+	prepareError?: unknown;
+	importError?: unknown;
+	requestProbeResult?: { error?: NodeJS.ErrnoException; status: number | null; stdout: string };
+} = {}) {
+	const calls: string[] = [];
+	const stderr = { write: vi.fn(() => true) };
+	const child = {
+		wait: vi.fn(async () => {
+			calls.push("wait");
+			if (overrides.waitError !== undefined) throw overrides.waitError;
+			return overrides.waitResult ?? { exitCode: 23, timedOut: false };
+		}),
+		dispose: vi.fn(() => { calls.push("dispose"); }),
+	};
+	const sdk = {
+		spawnWithExtendedOptions: vi.fn(async () => {
+			calls.push("spawn");
+			if (overrides.spawnError !== undefined) throw overrides.spawnError;
+			return child;
+		}),
+	};
+	const requestProbeSpawn = vi.fn((_program: string, _args: string[], _options: { input: string }) => {
+		calls.push("request-probe");
+		return overrides.requestProbeResult ?? {
+			status: 0,
+			stdout: `${JSON.stringify({
+				available: true,
+				backend: "processcontainer",
+				request: true,
+				tier: "base-container",
+				denyPaths: true,
+			})}\n`,
+		};
+	});
+	const deps = {
+		cwd: "C:\\work\\nested",
+		environment: WINDOWS_ENV,
+		listVolumeRoots: vi.fn(() => {
+			calls.push("volumes");
+			return ["C:\\"];
+		}),
+		validateDirectory: vi.fn(),
+		prepareProtectedRoot: vi.fn((root: { lexicalPath: string; canonicalPath: string }) => {
+			calls.push("prepare");
+			if (overrides.prepareError !== undefined) throw overrides.prepareError;
+			return root;
+		}),
+		importSdk: vi.fn(async () => {
+			calls.push("import");
+			if (overrides.importError !== undefined) throw overrides.importError;
+			return sdk;
+		}),
+		probePath: "C:\\pkg\\mxc-probe.js",
+		spawnSync: requestProbeSpawn,
+		stderr,
+	};
+	return { calls, child, sdk, requestProbeSpawn, stderr, deps };
+}
+
+describe("MXC runner argv", () => {
+	it("parses all flags and preserves every command token after -- verbatim", () => {
+		const command = ["node.exe", "--backend", "child-value", "--", "literal"];
+		expect(parseMxcArgs(windowsArgs([
+			"--writable", "E:\\one",
+			"--writable", "F:\\two",
+			"--protected", "C:\\work\\.pi",
+			"--protected-canonical", "D:\\real-config",
+			"--probe-timeout", "1234",
+		], command))).toEqual({
+			backend: "processcontainer",
+			workspace: "C:\\work",
+			temp: "D:\\Temp\\session",
+			mode: "workspace-write",
+			writables: ["E:\\one", "F:\\two"],
+			protectedRoot: { lexicalPath: "C:\\work\\.pi", canonicalPath: "D:\\real-config" },
+			probeTimeoutMs: 1234,
+			command,
+		});
+	});
+
+	it("rejects malformed argv before preparation or SDK import", async () => {
+		const fixture = makeDeps();
+		await expect(mxcRunnerMain(["--workspace"], fixture.deps as never)).resolves.toBe(127);
+		expect(fixture.deps.prepareProtectedRoot).not.toHaveBeenCalled();
+		expect(fixture.deps.importSdk).not.toHaveBeenCalled();
+		expect(() => parseMxcArgs(windowsArgs(["--probe-timeout", "0"]))).toThrow(/positive finite number/);
+		expect(() => parseMxcArgs(linuxArgs([]))).toThrow(/missing command/);
+	});
+});
+
+describe("protected-root preparation", () => {
+	it("creates a missing directory and refreshes its canonical path before probing", () => {
+		const mkdir = vi.fn();
+		const lstat = vi.fn(() => ({ isDirectory: () => true, isSymbolicLink: () => false }));
+		const realpath = vi.fn(() => "D:\\fresh-real-config");
+		expect(prepareProtectedRoot(
+			{ lexicalPath: "C:\\work\\.pi", canonicalPath: "C:\\work\\.pi" },
+			{ mkdir, lstat, realpath },
+		)).toEqual({ lexicalPath: "C:\\work\\.pi", canonicalPath: "D:\\fresh-real-config" });
+		expect(mkdir).toHaveBeenCalledWith("C:\\work\\.pi", { recursive: true });
+		expect(lstat).toHaveBeenCalledWith("C:\\work\\.pi");
+		expect(realpath).toHaveBeenCalledWith("C:\\work\\.pi");
+	});
+
+	it("rejects traversal and relative roots before creating anything", () => {
+		const mkdir = vi.fn();
+		const deps = {
+			mkdir,
+			lstat: vi.fn(),
+			realpath: vi.fn(),
+		};
+		expect(() => prepareProtectedRoot({
+			lexicalPath: "C:\\work\\.pi\\..\\outside",
+			canonicalPath: "C:\\work\\outside",
+		}, deps)).toThrow(/must not contain/);
+		expect(() => prepareProtectedRoot({ lexicalPath: "relative/.pi", canonicalPath: "relative/.pi" }, deps)).toThrow(
+			/absolute POSIX path/,
+		);
+		expect(mkdir).not.toHaveBeenCalled();
+	});
+
+	it("keeps a symlink alias and rejects a non-directory object", () => {
+		const root = { lexicalPath: "/work/.pi", canonicalPath: "/work/.pi" };
+		expect(prepareProtectedRoot(root, {
+			mkdir: vi.fn(),
+			lstat: vi.fn(() => ({ isDirectory: () => false, isSymbolicLink: () => true })),
+			realpath: vi.fn(() => "/real/config"),
+		}).canonicalPath).toBe("/real/config");
+		expect(() => prepareProtectedRoot(root, {
+			mkdir: vi.fn(),
+			lstat: vi.fn(() => ({ isDirectory: () => false, isSymbolicLink: () => false })),
+			realpath: vi.fn(),
+		})).toThrow(/not a directory or symlink/);
+	});
+});
+
+describe("MXC single-attempt lifecycle", () => {
+	it("prepares, probes the full request through stdin, inherits stdio, waits, disposes and mirrors exit", async () => {
+		const fixture = makeDeps();
+		const code = await mxcRunnerMain(windowsArgs([
+			"--writable", "E:\\extra",
+			"--protected", "C:\\work\\.pi",
+			"--protected-canonical", "D:\\real-config",
+			"--probe-timeout", "1234",
+		]), fixture.deps as never);
+		expect(code).toBe(23);
+		expect(fixture.calls).toEqual(["prepare", "volumes", "import", "request-probe", "spawn", "wait", "dispose"]);
+		const [request, options] = fixture.sdk.spawnWithExtendedOptions.mock.calls[0];
+		expect(options).toEqual({ stdio: "inherit" });
+		expect(request).toMatchObject({
+			workingDirectory: "C:\\work\\nested",
+			filesystem: {
+				readonlyPaths: ["C:\\", "D:\\", "E:\\"],
+				readwritePaths: ["C:\\work", "D:\\Temp\\session", "E:\\extra"],
+				deniedPaths: ["C:\\work\\.pi", "D:\\real-config"],
+				clearPolicyOnExit: true,
+			},
+		});
+		expect(request).not.toHaveProperty("timeoutMs");
+		const [program, args, spawnOptions] = fixture.requestProbeSpawn.mock.calls[0];
+		expect(program).toBe(process.execPath);
+		expect(args).toEqual(["C:\\pkg\\mxc-probe.js", "--backend", "processcontainer", "--request"]);
+		expect(spawnOptions).toMatchObject({ timeout: 1234, encoding: "utf8", windowsHide: true });
+		expect(JSON.parse(spawnOptions.input)).toEqual(request);
+		expect(args.join(" ")).not.toContain("environment-secret");
+		expect(fixture.stderr.write).not.toHaveBeenCalled();
+	});
+
+	it("runs POSIX without the Windows request probe or drive enumeration", async () => {
+		const fixture = makeDeps();
+		fixture.deps.cwd = "/work";
+		fixture.deps.environment = { PATH: "/usr/bin" };
+		await expect(mxcRunnerMain(linuxArgs(), fixture.deps as never)).resolves.toBe(23);
+		expect(fixture.deps.listVolumeRoots).not.toHaveBeenCalled();
+		expect(fixture.requestProbeSpawn).not.toHaveBeenCalled();
+		expect(fixture.sdk.spawnWithExtendedOptions).toHaveBeenCalledOnce();
+		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("prepares a missing protected root before import/probe and never spawns when it fails", async () => {
+		const fixture = makeDeps({ prepareError: new Error("protected preparation failed") });
+		await expect(mxcRunnerMain(windowsArgs([
+			"--protected", "C:\\work\\.pi",
+			"--protected-canonical", "C:\\work\\.pi",
+		]), fixture.deps as never)).resolves.toBe(127);
+		expect(fixture.calls).toEqual(["prepare"]);
+		expect(fixture.deps.importSdk).not.toHaveBeenCalled();
+		expect(fixture.sdk.spawnWithExtendedOptions).not.toHaveBeenCalled();
+		expect(fixture.stderr.write).toHaveBeenCalledWith(expect.stringMatching(/^sandbox-mxc-run: /));
+	});
+
+	it.each([
+		["timeout", { error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }), status: null, stdout: "" }],
+		["nonzero", { status: 17, stdout: "" }],
+		["empty", { status: 0, stdout: "" }],
+		["malformed", { status: 0, stdout: "not json\n" }],
+		["contradictory", { status: 0, stdout: JSON.stringify({
+			available: true,
+			backend: "processcontainer",
+			request: true,
+			tier: "base-container",
+			denyPaths: false,
+		}) }],
+	] as const)("fails before spawn when request probe is %s", async (_name, requestProbeResult) => {
+		const fixture = makeDeps({ requestProbeResult });
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(127);
+		expect(fixture.sdk.spawnWithExtendedOptions).not.toHaveBeenCalled();
+	});
+
+	it("fails closed on SDK import failure without a spawn attempt", async () => {
+		const fixture = makeDeps({ importError: new Error("SDK missing") });
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(127);
+		expect(fixture.sdk.spawnWithExtendedOptions).not.toHaveBeenCalled();
+	});
+
+	it("never retries after the SDK spawn was attempted", async () => {
+		const fixture = makeDeps({ spawnError: new Error("unknown") });
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(127);
+		expect(fixture.sdk.spawnWithExtendedOptions).toHaveBeenCalledTimes(1);
+		expect(fixture.stderr.write).toHaveBeenCalledWith(expect.stringMatching(/^sandbox-mxc-run: /));
+	});
+
+	it("uses 125 when a started process loses its terminal result", async () => {
+		const fixture = makeDeps({ waitError: new Error("lost") });
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(125);
+		expect(fixture.sdk.spawnWithExtendedOptions).toHaveBeenCalledOnce();
+		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+		expect(fixture.stderr.write).toHaveBeenCalledWith(expect.stringMatching(/^sandbox-mxc-result-unknown: /));
+		expect(fixture.stderr.write).not.toHaveBeenCalledWith(expect.stringContaining("NOT executed"));
+	});
+
+	it("uses 125 for a malformed terminal result and still disposes", async () => {
+		const fixture = makeDeps({ waitResult: { timedOut: false } });
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(125);
+		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("mirrors a nonzero workload exit and does not label it a runner failure", async () => {
+		const fixture = makeDeps({ waitResult: { exitCode: 42, timedOut: false } });
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(42);
+		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+		expect(fixture.stderr.write).not.toHaveBeenCalled();
+	});
+
+	it("keeps environment and native error details out of diagnostics", async () => {
+		const error = Object.assign(new Error("spawn rejected"), { details: { native: "native-detail-secret" } });
+		const fixture = makeDeps({ spawnError: error });
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(127);
+		const diagnostics = fixture.stderr.write.mock.calls.map(([line]) => line).join("");
+		expect(diagnostics).toContain("spawn rejected");
+		expect(diagnostics).not.toContain("native-detail-secret");
+		expect(diagnostics).not.toContain("environment-secret");
+		expect(diagnostics).not.toContain("PRIVATE_VALUE");
+	});
+});
