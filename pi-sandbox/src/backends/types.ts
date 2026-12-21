@@ -6,13 +6,13 @@ import type { ConfinedSandboxMode } from "../policy";
  */
 
 export type SandboxEnforcement = "full" | "partial";
-export type RunnerKind = "bwrap" | "landlock" | "seatbelt" | "windows-acl";
+export type RunnerKind = "bwrap" | "landlock" | "seatbelt" | "windows-mxc" | "windows-acl";
 export type SelectedRunner = { runner: RunnerKind; enforcement: SandboxEnforcement } | { runner: "unavailable" };
 
 /**
  * 额外可写根的授予能力。判定输入有两个：授予面（进程 argv / 围栏）与本包在该面上的策略
- * （按后端声明一次）。windows-acl 两侧都不授予内置工具存储：共享存储上的 Low 完整性标签会沿目录
- * 传播，把沙箱外的可执行文件一起打上标签。
+ * （按后端声明一次）。`toolStorage` 只控制内置工具存储的自动探测/授予；`configuredDirs`
+ * 控制用户显式配置的 `extraWritableDirs`，两者不能互相推导。
  */
 export interface ExtraRootCapability {
 	toolStorage: boolean;
@@ -30,6 +30,8 @@ export interface RunnerPolicy {
 	 * 宿主 /tmp、$TMPDIR、%TEMP% 一律不授予；read-only profile 不读取它。
 	 */
 	tempRoot: string;
+	/** 后端探测与 MXC 请求级 probe 子进程的超时；confine 缺省填入 5000ms。 */
+	probeTimeoutMs: number;
 	/** workspace-write 下额外授予写权限的根；其余模式忽略。 */
 	extraRoots?: readonly string[];
 	/**
@@ -50,6 +52,14 @@ export interface RunnerFailureRule {
 	informationalLines?: readonly string[];
 }
 
+/** MXC 主机能力探测结论；usable 还要求 base-container tier 与 deny-path 能力同时成立。 */
+export interface MxcProbeVerdict {
+	usable: boolean;
+	tier?: string;
+	denyPaths?: boolean;
+	detail?: string;
+}
+
 /** 测试缝：注入平台与各后端的探测 / 路径，单测不依赖真实的 bwrap / landlock / koffi。 */
 export interface BackendHooks {
 	/** Test-only device discovery override; production reads the host /dev. */
@@ -60,12 +70,20 @@ export interface BackendHooks {
 	probeLandlock?: (launcher: string, timeoutMs: number) => SandboxEnforcement | "unusable";
 	launcherPath?: () => string;
 	seatbeltExec?: string;
-	/** 覆盖 win32 rung 的前置检查结论（测试注入）；返回 undefined 表示该 rung 不可用。 */
+	/** 覆盖 win32 ACL rung 的前置检查结论（测试注入）；返回 undefined 表示该 rung 不可用。 */
 	windowsAclRung?: () => { node: string; runner: string } | undefined;
+	/** 覆盖 win32 MXC rung 的前置检查结论（测试注入）；返回 undefined 表示该 rung 不可用。 */
+	windowsMxcRung?: () => { node: string; runner: string; probe: string } | undefined;
+	/** 注入 MXC 主机能力探测结论；不可用时沿 Windows 链回退 ACL。 */
+	windowsMxcProbe?: (timeoutMs: number) => MxcProbeVerdict;
 	/** 注入 win32 的 node 可执行文件；存在即权威（显式 undefined = 模拟探测不到 node），不再跑真实探测。 */
 	nodeExecutable?: string;
-	/** 覆盖 win32 runner 入口文件路径。 */
+	/** 覆盖 win32 ACL runner 入口文件路径。 */
 	windowsRunnerPath?: string;
+	/** 覆盖 win32 MXC runner 入口文件路径。 */
+	windowsMxcRunnerPath?: string;
+	/** 覆盖 win32 MXC probe 入口文件路径。 */
+	windowsMxcProbePath?: string;
 	/** 覆盖 koffi 可解析性探测。 */
 	koffiResolvable?: () => boolean;
 }
@@ -103,8 +121,6 @@ export interface PlatformBackend extends SandboxBackend {
 	readonly skillPaths?: readonly string[];
 	/** 向宿主注册的平台专属命令。 */
 	contribute?(pi: import("@earendil-works/pi-coding-agent").ExtensionAPI): void;
-	/** /permission 的 extra writable 行后缀，仅 workspace-write。 */
-	readonly extraWritableStatusSuffix?: string;
 	/** /permission 的 tool storage 行，替代默认的探测行。 */
 	readonly toolStorageStatusLine?: string;
 	/** 配置显式打开 toolStorage 却不会被授予时的告警。 */

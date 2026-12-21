@@ -1,6 +1,6 @@
 # pi-sandbox
 
-pi coding-agent 扩展：**进程级沙箱**（bwrap / landlock / seatbelt / windows-acl）——默认**工作目录与检测到的工具存储可写、其余宿主文件可读**，fail-closed。
+pi coding-agent 扩展：**进程级沙箱**（bwrap / landlock / seatbelt / windows-mxc / windows-acl）——默认**工作目录与检测到的工具存储可写、其余宿主文件可读**，fail-closed。
 
 ## 安装
 
@@ -27,28 +27,41 @@ bash 命令被包装进平台沙箱 runner 后在本地 spawn（**路径透明**
 | Linux | `bwrap`（首选） | `--ro-bind / /` 全盘只读 + 工作区与会话 temp 目录的 rw bind |
 | Linux | `landlock-run`（回退，随包分发预编译二进制） | Landlock LSM 允许清单：`/` 只读，工作区 + 会话 temp 目录可写 |
 | macOS | `sandbox-exec`（系统内置） | Seatbelt SBPL：`deny file-write*` + 工作区与会话 temp 目录例外 |
-| Windows | `windows-acl`（内置，`partial` 强制） | 受限令牌沙箱：`WRITE_RESTRICTED` 令牌 + 对工作区与会话 temp 目录的能力 SID ACL 授权 + Low 强制完整性标签；**仅 powershell 工具**（受限模式下 `bash` 被拒绝） |
+| Windows | `windows-mxc`（首选，`partial` 强制） | MXC ProcessContainer，使用显式读/写/拒绝路径策略；可选依赖 `@microsoft/mxc-sdk` 1.2.0；**仅 powershell 工具**（受限模式下 `bash` 被拒绝） |
+| Windows | `windows-acl`（回退，`partial` 强制） | 保持调用者完整性级别的 `WRITE_RESTRICTED` 令牌 + 能力 SID ACL 授权；新授权不写 Low 标签或 Everyone delete-child 拒绝项；**仅 powershell 工具** |
 | 其他 | 无 | **fail-closed**：受约束命令一律拒绝执行，绝不静默裸跑 |
 
 ### Windows
 
-`windows-acl` runner 以 `WRITE_RESTRICTED` 受限令牌启动每条受限命令，并把令牌完整性级别降到 Low。`workspace-write` 下令牌还携带能力 SID，获得工作区与会话 temp 目录的写授权，两个根各自带可继承的 `NO_WRITE_UP` 标签。这两个目录是仅有的会获得授权与标签的目录：Windows 上内置工具存储不授予，`extraWritableDirs` 中的目录只对 write/edit 工具可写。`read-only` 不授予任何写能力。强制是 **`partial`** 的——与参考实现相同，存在三处结构性缺口：
+Windows 按 **`windows-mxc` → `windows-acl`** 的顺序选型，两者都报告 **`partial`** 强制，且受限 shell 只有 `powershell` 工具。`workspace-write` 下，两个后端都会把工作区、会话 temp 目录和每个有效的 `extraWritableDirs` 目录传给受限命令，write/edit 也可写这些额外根。两个 Windows 后端都不自动授予内置工具存储；需要写某个 store 时，可把它的具体目录显式加入 `extraWritableDirs`。`read-only` 不授予写根。
 
-- **NTFS 硬链接是文件对象别名**：工作区内被授权文件的硬链接在外部同样可写。可执行文件是例外：授权前，拥有多个硬链接且扩展名为 .exe、.com、.scr 或 .pif 的文件会获得 Medium 完整性标签，传播后立即再做一次修复遍历，因此在沙箱外以 Medium 运行，对受限命令只读（写入或替换需要提权）。受限命令删除这类文件在 Windows 10（19045）上被拒，在较新的构建（26xxx）上可以成功：删除经父目录（Low）的 `DELETE_CHILD` 权利放行。传播期间新建的硬链接只会在该次修复遍历前短暂为 Low；若暂时性豁免失败使它保持 Low，下一条受限命令会重试修复。具有多个硬链接的非可执行文件仍可通过外部别名写入
-- **读不受限**：与其他 runner 一致，受约束进程能读调用者可读的一切
-- **被其他 AppContainer 工具以包 SID 打标过的文件对 Low 完整性子进程不可读**（移除外来 ACE 或重装目录树可恢复）
+ACL 回退保持调用者原有的完整性级别。新授权只添加按路径派生的能力 SID allow ACE：**不会**把令牌降为 Low、不会写 Low/Medium 标签、不会添加 Everyone `FILE_DELETE_CHILD` 拒绝项，也不会再遍历多硬链接可执行文件做标签豁免。其明确接受的结构性限制是：
+
+- **NTFS 硬链接是文件对象别名**：按路径派生的 ACL 不能让授权文件在授权根外的硬链接别名变为只读；
+- **读不受限**：与其他 runner 一致，受约束进程能读调用者可读的一切；
+- **删除边界弱于内容写入边界**：移除旧的全局 delete-child 拒绝项后，父目录原有的 `FILE_DELETE_CHILD` 权限可能允许受限命令删除或替换写根外的对象。这是有意接受的降级；修改写根外对象的内容仍会被拒。ACL 也无法可靠阻止 shell 修改嵌套的项目配置目录。
+
+**ACL 的 Node pipe 已知限制。** 在受 [libuv#5464](https://github.com/libuv/libuv/issues/5464) 影响的 Node 版本上，以 `stdio: "pipe"` 启动孙进程可能恰好以 `EPERM` 失败，因为 libuv 为 pipe 服务端写的安全描述符不继承受限令牌的默认 DACL。`ignore` 与继承 stdio 不受此限制；真实 ACL 测试只接受完全成功或这个精确的已知 `EPERM`，其它失败仍算失败。在验收主机上，当前 pwsh 经 ACL 捕获 `cmd.exe` 或 Node 原生输出时，也会因其 `\\.\pipe\LOCAL\dotnet_*` IPC pipe 的 Access denied 而失败；PowerShell 直接输出和 Windows PowerShell 5.1 的原生输出捕获正常。MXC 使用继承 stdio，在该主机上通过了 Node pipe 与两种 PowerShell 的原生输出捕获探针。
 
 受限 shell 只有 **`powershell` 工具**。在 Windows 上，pi-sandbox 把受限 `bash` 以 `exposure: "hidden"` 注册——pi 的语义是 *registered but unreachable*：模型看不到它，显式点名（`defaultTools`、`--tools`、`setActiveTools()`）也无法激活它。保留这份注册是有意的：扩展工具按名覆盖内建定义，`bash` 这个名字被本包的拒绝壳占据，Windows 上不存在任何通往未受限内建 `bash` 的路径；若未来宿主改变 `hidden` 的兑现方式，该定义仍会拒绝受限模式下的每次调用（绝不 spawn，fail-closed）。除非显式切到 `danger-full-access`（唯一逃生门，与其他平台一样 `bash` 照常裸跑），沙箱绝不在 Windows 上非受限地运行 bash。
 
 已知限制：**`defaultTools` 去不掉扩展注册的工具**（`-name` 条目只能移除内置工具；扩展工具除非在定义里声明退出，否则会被自动激活）。pi-sandbox 不要求用户为此配置：Windows 上 `bash` 这个名字在**定义层**就已从模型侧撤下（`exposure: "hidden"`），没有可配置掉的余地。若 `powershell` 未激活（选择列表把它排除在外），`/permission` 状态行显示 `shell: powershell only (not activated)`；`{ "defaultTools": ["+powershell"] }` 可把它加回来。完全无法判断激活状态时——会话替换 / reload 后扩展 ctx 已陈旧，或读取激活工具列表抛错——状态行写 `shell: powershell only (activation unknown)` 而不是猜：裸露的 `shell: powershell only` 会被读成「已启用」。
 
-**支持范围。**与所移植的上游设计（deepseek-harness）一致：**不设新 OS 下限**——机制是 `WRITE_RESTRICTED` 受限令牌 + Low 强制标签，两者都是老 API（当初选它而不是 `mxc`，正是因为 mxc 要 Windows 11 24H2+）。本仓端到端验证在 **Windows 10 Enterprise LTSC 2019（build 17763.316）**上完成：自动化 e2e 与人工验收清单均绿。本次改动的自动化 e2e 套件也在 **Windows 10 22H2（build 19045）**上全绿。其它更新版本预期一致（后端不依赖新版本特性），但本仓尚未验证。注意：上游的**测试**跑在 Windows Server 2025 上，它的测试夹具不可移植到老 build；本包的 Windows 夹具刻意只用与版本无关的原语。
+**MXC 要求与回退。**MXC 要求 SDK probe 报告带 deny-path 能力的 `base-container` ProcessContainer 主机（base-container 路线面向 **Windows 11 24H2+**），并要求 **24.x 的 Node 24.21+、26.x 的 Node 26.8+，或 Node 27+**。Node 25 与 Bun 不使用此后端。`@microsoft/mxc-sdk` **1.2.0** 是可选依赖，但只要包管理器没有 omit optional，就会在**所有平台**默认下载安装（约 120 MiB），并非仅在 Windows 下载。非 Windows 不加载它；Windows 上 SDK 缺失、原生库加载失败、Node 不受支持、helper 缺失、probe 报错或超时都会改选 ACL，不会把命令放到沙箱外裸跑。平台化分发仍是后续待办，尚未验证全平台 clean-room 安装。当前实现与 MXC 真机验收在 **Windows 11 build 26300、Node 26.14.0** 上执行。ACL 继续作为使用旧 API 的回退，服务于不能满足这些门槛的主机；旧版 ACL 的验证结果不代表 MXC 支持那些旧系统。
 
-PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`read-only` 下会话 temp 目录不可写，pwsh 可能退化为 ConstrainedLanguage（`Add-Type`/COM/反射失败）；`workspace-write` 保持 FullLanguage。
+选型后，MXC helper 保留原有主机级 probe，并在独立 Node 子进程中执行 `probe(request)`。完整 request 通过 stdin 传给 `mxc-probe.js --request`，不进入 argv 或临时文件，该 probe 受 `probeTimeoutMs` 限制；实际 workload 不增加第二层 MXC timeout。TS 构造的每个 `workspace-write` 请求都同时带 `--protected` 与 `--no-acl-fallback`：即使项目 settings absent 或 untrusted，`.pi` 仍可能含扩展、技能或其它 settings，所以 import、主机/请求 probe、超时、畸形输出或其它准备失败都**绝不回退 ACL**，命令不会执行。helper 自身也在保护根或 flag 任一存在时独立执行同一门禁。无保护根且未设 flag 的 `read-only` 调用可在启动前失败时进程内回退 ACL。一旦尝试过 `spawnWithExtendedOptions`，任何失败都不会再经 ACL 重试。
+
+**MXC 已知限制。**策略按路径判定，硬链接的不同路径名分别评估，而不是当成同一个受保护文件身份。项目配置目录是 junction 时，helper 同时拒绝词法路径与解析目标且不替换 junction；该负向用例已在 build 26300 通过，但不声称所有 Windows build 的 junction 与缺失路径行为都已验证。卷根写授权不递归，因此本后端授予具体目录，不依赖卷根写授权。只读卷根枚举、非系统盘、UNC/网络共享与可移动介质尚未全部实测；显式的网络/可移动路径会把所在卷根加入策略，慢或不兼容的请求按上述启动前回退规则处理。MXC 不提供网络隔离。
+
+PowerShell 语言模式取决于启动约束，不是后端能力授予：`read-only` 下会话 temp 目录不可写，PowerShell 可能退化为 ConstrainedLanguage（`Add-Type`/COM/反射失败）；宿主与后端启动条件许可时，`workspace-write` 保持 FullLanguage。
 
 **`NUL` 在两种模式下都可写**——这是**设备自身的环境属性**（设备 DACL 授予 Everyone 读/写/执行），不是沙箱的能力授予，因此与令牌拿到哪些授权根无关。它只能通过设备拼法到达：`cmd` 的 `> NUL`，以及 Node 的 `\\.\NUL`。**相对路径** `NUL` 不是设备：libuv 构造 NT 路径时不做 Win32 设备名映射，因此 `writeFileSync('NUL', …)` 是子进程 cwd 下一个名为 `NUL` 的**普通文件**——在工作区内允许、在工作区外被拒，与其他文件名完全同等。
 
-**常驻的安全描述符改动。** 授权幂等，但不会自动撤销。Windows 上只有工作区与会话 temp 目录会获得授权与标签：全局 `extraWritableDirs` 数组里列出的目录与检测到的内置工具存储根都不会留下常驻 ACE 或标签。pi 退出后，工作区上的能力 ACE、world `FILE_DELETE_CHILD` 拒绝项与 Low 强制标签仍然保留。若工作区不可授予（你无法改 ACL——没有 WRITE_DAC/WRITE_OWNER），受限命令 **fail-closed**，绝不降级裸跑。大型现有工作区的首次授权会递归传播描述符，可能明显延长当次命令；传播在独立 runner 进程中执行，后续命中精确匹配快路径。Low 标签会向**任何**以同一用户身份运行在 Low 完整性的进程放宽这些目录树；标签跟随文件对象，经硬链接扩散，并保留在打标期间被移出标签树的文件上。将根标签设回显式、不可继承的 Medium，会清除子对象继承的标签；[`/sandbox-release`](#释放工作区的沙箱改动) 会执行此操作，并在同一次操作中移除能力 ACE 与删除拒绝 ACE，因此传播也会清除子对象继承的 ACE。切回 `read-only` 会让能力 ACE 失效（该令牌不携带能力 SID），但不会移除它们。会话 temp 目录得到同样的授权，但它只随会话存在：会话结束时删除，ACE 与标签一并消失。每条模型发起的命令的 `TMP`、`TEMP`、`TMPDIR` 都被重写到该目录（见[会话 temp 目录](#会话-temp-目录)），因此共享的 `%TEMP%` 树自本版本起不再新增常驻改动。旧版本已经留在 `%TEMP%` 与工具存储上的常驻改动不会自动回收；下面的诊断技能可帮助定位，`/sandbox-release` 会移除本包的授权与标签。
+**常驻的安全描述符改动与迁移。**ACL 授权幂等，但不会自动撤销。`workspace-write` 下，工作区、会话 temp 目录和显式配置的额外根会留下能力 allow ACE；新授权不添加完整性标签或 Everyone delete-child 拒绝项。MXC 不修改宿主 DACL。若根不可授予（没有 WRITE_DAC/WRITE_OWNER），ACL 命令 **fail-closed**，绝不裸跑。大型现有目录树的首次授权会递归传播描述符，可能明显延长当次命令；后续命中精确匹配快路径。
+
+旧授权根在下一次授权时会移除精确匹配旧实现的 Everyone delete-child 拒绝项。如果同一根还带有它自己的精确路径能力 ACE 和旧的可继承 Low 标签，则写入显式、不可继承的 Medium 标签，通过继承清除子树中的旧 Low；不属于本包的 Low 标签不作为迁移证据。此次迁移不声称清除子对象上所有显式标签。[`/sandbox-release`](#释放工作区的沙箱改动) 在所有 Windows 后端下仍可使用，包括选中 MXC 时，用于清理历史能力 ACE、删除拒绝 ACE 与 Low 标签残留。
+
+切到 `read-only` 会让 ACL 能力 ACE 失效，但不会移除它们。会话 temp 目录随会话结束删除，其 ACE 一并消失；每条模型发起的命令的 `TMP`、`TEMP`、`TMPDIR` 都指向该目录（见[会话 temp 目录](#会话-temp-目录)），所以共享 `%TEMP%` 树不会获得新的常驻授权。旧版本留在 `%TEMP%` 或工具存储上的改动不会全部自动回收：旧根在下一次授权时按上述规则迁移，其它历史残留由 `/sandbox-release` 手工清理。
 
 **拒绝分类只认英文消息文本。** 工具用来注入 `[sandbox: …]` 拒绝标记、提权提示与 denial 记账的方言，都是英文的 Win32 / `cmd` / PowerShell 消息文本，且只匹配子进程的 **stderr**。在本地化（如 zh-CN）的 Windows 上这些消息会被本地化：沙箱**仍然拒绝**访问（强制层与语言无关），但工具可能不会标注该拒绝，denial 快速通道也不会记账（主动提权仍可发起，受进程级限流约束）。看不到拒绝标记时按“分类缺口”而非“强制失效”处理。
 
@@ -67,7 +80,7 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 | 模式 | 文件效果 |
 |---|---|
 | `read-only` | 仅 `/dev/null` 可写 |
-| `workspace-write`（默认） | 工作目录 + 会话 temp 目录（`$TMPDIR`）+ 检测到的内置工具存储 + `extraWritableDirs` 里的额外根可写，其余只读。Windows 上内置工具存储一律不可写，`extraWritableDirs` 中的根只对 write/edit 可写 |
+| `workspace-write`（默认） | 工作目录 + 会话 temp 目录（`$TMPDIR`）+ 检测到的内置工具存储 + `extraWritableDirs` 里的额外根可写，其余只读。Windows 不自动授予内置工具存储；两个 Windows 后端都允许受限命令与 write/edit 写显式的 `extraWritableDirs` 根 |
 | `danger-full-access` | 完全绕过沙箱（显式逃生门） |
 
 网络始终放行（不做网络隔离）。
@@ -85,11 +98,11 @@ PowerShell 语言模式取决于启动约束，不是 ACL 边界的一部分：`
 - **命令如何找到它**：每条模型发起的命令——受限与否、三档模式——都在 `TMPDIR`、`TMP`、`TEMP` 指向该目录的环境下运行。遵循这些变量的工具（`mktemp`、Python、Node、Go、各类编译器……）自动落在那里，并在会话余下时间里保持可见。提权重试带同一组变量，所以受限调用写下的 `$TMPDIR/x` 正是非受限重试读到的文件。
 - **不覆盖什么**：宿主 temp 目录（`/tmp`、`$TMPDIR`、`%TEMP%`）在受限模式下只读。写死 `/tmp/...` 的命令会被拒，并收到点名会话 temp 目录的提示；读取宿主 temp 里的文件、连接那里的 socket（X11、ssh-agent）不受影响。macOS 上不读 `TMPDIR` 的 API（例如 Java 的 `java.io.tmpdir`）仍使用系统 temp 目录，因而被拒。
 - **生命周期**：会话的第一次模型发起的工具调用时创建（`/permission` 只显示路径、不创建），会话结束时删除（尽力而为：Windows 上仍被占用的文件留给清扫）。`/reload` 保留；`/new`、`/resume` 与 fork 结束它。pi 崩溃会留下带 pid 标记的目录，下一个 pi 进程在该 pid 消失或标记超过 7 天后清扫——因此空闲超过 7 天的会话可能丢失 temp 目录，下次调用时得到一个空的。
-- **授予**：四个 runner 与 write/edit 围栏都以该目录为 temp 根，按真实路径授予（bwrap `--bind`、Landlock `--rw`、seatbelt `subpath`、windows-acl `--temp`）。`read-only` 下它存在但不可写。
+- **授予**：所有 runner 与 write/edit 围栏都以该目录为 temp 根，按真实路径授予（bwrap `--bind`、Landlock `--rw`、seatbelt `subpath`、Windows `--temp`）。`read-only` 下它存在但不可写。
 
 ## /permission 命令
 
-- `/permission` —— 显示当前状态（模式及来源、runner、工作区、会话 temp 目录的 `temp:` 行、内置工具存储的 `tool storage: auto (...)` / `off` 行；使用内置 Windows runner 且工具存储启用时，改为显示 `tool storage: not granted on Windows`。自定义额外根显示 `extra writable:`；内置 Windows runner 在 `workspace-write` 下标注 `(file tools only on Windows — confined commands are denied)`，当前模式不适用时后缀 `(inactive: <模式>)`）
+- `/permission` —— 显示当前状态：模式及来源、runner、工作区、`project config:`（`enabled (<路径>)`、`not present`、`ignored (project is not trusted)` 或 `ignored (<runner> cannot protect <路径>)`），以及分别说明 write/edit 与 shell 状态的 `project dir:`。MXC 显示 `shell: read-only in confined shell (windows-mxc)`；ACL 显示 `shell: NOT enforced by confined shell (windows-acl); write/edit still denied`。`read-only` 与 `danger-full-access` 下的 shell 保护文案明确标为 inactive。输出还包括会话 temp 目录的 `temp:` 行、自定义额外根的 `extra writable:`、工具存储（`auto (...)` / `off`，两个 Windows 内置后端则为 `not granted on Windows`）和 PowerShell 激活状态行。非 workspace-write 模式下，额外根与工具存储行按实际情况追加 `(inactive: <模式>)`。查询状态不会创建 temp 目录
 - `/permission <read-only|workspace-write|danger-full-access>` —— 切换模式，**进程级**生效：父会话与所有 subagent 子会话的下一次工具调用立即采用
 - `/sandbox-release <absolute path> [<absolute path> …]`（仅 Windows）—— 移除常驻授权与 Low 标签；见[释放工作区的沙箱改动](#释放工作区的沙箱改动)
 
@@ -141,8 +154,8 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 | `mode` | `workspace-write` | 默认权限模式；非法值回落默认并告警 |
 | `runnerCommand` | `null` | 自定义 bwrap 兼容 runner argv（须与下一项成对） |
 | `runnerFailureSignatures` | `null` | 自定义 runner 的失败诊断签名（非空单行） |
-| `probeTimeoutMs` | `5000` | runner 功能探测超时（正数） |
-| `toolStorage` | `true` | 是否检测并开放内置工具存储；`false` 全部关闭，非法值告警并回落默认。Windows 上忽略——显式设为 true 时，加载时会发出告警说明这一点 |
+| `probeTimeoutMs` | `5000` | 后端选型与 MXC 请求级 probe 的超时，单位毫秒（正数） |
+| `toolStorage` | `true` | 是否检测并开放内置工具存储；`false` 全部关闭，非法值告警并回落默认。Windows 不自动授予内置存储——显式设为 true 时加载会告警；可把具体目录加入 `extraWritableDirs` |
 | `extraWritableDirs` | `[]` | 额外可写目录路径；不是数组或数组含非字符串元素时整份告警并忽略 |
 
 直接把自定义根加入同一个数组：
@@ -157,7 +170,7 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 }
 ```
 
-额外可写根仅在 `workspace-write` 下、工作区与会话 temp 目录之外生效。Windows 上它们只对 write 和 edit 工具可写：受限命令在那里会被拒并进入提权流程。条目必须是绝对路径；`~` / `~/`（Win32 `~\`）展开到家目录，不支持 `~user`。非绝对路径、不存在、非目录的条目在加载时逐条告警并忽略。`extraWritableDirs` 不是字符串数组时整份告警并忽略，不产生任何额外可写根；缺省或 `[]` 表示没有额外可写根，静默。该列表与核心字段互相独立：它不会改变 `mode` 或 runner 设置；即使 `runnerCommand` / `runnerFailureSignatures` 配对错误或 `probeTimeoutMs` 非法导致核心配置回落默认，合法的可写根仍然生效。若宿主无法解析整个 `settings.json`，语法错误由宿主负责，pi-sandbox 只会拿不到该命名空间并使用默认值。
+额外可写根仅在 `workspace-write` 下、工作区与会话 temp 目录之外生效。两个 Windows 后端都会把它们传给受限命令，并允许 write/edit 写入；内置工具存储仍需这种显式条目。条目必须是绝对路径；`~` / `~/`（Win32 `~\`）展开到家目录，不支持 `~user`。非绝对路径、不存在、非目录的条目在加载时逐条告警并忽略。`extraWritableDirs` 不是字符串数组时整份告警并忽略，不产生任何额外可写根；缺省或 `[]` 表示没有额外可写根，静默。该列表与核心字段互相独立：它不会改变 `mode` 或 runner 设置；即使 `runnerCommand` / `runnerFailureSignatures` 配对错误或 `probeTimeoutMs` 非法导致核心配置回落默认，合法的可写根仍然生效。若宿主无法解析整个 `settings.json`，语法错误由宿主负责，pi-sandbox 只会拿不到该命名空间并使用默认值。
 
 ### 项目配置目录保护
 
@@ -171,18 +184,21 @@ shell 侧强制能力取决于**实际选中的 runner**：
 | seatbelt | 在 allow 规则之后对词法路径与 realpath 追加 deny | 支持 |
 | 自定义 bwrap 兼容 runner | 复用同一套 bwrap profile 行为 | 支持 |
 | landlock | 无法表达：允许列表规则不能从子树中做减法 | 整个命名空间忽略 |
-| windows-acl | 尚未实现嵌套 deny ACE 与删除权限收口 | 整个命名空间忽略 |
+| windows-mxc | 对项目目录的词法路径与 realpath 配置 `deniedPaths`，并移除保护树内部的嵌套写授权 | 支持 |
+| windows-acl | 没有可靠的嵌套 deny / 父目录删除权限边界 | 整个命名空间忽略 |
 | unavailable | 没有已验证的进程侧强制面 | 整个命名空间忽略 |
 
-在 Linux 上，如果 bwrap 不可用并回退到 landlock，即使 bwrap 本身支持，项目命名空间也会被忽略。“整个命名空间忽略”意味着包括 `mode`、`runnerCommand`、`extraWritableDirs` 在内的任何值都不校验、不生效；全局设置继续有效，非空项目命名空间会按缓存的 workspace/key 告警一次。`/permission` 会显示项目层是 enabled、untrusted、absent 还是因当前 runner 不支持而 ignored，并报告 shell 侧保护状态。
+在 Linux 上，如果 bwrap 不可用并回退到 landlock，即使 bwrap 本身支持，项目命名空间也会被忽略。Windows 上只有 MXC 接受项目层；ACL 忽略整个项目层，`/permission` 的 unsupported 文案会点名 `windows-acl`。“整个命名空间忽略”意味着包括 `mode`、`runnerCommand`、`extraWritableDirs` 在内的任何值都不校验、不生效；全局设置继续有效，非空项目命名空间会按缓存的 workspace/key 告警一次。`/permission` 会显示项目层是 enabled、untrusted、absent 还是因当前 runner 不支持而 ignored，并报告 shell 侧保护状态。
 
-项目目录不存在时，bwrap 在该路径挂载只读 tmpfs，阻止受限命令创建它；bwrap 可能在宿主工作区留下一个空的挂载点目录。项目配置目录若是 symlink，会在 spawn 前 fail-closed。Seatbelt 同时拒绝词法路径与 realpath。保护是路径级的：指向目录内文件的既有硬链接仍可经别名修改；本仓库没有 macOS CI，Seatbelt 的真机行为也尚未验证。
+MXC 会创建缺失的保护目录，拒绝其词法路径与 realpath，并移除等于或位于保护目录内的额外写根。每个 `workspace-write` MXC 调用都禁止 ACL 回退，与是否接受项目 settings 无关：ACL 不执行这个嵌套 deny，而没有 pi-sandbox namespace 的 `.pi` 也可能含可执行资源。该模式下任何启动前 MXC 失败都 fail-closed。write/edit 围栏独立于 shell 后端，始终拒绝保护路径。
+
+项目目录不存在时，bwrap 在该路径挂载只读 tmpfs，阻止受限命令创建它；bwrap 可能在宿主工作区留下一个空的挂载点目录。项目配置目录若是 symlink，会在 spawn 前 fail-closed。Seatbelt 同时拒绝词法路径与 realpath。MXC 会创建缺失目录并拒绝两种路径；junction 保持原样，同时拒绝词法路径与目标。保护是路径级的：后端只按别名路径判定时，指向目录内文件的既有硬链接仍可经别名修改。已验收 Windows build 之外的 junction 行为尚未验证；本仓库没有 macOS CI，Seatbelt 的真机行为也尚未验证。
 
 配置告警不会直接写终端：配置在任何 UI 上下文出现之前就被读取，所以告警先入缓冲，由第一个带 UI 的会话送出——TUI 里它作为 `Warning: …` 行出现在对话区（而不是被界面盖掉），`-p` / JSON 模式则写到 stderr。
 
 ### 内置工具存储
 
-**Windows（windows-acl）不授予其中任何存储。** 检测、目录创建与进程侧授权都会跳过：/permission 显示 tool storage: not granted on Windows，write/edit 被围栏挡在工具存储之外，需要写 store 的受限命令会在受限状态下失败并进入提权流程。授予共享 store 会经硬链接把 Low 完整性标签扩散到其中的可执行文件。必须写入共享 store 的受限 pnpm install 会在受限状态下失败并进入提权流程。
+**Windows 不自动授予内置工具存储根。** 检测、目录创建与自动进程侧授权都会跳过：/permission 报告 Windows 不授予工具存储；未经显式配置时，write/edit 围栏也不允许写入检测到的 store。若需要让受限命令写某个 store，请把该目录显式加入 `extraWritableDirs`；否则需要写它的受限命令会失败并进入提权流程。必须写入未配置的共享 store 的受限 pnpm install 会在受限状态下失败并进入提权流程。
 
 在 Linux 与 macOS 上，`workspace-write` 默认检测并开放常用工具的持久化存储，普通的 `uv sync`、`uv pip install`、`pnpm install` 等无需修改环境变量或提权。检测只看 PATH 入口（`playwright` 或 `playwright-cli`）和固定项目入口：`mvnw` / `gradlew`、`node_modules/.bin/playwright`、`playwright-cli`（含 `.cmd` / `.ps1`），以及项目内虚拟环境的 `playwright` 脚本（`.venv` 或 `venv` 下的 `bin/` / `Scripts/`）；不执行工具、不解析 shell 命令或依赖清单。Python 版 Playwright 与 Node 版写同一份浏览器存储，因此共用一个档案；venv 入口覆盖未激活环境时的 `python -m playwright install`，pipx、`uv tool` 与 `pip --user` 安装则由 PATH 入口覆盖。Corepack 入口会同时启用 Corepack、pnpm、Yarn 档案。`npx` 等通用启动器本身不会激活 Playwright，必须另有 PATH 或固定本地 Playwright 入口。
 
@@ -213,7 +229,7 @@ vcpkg cache 在 Windows 使用 `%LOCALAPPDATA%\vcpkg`，在 Linux/macOS 使用 `
 
 ## 安全说明
 
-- Windows 上 Low 标签跟随文件对象：它会到达带标签文件的每个硬链接（包管理器 store 与各项目的 node_modules 共享文件），以及打标期间被移出标签树的每个文件，并在 pi 退出后继续存在。本版本只对工作区与会话 temp 目录授权并打标签；除传播到修复遍历之间的短暂窗口外，多硬链接可执行文件保持 Medium（暂时性豁免失败由下一条受限命令重试）；并提供 /sandbox-release 撤销常驻改动
+- 新 ACL 授权保持 Medium 令牌，只添加能力 ACE，不写 Low 标签或 Everyone delete-child 拒绝项；相应代价是父目录删除边界变弱。旧 Low 标签会沿硬链接扩散并随文件移动残留，因此旧根在下一次授权时迁移，`/sandbox-release` 继续负责历史清理。MXC 使用路径策略而不是宿主 ACL 标签，其硬链接、junction、卷根与网络共享限制见上文
 - 受约束进程可**读取**宿主上你有权读的一切（包括 `~/.ssh` 等）——这是本沙箱的设计语义（与 deepseek harness 一致）；root 专属文件受文件权限保护
 - 内置 store/cache/managed runtime 属于同用户信任域：受限进程写入的内容可能被后续非受限工具复用；pnpm store 的完整性检查不能让不可信写者变安全。设置 `toolStorage:false` 可关闭全部内置授权
 - **不要**把家目录、`~/.pi` 或 pi agent 目录的任何祖先目录放进 `extraWritableDirs`：否则受限模型可改写全局 `settings.json`、`AGENTS.md` 或扩展——它们会在下次启动时不受限运行；此类条目会在加载时告警，但仍会保留（warn-only）
@@ -245,7 +261,7 @@ pnpm run typecheck
 平台知识只落在两处：
 
 - 宿主适配器——操作系统事实来自本包捆绑的共享宿主适配器（`@yandy0725/pi-shared/host`）：路径语义（分隔符、大小写折叠、盘根规则）、环境变量读取、目录约定（XDG、`~/Library`、AppData）、uid 与 temp 根事实、进程控制（`spawnDetached` 与进程树终止：POSIX 用进程组，Windows 用 `taskkill /T /F`）。`src/host.ts` 只追加沙箱特有的 shell 策略——`confinableShells`、`refusedShells`、`registerPowerShellTool`、`unsupportedShellError`、`tempBaseDir()`——并在 Windows 上覆盖 `killTree`：只终止直接子进程，子孙由 Job Object 负责。`src/host.ts` 只在 `detectHost()` 里读取 `process.platform`。
-- `src/backends/`——每种沙箱机制一个定义（`bwrap`、`landlock`、`seatbelt`、`windows-acl`，以及自定义 runner）：argv 前缀、可用性与探测、拒绝方言、失败规则、额外根能力，以及该后端贡献的平台专属命令与技能。
+- `src/backends/`——每种沙箱机制一个定义（`bwrap`、`landlock`、`seatbelt`、`windows-mxc`、`windows-acl`，以及自定义 runner）：argv 前缀、可用性与探测、拒绝方言、失败规则、额外根能力，以及该后端贡献的平台专属命令与技能。
 
 其余代码只读取这些对象，不比较平台名或后端名；`tests/unit/architecture.test.ts` 守住这条边界。新增后端就在 `BACKENDS` 里加一个定义；支持新的操作系统就扩展共享适配器。测试通过注入 `hostFor(platform)` 覆盖另一平台的分支与词法路径语义——依赖真实系统行为（ACL、大小写不敏感的文件系统、junction、权限位）的用例留在 `tests/win32/` 与 `tests/posix/`。
 
@@ -264,6 +280,8 @@ cd <可写项目目录> && PI_CODING_AGENT_DIR="$AG" pi
 观察点与验证记录见 `docs/superpowers/specs/2026-09-30-escalation-approval-forwarding-design.md` §11。
 
 ## UI 能力
+
+MXC 后端没有新增 `ctx.ui` 方法，因此无需新增 UI 守卫说明。`/permission` 与 `/sandbox-release` 仍通过已有的 best-effort `notify` 报告；具体行为见上文与下表。
 
 | 方法 | 守卫 | 非 TUI（RPC / headless） |
 |---|---|---|

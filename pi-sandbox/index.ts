@@ -7,21 +7,21 @@ import {
 	SUBAGENT_CHILD_DISPOSED,
 	SUBAGENT_CHILD_SESSION_CREATED,
 } from "@yandy0725/pi-shared/subagent-contract";
+import { chainFor, fenceBackendFor, resolveGovernance, selectRunner, skillPathsFor } from "./src/backends";
 import { getSandboxConfig } from "./src/config";
 import { markProcessHasUI, processHasUI, setConfigWarningSink, takeConfigWarnings } from "./src/config-warnings";
 import { getDenialLedger } from "./src/denial-ledger";
-import { getEscalationBroker } from "./src/escalation-broker";
 import { proactiveTokenConsumedReminder } from "./src/escalation";
+import { getEscalationBroker } from "./src/escalation-broker";
+import { detectHost, type Host } from "./src/host";
 import { announceApproval } from "./src/notification";
 import { createPermissionCommand, processPermissionState } from "./src/permission";
 import { canonicalPath } from "./src/policy";
 import { projectConfigDir } from "./src/protected";
-import { readProjectTrusted, resolveWorkspaceConfig } from "./src/workspace-config";
-import { chainFor, fenceBackendFor, resolveGovernance, selectRunner, skillPathsFor } from "./src/backends";
 import { createSessionTemp } from "./src/session-temp";
 import { detectedToolStorageProfiles } from "./src/tool-storage/index";
-import { type Host, detectHost } from "./src/host";
 import { createSandboxTools } from "./src/tools";
+import { readProjectTrusted, resolveWorkspaceConfig } from "./src/workspace-config";
 
 /**
  * ctx 的每个成员都是取值器且先 assertActive()：会话替换 / reload 之后读取会抛
@@ -222,7 +222,8 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 							: shellSupported
 								? `read-only in confined shell (${cfg.runnerCommand?.length ? "custom" : selected?.runner})`
 								: `NOT enforced by confined shell (${selected?.runner ?? "unavailable"}); write/edit still denied`;
-				// 授予面文案跟随围栏侧后端：windows-acl 平台链上进程侧一个额外根都不授予。
+				// 工具存储状态读取围栏侧后端；额外目录在进程侧与围栏侧的授予能力由各后端能力表决定，
+				// 状态行不再附加某个后端专属的 “file tools only” 注释。
 				const fenceBackend = fenceBackendFor(host.platform, cfg.runnerCommand);
 				const lines = [
 					`sandbox mode: ${effective} (${source})`,
@@ -238,9 +239,7 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 				const suffix = effective === "workspace-write" ? "" : ` (inactive: ${effective})`;
 				if (cfg.extraWritableDirs.length > 0) {
 					// 标注只在生效模式为 workspace-write 时成立；其余模式本就不授予写入，只有 inactive 后缀。
-					const suffixNote = fenceBackend.extraWritableStatusSuffix;
-					const annotation = suffixNote !== undefined && effective === "workspace-write" ? suffixNote : "";
-					lines.push(`extra writable: ${cfg.extraWritableDirs.join(", ")}${annotation}${suffix}`);
+					lines.push(`extra writable: ${cfg.extraWritableDirs.join(", ")}${suffix}`);
 				}
 				if (!cfg.toolStorage) {
 					lines.push("tool storage: off");

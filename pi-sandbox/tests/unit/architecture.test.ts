@@ -13,7 +13,7 @@ import { listGenericSources, scanPlatformBranching } from "../../../scripts/lib/
  */
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 const ADAPTER_PATHS = ["src/host.ts", "src/backends", "src/win32"];
-const MECHANISM_NAMES = ["bwrap", "landlock", "seatbelt", "windows-acl"];
+const MECHANISM_NAMES = ["bwrap", "landlock", "seatbelt", "windows-mxc", "windows-acl"];
 
 describe("host/backend boundary", () => {
 	it("the generic layer is scanned (the list is not empty by accident)", () => {
@@ -40,6 +40,6 @@ describe("host/backend boundary", () => {
 
 	it("every backend declares at least one platform and the registry is the selection order", () => {
 		const source = readFileSync(join(PACKAGE, "src/backends/index.ts"), "utf8");
-		expect(source).toMatch(/BACKENDS:\s*readonly PlatformBackend\[\] = \[bwrapBackend, landlockBackend, seatbeltBackend, windowsAclBackend\]/u);
+		expect(source).toMatch(/BACKENDS:\s*readonly PlatformBackend\[\] = \[\s*bwrapBackend,\s*landlockBackend,\s*seatbeltBackend,\s*windowsMxcBackend,\s*windowsAclBackend,?\s*\]/u);
 	});
 });

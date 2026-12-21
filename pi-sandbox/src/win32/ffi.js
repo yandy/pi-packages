@@ -527,6 +527,8 @@ function allBindings(kernel32, advapi32, bind) {
 			PUINT32,
 		]),
 		getTempPathW: bind(kernel32, "GetTempPathW", "uint32", ["uint32", PVOID]),
+		getLogicalDrives: bind(kernel32, "GetLogicalDrives", "uint32", []),
+		getDriveTypeW: bind(kernel32, "GetDriveTypeW", "uint32", ["str16"]),
 		createFileW: bind(kernel32, "CreateFileW", PVOID, ["str16", "uint32", "uint32", PVOID, "uint32", "uint32", PVOID]),
 		lockFileEx: bind(kernel32, "LockFileEx", "int", [PVOID, "uint32", "uint32", "uint32", "uint32", PVOID]),
 		unlockFileEx: bind(kernel32, "UnlockFileEx", "int", [PVOID, "uint32", "uint32", "uint32", PVOID]),
@@ -618,6 +620,8 @@ function allBindings(kernel32, advapi32, bind) {
  * @property {(handle: Ptr, objectType: number, information: number, owner: Ptr | null, group: Ptr | null, dacl: Ptr | null, sacl: Ptr | null) => number} setSecurityInfo
  * @property {(descriptor: Ptr, control: Ptr, revision: Ptr) => number} getSecurityDescriptorControl
  * @property {(length: number, buffer: Ptr) => number} getTempPathW
+ * @property {() => number} getLogicalDrives
+ * @property {(root: string) => number} getDriveTypeW
  * @property {(name: string, access: number, share: number, attributes: Ptr | null, disposition: number, flags: number, template: Ptr | null) => bigint} createFileW
  * @property {(handle: Ptr, flags: number, reservedLow: number, lengthLow: number, lengthHigh: number, overlapped: Ptr) => number} lockFileEx
  * @property {(handle: Ptr, reservedLow: number, lengthLow: number, lengthHigh: number, overlapped: Ptr) => number} unlockFileEx

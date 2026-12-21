@@ -29,7 +29,15 @@ describe("win32 containment", () => {
 	});
 
 	it("keeps siblings apart when one name is a prefix of the other", () => {
+		// UNC 正向由词法快路径命中，不触碰网络文件系统。负向用例改用不存在的本地 fixture：
+		// 词法不命中后的身份回退只查询本地路径，不能访问 \\srv\share 这类真实网络位置。
 		expect(isWithinRoots("\\\\srv\\share\\d\\x", ["\\\\srv\\share"], win32Paths)).toBe(true);
-		expect(isWithinRoots("\\\\srv\\share2\\x", ["\\\\srv\\share"], win32Paths)).toBe(false);
+		expect(
+			isWithinRoots(
+				"C:\\__pi_sandbox_fixture__\\share2\\x",
+				["C:\\__pi_sandbox_fixture__\\share"],
+				win32Paths,
+			),
+		).toBe(false);
 	});
 });

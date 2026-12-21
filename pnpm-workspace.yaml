@@ -17,6 +17,7 @@ allowBuilds:
   koffi: true # pi-sandbox 的 FFI 原生插件，必须编译
   "@google/genai": false # 仅打印/自检类安装脚本，运行时不依赖其产物
   protobufjs: false # 仅 CLI 包装，运行时不依赖其安装脚本产物
+  node-pty: false # 仅 MXC PTY 路径延迟加载，pi 不使用 PTY
 
 catalog:
   "@biomejs/biome": ^2.6.11

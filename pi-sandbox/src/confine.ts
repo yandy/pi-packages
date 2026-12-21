@@ -58,7 +58,7 @@ export interface ConfineOptions {
 	/** workspace-write 下追加的可写根（生产来自 extraWritableDirs 配置）；此处统一 canonical 化并去重。 */
 	extraRoots?: readonly string[];
 	/**
-	 * 会话 temp 根（spec 2026-12-02 §2）：workspace-write 下唯一的 temp 可写根，四个 runner 与围栏
+	 * 会话 temp 根（spec 2026-12-02 §2）：workspace-write 下唯一的 temp 可写根，所有 runner 与围栏
 	 * 共用；read-only profile 不读取。由 tools.ts 在每次调用前 ensure（存在、归当前用户所有）。
 	 */
 	tempRoot: string;
@@ -79,6 +79,7 @@ export function confine(
 		mode,
 		workspaceRoot: canonicalWorkspace,
 		tempRoot: canonicalPath(opts.tempRoot),
+		probeTimeoutMs: opts.probeTimeoutMs ?? 5000,
 		extraRoots: canonicalRoots(opts.extraRoots ?? []),
 		protectedProjectRoot: mode === "workspace-write" ? (projectConfigDir(canonicalWorkspace) ?? undefined) : undefined,
 	};

@@ -104,7 +104,11 @@ describe("powershell sandbox ops", () => {
 			host: hostFor("win32"),
 			spawnFn: spawnFn as never,
 			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
-			hooks: { platform: "win32", windowsAclRung: () => ({ node: "C:\\node.exe", runner: "runner.js" }) },
+			hooks: {
+				platform: "win32",
+				windowsMxcRung: () => undefined,
+				windowsAclRung: () => ({ node: "C:\\node.exe", runner: "runner.js" }),
+			},
 		});
 		await ops.exec("echo hi", cwd, { onData: () => {} });
 		const [program, argv] = spawnFn.mock.calls[0] as unknown as [string, string[]];
@@ -135,7 +139,11 @@ describe("powershell sandbox ops", () => {
 			spawnFn: spawnFn as never,
 			onDenial,
 			powerShellConfig: () => ({ shell: "pwsh.exe", args: ["-Command"] }),
-			hooks: { platform: "win32", windowsAclRung: () => ({ node: "C:\\node.exe", runner: "runner.js" }) },
+			hooks: {
+				platform: "win32",
+				windowsMxcRung: () => undefined,
+				windowsAclRung: () => ({ node: "C:\\node.exe", runner: "runner.js" }),
+			},
 		});
 		const chunks: Buffer[] = [];
 		await ops.exec("Set-Content C:\\other\\x hi", cwd, { onData: (b) => chunks.push(b) });

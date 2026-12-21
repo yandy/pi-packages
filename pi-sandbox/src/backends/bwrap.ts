@@ -44,7 +44,7 @@ export function defaultProbeBwrap(timeoutMs: number): boolean {
 		"bwrap",
 		// read-only profile 不读取 tempRoot：探测只需要一个占位值。
 		[
-			...bwrapProfileArgs({ mode: "read-only", workspaceRoot: "/", tempRoot: "/", gpuDevices: ["/dev/null"] }),
+			...bwrapProfileArgs({ mode: "read-only", workspaceRoot: "/", tempRoot: "/", probeTimeoutMs: timeoutMs, gpuDevices: ["/dev/null"] }),
 			"--",
 			"true",
 		],

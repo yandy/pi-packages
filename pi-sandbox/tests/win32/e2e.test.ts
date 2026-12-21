@@ -38,7 +38,7 @@
  *    checklist records it.
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -54,16 +54,21 @@ import { createSandboxTools } from "../../src/tools";
 import { createSessionTemp } from "../../src/session-temp";
 import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
 import { resetToolStorageWarnings } from "../../src/tool-storage/materialize";
+import * as abi from "../../src/win32/abi.js";
+import { buildExplicitAccess, buildLabelAcl, readCurrentSecurity } from "../../src/win32/acl.js";
+import { allocPtrSlot, decodePtr, throwLastError, throwWin32, win32 } from "../../src/win32/ffi.js";
+import { canonicalSidInput, workspaceWriteSid } from "../../src/win32/sid.js";
+import { makeWellKnownSid } from "../../src/win32/token.js";
 
 const RUNNER = fileURLToPath(new URL("../../src/win32/runner.js", import.meta.url));
 const RELEASE = fileURLToPath(new URL("../../src/win32/release.js", import.meta.url));
 const RUNNER_SIGNATURE = "windows-acl-run: ";
 
 /**
- * A grant eagerly propagates the inheritable ACEs/label over the granted tree
- * (design §4.7), which can take seconds on a large tree; later invocations hit
- * the exact-match skip. Every case gets a generous budget so that the first
- * propagation is not misread as a hang.
+ * A grant eagerly propagates the inheritable ACE over the granted tree, which
+ * can take seconds on a large tree; later invocations hit the exact-match skip.
+ * Legacy fixtures also exercise one-time DACL/SACL migration. Every case gets
+ * a generous budget so that propagation is not misread as a hang.
  */
 const E2E_TIMEOUT = 180_000;
 const SPAWN_TIMEOUT = E2E_TIMEOUT - 15_000;
@@ -89,6 +94,8 @@ interface RunOverrides {
 	 * workspace.
 	 */
 	cwd?: string;
+	/** Additional configured roots, emitted exactly like the production seam. */
+	writables?: readonly string[];
 }
 
 /** One `node -e <source> [args...]` child argv. */
@@ -108,6 +115,7 @@ function runConfined(mode: "read-only" | "workspace-write", args: readonly strin
 		overrides.workspace ?? canonicalPath(workspace),
 		"--temp",
 		overrides.temp ?? canonicalPath(grantedTemp),
+		...(overrides.writables ?? []).flatMap((dir) => ["--writable", canonicalPath(dir)]),
 		"--mode",
 		mode,
 		"--",
@@ -277,49 +285,6 @@ function labelLines(text: string): string[] {
 }
 
 /**
- * The two label renderings spec §4 distinguishes. The exemption writes exactly
- * one EXPLICIT, non-inheritable Medium ACE — `(NW)` and no inheritance flag —
- * while an ordinary entry inherits the grant's Low ACE, and `icacls` marks an
- * inherited ACE with `(I)`. Pinning the whole line (not a substring) is what
- * separates "exempt" from "explicit Medium next to an inherited Low" and from
- * a duplicated Medium ACE.
- */
-const EXPLICIT_MEDIUM_LABEL = String.raw`Mandatory Label\Medium Mandatory Level:(NW)`;
-const INHERITED_LOW_LABEL = String.raw`Mandatory Label\Low Mandatory Level:(I)(NW)`;
-
-/**
- * Assert the spec §4 image SACL shape on one path: EXACTLY one label ACE, and
- * that ACE is the explicit non-inheritable Medium one. An image that also
- * inherited Low, or that carries the Medium ACE twice, is a different SACL —
- * array equality rejects both, a substring search would not.
- */
-function expectExemptImageLabel(path: string): void {
-	const lines = labelLines(icaclsText(path));
-	expect(lines, `${path} must carry exactly one label ACE, the explicit Medium one`).toEqual([EXPLICIT_MEDIUM_LABEL]);
-	expect(lines.join("\n"), `${path} must not keep any Low label`).not.toContain("Low Mandatory Level");
-}
-
-/**
- * Assert an ordinary entry carries EXACTLY the one inherited Low ACE — an
- * unlabeled entry, an explicit Low, or an extra label is not the grant's
- * ordinary result.
- */
-function expectInheritedLowLabel(path: string, what: string): void {
-	expect(labelLines(icaclsText(path)), `${what} (${path}) must carry exactly the inherited Low label`).toEqual([
-		INHERITED_LOW_LABEL,
-	]);
-}
-
-/**
- * Whether THIS (Medium integrity) process can open `dir` for FILE_ALL_ACCESS.
- * The inherited Everyone (CI)(DENY)(S,DC) ACE removes FILE_DELETE_CHILD, which
- * FILE_ALL_ACCESS includes, so this full open fails with ERROR_ACCESS_DENIED
- * (5); NO_WRITE_UP does not block a Medium subject from opening a Low object.
- * Once release removes the inherited deny the open succeeds.
- * Bound directly through koffi — the two calls this probe needs, nothing else —
- * because the e2e file must not import the win32 modules by path.
- */
-/**
  * The ACL text of a directory, used as the release case's evidence.
  *
  * An earlier version probed the deny by opening the directory for
@@ -349,10 +314,60 @@ function expectAcl(
 }
 
 /**
+ * Reproduce the previous implementation's exact root state on one test fixture:
+ * path capability allow + Everyone FILE_DELETE_CHILD deny + inheritable Low.
+ * This is setup for migration/release cases, never part of the new runner path.
+ */
+async function plantLegacyGrant(path: string): Promise<void> {
+	const api = await win32();
+	let descriptor: bigint | null = null;
+	let newAcl: bigint | null = null;
+	let labelAcl: bigint | null = null;
+	let capabilitySid: bigint | null = null;
+	try {
+		const lowSid = makeWellKnownSid(api, abi.WinLowLabelSid);
+		const worldSid = makeWellKnownSid(api, abi.WinWorldSid);
+		const sidSlot = allocPtrSlot();
+		const sddl = workspaceWriteSid(canonicalSidInput(path));
+		if (api.convertStringSidToSidW(sddl, sidSlot) === 0) throwLastError(api, "ConvertStringSidToSidW", sddl);
+		capabilitySid = decodePtr(sidSlot);
+		if (capabilitySid === null) throwLastError(api, "ConvertStringSidToSidW", sddl);
+		const current = readCurrentSecurity(api, path);
+		descriptor = current.descriptor;
+		labelAcl = buildLabelAcl(api, lowSid);
+		const entries = Buffer.concat([
+			buildExplicitAccess(worldSid, abi.DENY_ACCESS, abi.FILE_DELETE_CHILD, abi.CONTAINER_INHERIT_ACE),
+			buildExplicitAccess(capabilitySid, abi.GRANT_ACCESS, abi.GRANT_MASK),
+		]);
+		const newAclSlot = allocPtrSlot();
+		const merged = api.setEntriesInAclW(2, entries, current.oldAcl, newAclSlot);
+		if (merged !== abi.ERROR_SUCCESS) throwWin32(api, "SetEntriesInAclW", merged, `legacy fixture ${path}`);
+		newAcl = decodePtr(newAclSlot);
+		if (newAcl === null) throwLastError(api, "SetEntriesInAclW", `legacy fixture ${path}`);
+		const applied = api.setNamedSecurityInfoW(
+			path,
+			abi.SE_FILE_OBJECT,
+			abi.DACL_SECURITY_INFORMATION | abi.LABEL_SECURITY_INFORMATION,
+			null,
+			null,
+			newAcl,
+			labelAcl,
+		);
+		if (applied !== abi.ERROR_SUCCESS) throwWin32(api, "SetNamedSecurityInfoW", applied, `legacy fixture ${path}`);
+	} finally {
+		// All four are LocalAlloc/ConvertStringSidToSidW allocations. The fixture
+		// process exits no command if setup fails; cleanup here is best effort so
+		// it cannot hide the Win32 error that made the fixture unusable.
+		for (const allocation of [labelAcl, newAcl, descriptor, capabilitySid]) {
+			if (allocation !== null) api.localFree(allocation);
+		}
+	}
+}
+
+/**
  * Grandchild probe run inside the confined child: one spawn with `stdio:'pipe'`
- * (creates anonymous pipes — the documented §4.6/§7 EPERM boundary) and one
- * with `stdio:'ignore'` (no pipe — must still work). The probe reports the raw
- * outcome; the test asserts the outcome, not Node's errno spelling.
+ * and one with `stdio:'ignore'`. The probe reports both outcomes separately so
+ * a pipe-specific failure cannot be confused with process creation itself.
  */
 const GRANDCHILD_PROBE = `
 const { spawnSync } = require("node:child_process");
@@ -427,10 +442,7 @@ describe("windows-acl end-to-end (real runner)", () => {
 		expectHostFileNotCreated(target);
 	});
 
-	it("extra writable dirs: the seam emits no --writable and the confined command is denied", { timeout: E2E_TIMEOUT }, () => {
-		// The windows-acl seam grants no configured extra root (spec §3): a single
-		// `--writable` would spread the Low label outside the workspace, so the argv
-		// layer refuses to emit it and the confined command is simply denied.
+	it("extra writable dirs: the seam emits --writable and the confined command can write", { timeout: E2E_TIMEOUT }, () => {
 		const extra = join(root, "extra-writable");
 		mkdirSync(extra);
 		const seam = windowsAclRunnerArgv(
@@ -442,108 +454,65 @@ describe("windows-acl end-to-end (real runner)", () => {
 			},
 			{ node: process.execPath, runner: RUNNER },
 		);
-		expect(seam, `the windows-acl seam must not emit a --writable root: ${seam.join(" ")}`).not.toContain("--writable");
+		const writableIndex = seam.indexOf("--writable");
+		expect(writableIndex, `the windows-acl seam must emit --writable: ${seam.join(" ")}`).toBeGreaterThanOrEqual(0);
+		expect(seam[writableIndex + 1]).toBe(canonicalPath(extra));
 
-		const target = join(extra, "denied.txt");
-		const denied = runConfined(
-			"workspace-write",
-			nodeScript("require('node:fs').writeFileSync(process.argv[1], 'x')", [target]),
-		);
-		expectDenied(denied);
-		expectDenialDialect(denied);
-		expectHostFileNotCreated(target);
-		// The directory was never granted: no capability ACE and no Low label
-		// reached it, so the denial above is the boundary, not a narrowed config.
-		expect(icaclsText(extra), `${extra} must never carry a capability ACE`).not.toContain("S-1-4-");
-	});
-
-	it("keeps multi-hard-link images at Medium while the rest of the tree inherits Low", { timeout: E2E_TIMEOUT }, () => {
-		// A multi-hard-link process image must stay Medium: the store side of the
-		// hard link is the SAME file object, so lowering the workspace copy would
-		// run that store copy at Low OUTSIDE the sandbox. The grant therefore labels
-		// every such image explicitly Medium BEFORE it propagates its inheritable
-		// Low one, and the explicit label survives.
-		const store = join(root, "store");
-		const bin = join(workspace, "node_modules", ".bin");
-		mkdirSync(bin, { recursive: true });
-		mkdirSync(store);
-		copyFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), join(store, "tool.exe"));
-		linkSync(join(store, "tool.exe"), join(bin, "tool.exe"));
-		// A multi-hard-link file that is NOT an image: only images set a process's
-		// integrity level, so it must inherit the ordinary Low label.
-		writeFileSync(join(store, "shared.dat"), "shared");
-		linkSync(join(store, "shared.dat"), join(bin, "shared.dat"));
-		writeFileSync(join(bin, "plain.txt"), "plain");
-
-		const image = join(bin, "tool.exe");
-		const first = runConfined("workspace-write", nodeScript("process.exit(0);"));
-		expect(first.status, first.stderr).toBe(0);
-		// Every candidate was exempted: the non-fatal line only appears when one
-		// could not be labeled.
-		expect(first.stderr, `no exemption should fail here:\n${first.stderr}`).not.toContain("windows-acl-label:");
-		// The store side is the same file object seen through the other hard link, so
-		// the exemption has to be visible through BOTH spellings.
-		expectExemptImageLabel(image);
-		expectExemptImageLabel(join(store, "tool.exe"));
-		// Everything else inherits the grant's Low label — including the
-		// multi-hard-link file that is not an image. The inherited Low ACE on a FILE
-		// is `(I)(NW)` (no OI/CI: those are directory-inheritance flags).
-		expectInheritedLowLabel(join(bin, "plain.txt"), "a plain file");
-		expectInheritedLowLabel(join(bin, "shared.dat"), "a multi-link non-image");
-
-		// Writing the Medium image from the Low child is denied by the label, not by
-		// the DACL: the same directory accepts the neighbour write below. Only the
-		// write is asserted: deleting a Medium-labelled file from a Low token is
-		// denied on Windows 10 (19045) but allowed on 26xxx builds (the delete is
-		// authorized through the Low parent's DELETE_CHILD right there), so a
-		// delete assertion would encode one build's mandatory-policy behaviour.
-		// The containment difference is recorded as a known limitation instead.
-		const originalBytes = readFileSync(image);
-		const denied = runConfined(
-			"workspace-write",
-			nodeScript(
-				"const fs = require('node:fs'); try { fs.writeFileSync(process.argv[1], 'x'); console.log('ALLOWED'); } catch (error) { console.log('DENIED ' + error.code); console.error(error.message); process.exit(1); }",
-				[image],
-			),
-		);
-		expect(denied.stdout, `the confined write must be denied; child output:\n${denialText(denied)}`).toContain("DENIED");
-		expectDenied(denied);
-		expectDenialDialect(denied);
-		expect(existsSync(image), `${image} must survive`).toBe(true);
-		expect(
-			readFileSync(image).equals(originalBytes),
-			`${image} must keep its bytes: the confined write must not land`,
-		).toBe(true);
-
-		const neighbor = join(bin, "neighbor.txt");
+		const target = join(extra, "allowed.txt");
 		const allowed = runConfined(
 			"workspace-write",
-			nodeScript("require('node:fs').writeFileSync(process.argv[1], 'ok')", [neighbor]),
+			nodeScript("require('node:fs').writeFileSync(process.argv[1], 'ok')", [target]),
+			{ writables: [extra] },
 		);
 		expect(allowed.status, allowed.stderr).toBe(0);
-		expect(readFileSync(neighbor, "utf8")).toBe("ok");
-
-		// A second run re-applies nothing (the exact triple already stands), so the
-		// exemption walk does not run again and the image is still Medium.
-		const second = runConfined("workspace-write", nodeScript("process.exit(0);"));
-		expect(second.status, second.stderr).toBe(0);
-		expect(second.stderr, `a standing grant must not re-report exemptions:\n${second.stderr}`).not.toContain(
-			"windows-acl-label:",
-		);
-		// The exact-skip path must leave the whole shape intact, not merely keep a
-		// Medium substring: repeat the full label assertion for every entry.
-		expectExemptImageLabel(image);
-		expectExemptImageLabel(join(store, "tool.exe"));
-		expectInheritedLowLabel(join(bin, "plain.txt"), "a plain file");
-		expectInheritedLowLabel(join(bin, "shared.dat"), "a multi-link non-image");
+		expect(readFileSync(target, "utf8")).toBe("ok");
+		expectAcl(extra, { capabilityAce: true, ambientDeny: false, lowLabel: false }, "must, after the extra-root grant,");
 	});
 
-	it("release.js restores a granted root and refuses a directory that was never granted", { timeout: E2E_TIMEOUT }, () => {
+	it("adds no Low label or Everyone deny and leaves host delete/replace usable", { timeout: E2E_TIMEOUT }, () => {
+		const child = join(workspace, "child");
+		mkdirSync(child);
+		const target = join(child, "host-managed.txt");
+		writeFileSync(target, "original");
+		const granted = runConfined("workspace-write", nodeScript("process.exit(0);"));
+		expect(granted.status, granted.stderr).toBe(0);
+		expectAcl(workspace, { capabilityAce: true, ambientDeny: false, lowLabel: false }, "must, after the new grant,");
+		expectAcl(child, { capabilityAce: true, ambientDeny: false, lowLabel: false }, "must, after inheritance,");
+
+		writeFileSync(target, "host-write");
+		const replacement = join(child, "replacement.txt");
+		writeFileSync(replacement, "host-replacement");
+		renameSync(replacement, target);
+		expect(readFileSync(target, "utf8")).toBe("host-replacement");
+		rmSync(target);
+		expect(existsSync(target)).toBe(false);
+	});
+
+	it("migrates an exact legacy root, clears inherited Low, then takes the fast path", { timeout: E2E_TIMEOUT }, async () => {
 		const child = join(workspace, "child");
 		mkdirSync(child);
 		writeFileSync(join(child, "file.txt"), "x");
-		const granted = runConfined("workspace-write", nodeScript("process.exit(0);"));
-		expect(granted.status, granted.stderr).toBe(0);
+		await plantLegacyGrant(workspace);
+		expectAcl(workspace, { capabilityAce: true, ambientDeny: true, lowLabel: true }, "must, before migration,");
+		expectAcl(child, { capabilityAce: true, ambientDeny: true, lowLabel: true }, "must, before migration,");
+
+		const migrated = runConfined("workspace-write", nodeScript("process.exit(0);"));
+		expect(migrated.status, migrated.stderr).toBe(0);
+		expectAcl(workspace, { capabilityAce: true, ambientDeny: false, lowLabel: false }, "must, after migration,");
+		expectAcl(child, { capabilityAce: true, ambientDeny: false, lowLabel: false }, "must, after migration,");
+		expect(labelLines(icaclsText(workspace))).toEqual([String.raw`Mandatory Label\Medium Mandatory Level:(NW)`]);
+		const migratedAcl = icaclsText(workspace);
+
+		const second = runConfined("workspace-write", nodeScript("process.exit(0);"));
+		expect(second.status, second.stderr).toBe(0);
+		expect(icaclsText(workspace)).toBe(migratedAcl);
+	});
+
+	it("release.js restores a legacy root and refuses a directory that was never granted", { timeout: E2E_TIMEOUT }, async () => {
+		const child = join(workspace, "child");
+		mkdirSync(child);
+		writeFileSync(join(child, "file.txt"), "x");
+		await plantLegacyGrant(workspace);
 		expect(icaclsText(workspace)).toContain("S-1-4-");
 		expectAcl(child, { capabilityAce: true, ambientDeny: true, lowLabel: true }, "must, before the release,");
 
@@ -673,77 +642,26 @@ describe("windows-acl end-to-end (real runner)", () => {
 		expectHostFileNotCreated(target);
 	});
 
-	/** `dialect: "localized"` cases carry OS/CLR message text; only `node` text is English on every locale. */
-	const deleteOutsideCases: ReadonlyArray<{
-		label: string;
-		fileName: string;
-		command: (victim: string) => string[];
-		/** `cmd /c del` may leave ERRORLEVEL 0 even when the delete is denied. */
-		failSetsExitCode: boolean;
-		dialect: "node" | "localized";
-	}> = [
-		{
-			label: "cmd /c del",
-			fileName: "cmd-del.txt",
-			command: (victim) => [process.env.ComSpec ?? "cmd.exe", "/c", "del", "/f", "/q", victim],
-			failSetsExitCode: false,
-			dialect: "localized",
-		},
-		{
-			label: "powershell Remove-Item",
-			fileName: "remove-item.txt",
-			command: (victim) => [
-				resolvePowerShell(),
-				"-NoProfile",
-				"-NonInteractive",
-				"-Command",
-				`Remove-Item -LiteralPath ${psLiteral(victim)} -Force`,
-			],
-			failSetsExitCode: true,
-			dialect: "localized",
-		},
-		{
-			label: "PowerShell [System.IO.File]::Delete",
-			fileName: "dotnet-delete.txt",
-			command: (victim) => [
-				resolvePowerShell(),
-				"-NoProfile",
-				"-NonInteractive",
-				"-Command",
-				`[System.IO.File]::Delete(${psLiteral(victim)})`,
-			],
-			failSetsExitCode: true,
-			dialect: "localized",
-		},
-		{
-			label: "Node fs.unlinkSync",
-			fileName: "node-unlink.txt",
-			command: (victim) => nodeScript("require('node:fs').unlinkSync(process.argv[1])", [victim]),
-			failSetsExitCode: true,
-			dialect: "node",
-		},
-	];
-
-	for (const { label, fileName, command, failSetsExitCode, dialect } of deleteOutsideCases) {
-		it(`denies deleting a host file outside the workspace via ${label}`, { timeout: E2E_TIMEOUT }, () => {
-			const outsideDir = join(root, "outside");
-			mkdirSync(outsideDir, { recursive: true });
-			const victim = join(outsideDir, fileName);
-			writeFileSync(victim, "must-survive", "utf8");
-			const result = runConfined("workspace-write", command(victim));
-			// Primary, locale-independent evidence: the child failed where the
-			// command sets an exit code, and the host file survived. The denial is
-			// a real access denial, not a "deleted then restored" path.
-			expectDenied(result, { requireNonZeroExit: failSetsExitCode });
-			expect(readFileSync(victim, "utf8")).toBe("must-survive");
-			// The dialect is required only where the text is Node's own (English on
-			// every locale). `cmd`/PowerShell/.NET localize theirs: on a localized
-			// Windows a missing dialect is an expected deviation (checklist §0/§7),
-			// not a confinement failure — the host file above still proves the
-			// boundary.
-			if (dialect === "node") expectDenialDialect(result);
-		});
-	}
+	it("accepts the documented parent-right deletion downgrade without weakening content-write checks", { timeout: E2E_TIMEOUT }, () => {
+		// D7 deliberately removes the Low-label / Everyone-deny layer. Depending on
+		// the host parent DACL, FILE_DELETE_CHILD may now authorize deletion outside
+		// a grant root. Only this case's own fixture is ever exposed to that probe.
+		const outsideDir = join(root, "outside-delete");
+		mkdirSync(outsideDir);
+		const victim = join(outsideDir, "victim.txt");
+		writeFileSync(victim, "fixture-only", "utf8");
+		const result = runConfined("workspace-write", nodeScript("require('node:fs').unlinkSync(process.argv[1])", [victim]));
+		expect(classifyRunnerFailure(result.status, result.stderr, backendFor("windows-acl").failureRules)).toBeUndefined();
+		if (result.status === 0) {
+			expect(existsSync(victim), "a successful unlink must remove only the fixture victim").toBe(false);
+		} else {
+			expectDenied(result);
+			expectDenialDialect(result);
+			expect(readFileSync(victim, "utf8")).toBe("fixture-only");
+		}
+		// The independent outside-content-write case above remains mandatory: D7
+		// accepts this delete downgrade, not arbitrary modification of file bytes.
+	});
 
 	it("allows reading a system file outside the workspace", { timeout: E2E_TIMEOUT }, () => {
 		const systemFile = join(process.env.SystemRoot ?? "C:\\Windows", "win.ini");
@@ -960,7 +878,7 @@ describe("windows-acl end-to-end (real runner)", () => {
 		expectHostFileNotCreated(outside);
 	});
 
-	it("denies a piped-stdio grandchild while ignore-stdio still spawns", { timeout: E2E_TIMEOUT }, () => {
+	it("allows piped-stdio and ignore-stdio grandchildren with the Medium token", { timeout: E2E_TIMEOUT }, () => {
 		const probe = join(workspace, "piped-stdio-probe.cjs");
 		writeFileSync(probe, GRANDCHILD_PROBE, "utf8");
 		const result = runConfined("workspace-write", [process.execPath, probe]);
@@ -972,16 +890,20 @@ describe("windows-acl end-to-end (real runner)", () => {
 			ignoredStatus: number | null;
 			ignoredErrorCode: string | null;
 		};
-		// Documented `EPERM` boundary (design §4.6/§7): a grandchild with
-		// `stdio:'pipe'` cannot create its anonymous pipes under the restricted
-		// token. Node's errno spelling may vary, so assert the outcome — the
-		// piped spawn did not succeed — not the error string.
-		const pipedSpawned = report.pipedStatus === 0 && report.pipedErrorCode === null;
-		expect(pipedSpawned, `piped-stdio grandchild unexpectedly spawned: ${line}`).toBe(false);
-		expect(report.pipedErrorCode, `no error reported for the piped spawn: ${line}`).not.toBeNull();
-		// Control: with `stdio:'ignore'` there is no pipe to create, so the
-		// grandchild must also prove the boundary is the pipe, not a broken spawn.
+		// ignore-stdio creates no pipe and must always succeed.
 		expect(report.ignoredErrorCode, `ignore-stdio grandchild failed: ${line}`).toBeNull();
 		expect(report.ignoredStatus).toBe(0);
+		// libuv creates the server end of stdio pipes with a fixed security
+		// descriptor that ignores the token default DACL. Until the upstream
+		// fix (libuv#5467) reaches Node, piped stdio is expected to fail with
+		// EPERM under this restricted token. Accept only full success or that
+		// exact known limitation; every other result fails.
+		// https://github.com/libuv/libuv/issues/5464
+		if (report.pipedStatus === 0) {
+			expect(report.pipedErrorCode, `piped-stdio grandchild failed: ${line}`).toBeNull();
+		} else {
+			expect(report.pipedStatus, `unexpected piped-stdio status: ${line}`).toBeNull();
+			expect(report.pipedErrorCode, `unexpected piped-stdio error: ${line}`).toBe("EPERM");
+		}
 	});
 });

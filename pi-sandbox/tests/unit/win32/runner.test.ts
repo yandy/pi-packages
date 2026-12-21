@@ -1,11 +1,10 @@
 // pi-sandbox/tests/unit/win32/runner.test.ts
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import koffi from "koffi";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as abi from "../../../src/win32/abi.js";
-import { lockFilePath } from "../../../src/win32/acl.js";
 import { main } from "../../../src/win32/runner.js";
 import { canonicalSidInput, workspaceWriteSid } from "../../../src/win32/sid.js";
 import { allocBytes, fakeAcl, labelAcl, plantImage, sidBytes } from "../../fixtures/fake-acl";
@@ -56,8 +55,7 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
 				return 1;
 			}
 			if (info === null) { koffi.encode(needed as never, "uint32", 16); return 0 }
-			// TokenDefaultDacl 必须给一条非 NULL 的现 DACL，否则 §4.6 的补丁拒绝继续；
-			// TokenIntegrityLevel 的载荷只被 stub 的 SetTokenInformation 消费，写 0 即可。
+			// TokenDefaultDacl 必须给一条非 NULL 的现 DACL，否则默认 DACL 补丁拒绝继续。
 			info.writeBigUInt64LE(cls === abi.TokenDefaultDacl ? 0x9000n : 0n, 0);
 			return 1;
 		},
@@ -118,23 +116,22 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
 		calls.push({ name: "spawn", args: [token, options] });
 		return { pid: 4242, process: 0x7000n, job: 0x7100n };
 	};
-	return { calls, api, sidPointers, spawn, stderr: undefined as { write: (chunk: string) => unknown } | undefined, wait: (process: unknown) => { calls.push({ name: "wait", args: [process] }); return 99 }, wellKnownPointers, ...overrides };
+	return { calls, api, sidPointers, spawn, wait: (process: unknown) => { calls.push({ name: "wait", args: [process] }); return 99 }, wellKnownPointers, ...overrides };
 }
 
 /** EXPLICIT_ACCESS_W 里 Trustee.ptstrName（SID 指针）的字节偏移。 */
 const TRUSTEE_NAME_OFFSET = abi.TRUSTEE_W_OFFSET + abi.TRUSTEE_W_PTSTRNAME_OFFSET;
+/** Removed TokenIntegrityLevel class; kept as a regression-oracle value. */
+const LEGACY_TOKEN_INTEGRITY_LEVEL = 25;
 
 /** 读出一条合并条目里 trustee 命名的 SID 指针。 */
 function mergedTrusteePointer(entries: Buffer) {
 	return entries.readBigUInt64LE(TRUSTEE_NAME_OFFSET);
 }
 
-/**
- * 令牌默认 DACL 补丁是唯一一次单条目（count=1）的 SetEntriesInAclW 合并；
- * 授权路径的两次合并都带 2 条 ACE（环境删除 Deny + 能力 Grant）。
- */
+/** 令牌默认 DACL 补丁以 FILE_ALL_ACCESS 与单条能力 grant 区分。 */
 function defaultDaclTrustee(calls: Array<{ name: string; args: unknown[] }>) {
-	const patches = calls.filter((call) => call.name === "setEntriesInAclW" && call.args[0] === 1);
+	const patches = calls.filter((call) => call.name === "setEntriesInAclW" && call.args[0] === 1 && (call.args[1] as Buffer).readUInt32LE(0) === abi.FILE_ALL_ACCESS);
 	if (patches.length !== 1) throw new Error(`expected exactly one token default-DACL patch, got ${patches.length}`);
 	return mergedTrusteePointer(patches[0].args[1] as Buffer);
 }
@@ -196,23 +193,16 @@ describe("windows-acl runner main", () => {
 		const sids = deps.calls.filter((c) => c.name === "convertStringSidToSidW").map((c) => String(c.args[0]));
 		const tempSid = sids.find((sid) => sid.split("-").length === 6);
 		const workspaceSid = sids.find((sid) => sid.split("-").length === 5);
-		if (tempSid === undefined || workspaceSid === undefined) {
-			throw new Error(`expected both capability SIDs, got ${sids.join(", ")}`);
-		}
-		// §4.6：默认 DACL 补丁必须命名 temp（writeSids[1]）；把 writeSids[1]/[0]
-		// 的两个操作数对调会被这里检出（旧断言只在真机探针里看过指针）。
-		const trustee = defaultDaclTrustee(deps.calls);
-		expect(trustee).toBe(deps.sidPointers.get(tempSid));
-		expect(trustee).not.toBe(deps.sidPointers.get(workspaceSid));
+		if (tempSid === undefined || workspaceSid === undefined) throw new Error(`expected both capability SIDs, got ${sids.join(", ")}`);
+		expect(defaultDaclTrustee(deps.calls)).toBe(deps.sidPointers.get(tempSid));
+		expect(defaultDaclTrustee(deps.calls)).not.toBe(deps.sidPointers.get(workspaceSid));
 	});
 
 	it("names the well-known Everyone SID in the token's default DACL under read-only", async () => {
 		const deps = makeDeps();
 		await main(args("read-only"), deps as never);
-		// read-only 不派生能力 SID，默认 DACL 补丁回退 Everyone（writeSids 为空）。
-		const trustee = defaultDaclTrustee(deps.calls);
-		expect(trustee).toBe(deps.wellKnownPointers.get(abi.WinWorldSid));
-		expect(trustee).not.toBe(deps.wellKnownPointers.get(abi.WinLowLabelSid));
+		expect(defaultDaclTrustee(deps.calls)).toBe(deps.wellKnownPointers.get(abi.WinWorldSid));
+		expect(defaultDaclTrustee(deps.calls)).not.toBe(deps.wellKnownPointers.get(abi.WinLowLabelSid));
 	});
 
 	it("fails closed without spawning when a root grant cannot be applied", async () => {
@@ -317,84 +307,39 @@ describe("windows-acl runner main", () => {
 		expect(defaultDaclTrustee(deps.calls)).toBe(deps.sidPointers.get(tempSid as string));
 	});
 
-	it("runs the image exemption before and after the workspace grant is applied", async () => {
+	it("keeps the token at Medium and never traverses or relabels images", async () => {
 		const bin = join(WS, "bin"); mkdirSync(bin);
 		plantImage(root, bin, "tool.exe");
 		const deps = makeDeps();
-		let next = 0x9000n;
-		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return next++; };
-		await main(args("workspace-write"), deps as never);
-		const exemptions = deps.calls.map((call, index) => ({ call, index })).filter(({ call }) => call.name === "setSecurityInfo");
-		const grant = deps.calls.findIndex((c) => c.name === "setNamedSecurityInfoW");
-		expect(exemptions).toHaveLength(2);
-		expect(exemptions[0]?.index).toBeLessThan(grant);
-		expect(exemptions[1]?.index).toBeGreaterThan(grant);
-		// SetSecurityInfo(handle, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, ...)
-		expect(exemptions[0]?.call.args[2]).toBe(abi.LABEL_SECURITY_INFORMATION);
-		expect(deps.wellKnownPointers.has(abi.WinMediumLabelSid)).toBe(true);
-	});
-
-	it("writes the non-fatal stderr line for each failed exemption pass", async () => {
-		const bin = join(WS, "bin"); mkdirSync(bin);
-		plantImage(root, bin, "locked.exe");
-		plantImage(root, bin, "other.exe");
-		const deps = makeDeps();
-		let next = 0x9000n;
-		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return /locked\.exe$/u.test(String(args[0])) ? -1n : next++; };
-		deps.stderr = { write: vi.fn() };
-		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
-		expect(deps.stderr.write).toHaveBeenCalledTimes(2);
-		expect(deps.stderr.write.mock.calls[0][0]).toMatch(/^windows-acl-label: exempted 1 multi-link image\(s\); 1 not exempted, first: .*locked\.exe\n$/u);
-	});
-
-	it("keeps a failed-exemption marker and retries it on the exact-skip path", async () => {
-		const bin = join(WS, "bin"); mkdirSync(bin);
-		plantImage(root, bin, "tool.exe");
-		const deps = makeDeps();
-		let standing = false;
-		useExactWorkspaceTriple(deps, () => standing);
-		let failImage = true;
-		deps.api.setSecurityInfo = (...args: unknown[]) => {
-			deps.calls.push({ name: "setSecurityInfo", args });
-			return failImage ? 5 : 0;
-		};
-		let next = 0x9000n;
-		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return next++; };
-		deps.stderr = { write: vi.fn() };
-		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
-		const marker = lockFilePath(deps.api as never, WS).replace(/\.lock$/u, ".exempt");
-		expect(existsSync(marker)).toBe(true);
-		expect(deps.stderr.write).toHaveBeenCalled();
-
-		standing = true;
-		failImage = false;
-		deps.stderr.write.mockClear();
-		const secondRunStart = deps.calls.length;
-		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
-		const secondRun = deps.calls.slice(secondRunStart);
-		expect(secondRun.filter((call) => call.name === "setSecurityInfo")).toHaveLength(1);
-		expect(secondRun.some((call) => call.name === "setNamedSecurityInfoW" && call.args[0] === WS)).toBe(false);
-		expect(existsSync(marker)).toBe(false);
-		expect(deps.stderr.write).not.toHaveBeenCalled();
-	});
-
-	it("does not traverse on an exact skip when no exemption marker exists", async () => {
-		const bin = join(WS, "bin"); mkdirSync(bin);
-		plantImage(root, bin, "tool.exe");
-		const deps = makeDeps();
-		useExactWorkspaceTriple(deps, () => true);
 		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
 		expect(deps.calls.some((call) => call.name === "getSecurityInfo" || call.name === "setSecurityInfo")).toBe(false);
 		expect(deps.calls.some((call) => call.name === "createFileW" && String(call.args[0]).includes("tool.exe"))).toBe(false);
+		expect(deps.wellKnownPointers.has(abi.WinMediumLabelSid)).toBe(false);
+		expect(deps.calls.some((call) => call.name === "setTokenInformation" && call.args[1] === LEGACY_TOKEN_INTEGRITY_LEVEL)).toBe(false);
 	});
 
-	it("mirrors the child exit code when the best-effort exemption stderr write throws", async () => {
-		const bin = join(WS, "bin"); mkdirSync(bin);
-		plantImage(root, bin, "locked.exe");
+	it("does not create integrity SIDs or lower the token in read-only mode", async () => {
 		const deps = makeDeps();
-		let next = 0x9000n;
-		deps.api.createFileW = (...args: unknown[]) => { deps.calls.push({ name: "createFileW", args }); return /locked\.exe$/u.test(String(args[0])) ? -1n : next++; };
-		deps.stderr = { write: () => { throw new Error("stderr is closed"); } };
+		await expect(main(args("read-only"), deps as never)).resolves.toBe(99);
+		expect(deps.wellKnownPointers.has(abi.WinLowLabelSid)).toBe(false);
+		expect(deps.wellKnownPointers.has(abi.WinMediumLabelSid)).toBe(false);
+		expect(deps.calls.some((call) => call.name === "setTokenInformation" && call.args[1] === LEGACY_TOKEN_INTEGRITY_LEVEL)).toBe(false);
+	});
+
+	it("passes legacy state to grantWrite so an old workspace root is migrated", async () => {
+		const deps = makeDeps();
+		useExactWorkspaceTriple(deps, () => true);
 		await expect(main(args("workspace-write"), deps as never)).resolves.toBe(99);
+		const workspaceApply = deps.calls.find((call) => call.name === "setNamedSecurityInfoW" && call.args[0] === WS);
+		expect(workspaceApply?.args[2]).toBe(abi.DACL_SECURITY_INFORMATION | abi.LABEL_SECURITY_INFORMATION);
+		expect(deps.calls.some((call) => call.name === "setTokenInformation" && call.args[1] === LEGACY_TOKEN_INTEGRITY_LEVEL)).toBe(false);
+	});
+
+	it("fails closed without spawning when legacy-root migration cannot be applied", async () => {
+		const deps = makeDeps();
+		useExactWorkspaceTriple(deps, () => true);
+		deps.api.setNamedSecurityInfoW = (path: string) => path === WS ? 5 : 0;
+		await expect(main(args("workspace-write"), deps as never)).rejects.toThrowError(/SetNamedSecurityInfoW/);
+		expect(deps.calls.filter((call) => call.name === "spawn" || call.name === "wait")).toEqual([]);
 	});
 });

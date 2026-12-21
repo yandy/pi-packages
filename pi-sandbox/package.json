@@ -4,7 +4,7 @@
 		"access": "public"
 	},
 	"version": "2.1.0",
-	"description": "pi coding-agent extension: process-level sandbox (bwrap / landlock / seatbelt / windows-acl) — workspace writable, everything else readable, fail-closed",
+	"description": "pi coding-agent extension: process-level sandbox (bwrap / landlock / seatbelt / windows-mxc / windows-acl) — workspace writable, everything else readable, fail-closed",
 	"license": "MIT",
 	"repository": {
 		"type": "git",
@@ -52,5 +52,8 @@
 	"dependencies": {
 		"@deepseek-ai/node-addon-system": "^0.1.2",
 		"koffi": "^3.5.0"
+	},
+	"optionalDependencies": {
+		"@microsoft/mxc-sdk": "1.2.0"
 	}
 }

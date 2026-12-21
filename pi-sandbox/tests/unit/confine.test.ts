@@ -180,6 +180,7 @@ describe("windows-acl dialect", () => {
 		const confined = confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
 			hooks: {
 				platform: "win32",
+				windowsMxcRung: () => undefined,
 				windowsAclRung: () => ({ node: "C:\\node.exe", runner: "C:\\pkg\\src\\win32\\runner.js" }),
 			},
 		});
@@ -212,9 +213,9 @@ describe("windows-acl dialect", () => {
 	});
 
 	it("fails closed when the win32 rung cannot be resolved", () => {
-		// 全局 runner 缓存此时已选中 windows-acl，因此下面走的是 confine 自己的 fail-closed 守卫
+		// 显式让 MXC rung 不可用，使无 selected 的选型确定性落到 ACL，不依赖真机是否具备 MXC。
 		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
-			hooks: { platform: "win32", windowsAclRung: () => undefined },
+			hooks: { platform: "win32", windowsMxcRung: () => undefined, windowsAclRung: () => undefined },
 		})).toThrowError(/SANDBOX_UNAVAILABLE/);
 		// 显式注入 selected：不依赖缓存与 selectRunner 路径，确定性地锁定错误类型与 detail
 		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
@@ -249,6 +250,40 @@ describe("windows-acl dialect", () => {
 		expect(() => assertShellAllowed("bash", hostFor("win32"), "danger-full-access")).not.toThrow();
 		expect(() => assertShellAllowed("bash", hostFor("linux"), "workspace-write")).not.toThrow();
 		expect(() => assertShellAllowed("powershell", hostFor("win32"), "read-only")).not.toThrow();
+	});
+});
+
+describe("windows-mxc protected-root fallback gate", () => {
+	const rung = { node: "C:\\node.exe", runner: "C:\\mxc-runner.js", probe: "C:\\mxc-probe.js" };
+	const opts = {
+		tempRoot: TEMP,
+		selected: { runner: "windows-mxc" as const, enforcement: "partial" as const },
+		hooks: { windowsMxcRung: () => rung },
+	};
+
+	it("passes --no-acl-fallback whenever the workspace-write call has a protected root", () => {
+		const confined = confine(["true"], "workspace-write", "C:\\work\\demo", opts);
+		expect(confined.argv).toContain("--protected");
+		expect(confined.argv).toContain("--no-acl-fallback");
+		const index = confined.argv.indexOf("--probe-timeout");
+		expect(confined.argv.slice(index, index + 2)).toEqual(["--probe-timeout", "5000"]);
+	});
+
+	it("forwards this call's probe timeout to the request-probe helper", () => {
+		const confined = confine(["true"], "read-only", "C:\\work\\demo", { ...opts, probeTimeoutMs: 1234 });
+		const index = confined.argv.indexOf("--probe-timeout");
+		expect(confined.argv.slice(index, index + 2)).toEqual(["--probe-timeout", "1234"]);
+	});
+
+	it("restores configured --writable roots for the ACL process backend", () => {
+		const acl = confine(["true"], "workspace-write", "C:\\work\\demo", {
+			tempRoot: TEMP,
+			selected: { runner: "windows-acl", enforcement: "partial" },
+			hooks: { windowsAclRung: () => ({ node: "C:\\node.exe", runner: "C:\\acl-runner.js" }) },
+			extraRoots: ["D:\\extra"],
+		});
+		expect(acl.argv).toContain("--writable");
+		expect(acl.argv).toContain("D:\\extra");
 	});
 });
 

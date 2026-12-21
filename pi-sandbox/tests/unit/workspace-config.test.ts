@@ -114,6 +114,22 @@ describe("resolveWorkspaceConfig", () => {
 		expect(result.config.mode).toBe("workspace-write");
 	});
 
+	it("enables the project layer for windows-mxc selected through the Windows chain", () => {
+		writeProject({ mode: "workspace-write", extraWritableDirs: [extraDir] });
+		const result = resolve({
+			platform: "win32",
+			hooks: {
+				windowsMxcRung: () => ({ node: "C:\\node.exe", runner: "mxc-runner.js", probe: "mxc-probe.js" }),
+				windowsMxcProbe: () => ({ usable: true, tier: "base-container", denyPaths: true }),
+				windowsAclRung: () => ({ node: "C:\\node.exe", runner: "acl-runner.js" }),
+			},
+		});
+		expect(result.projectState).toBe("enabled");
+		expect(result.runnerKind).toBe("windows-mxc");
+		expect(result.config.mode).toBe("workspace-write");
+		expect(result.config.extraWritableDirs).toEqual([realpathSync.native(extraDir)]);
+	});
+
 	it.each([
 		["landlock", "partial"],
 		["windows-acl", "partial"],

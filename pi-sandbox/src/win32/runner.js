@@ -23,13 +23,10 @@
  *    the granted `--temp` root (one per session).
  *  - `fail` here only throws `RunnerFailure`; the entry branch prints exactly
  *    one `windows-acl-run: <detail>` line and owns the 127 exit.
- *  - Every granted root is exempted from the Low label immediately before and
- *    after the grant is applied (`grantWrite`'s hooks, inside the same per-path
- *    lock): the post-apply pass repairs hard links created during propagation.
- *    A failed pass leaves a marker that makes the exact-skip path retry once.
- *    Candidates that could not be exempted print a non-fatal
- *    `windows-acl-label: …` stderr line — never a runner failure. `read-only`
- *    grants nothing, so it exempts nothing.
+ *  - Tokens stay at their caller's Medium integrity. New grants write only the
+ *    capability allow; the legacy Everyone/Low SIDs are supplied solely so
+ *    grantWrite can migrate exact residual state from an older installation.
+ *    There is no image traversal, label exemption, or marker path.
  *
  * Ordering that is load-bearing:
  *  - `assertGrantRootsDisjoint` runs before any Win32 call (workspace-write).
@@ -63,7 +60,6 @@ import * as abi from "./abi.js";
 import { grantWrite } from "./acl.js";
 import { isEntryPoint, parseArgs, requireDirectory, RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE, RunnerFailure } from "./cli.js";
 import { allocPtrSlot, decodePtr, throwLastError, win32 } from "./ffi.js";
-import { clearExemptionMarker, exemptMultiLinkImages, formatExemptionLine, readExemptionMarker, writeExemptionMarker } from "./label.js";
 import { spawnInheritedJobProcess, waitForProcessExit } from "./proc.js";
 import { assertGrantRootsDisjoint, canonicalSidInput, extraWriteSid, tempWriteSid, workspaceWriteSid } from "./sid.js";
 import {
@@ -71,7 +67,6 @@ import {
 	findLogonSid,
 	makeWellKnownSid,
 	openCurrentProcessToken,
-	restrictTokenIntegrity,
 	setTokenDefaultDaclGrant,
 } from "./token.js";
 
@@ -105,7 +100,6 @@ function parseSid(api, sidString) {
  * Test seams for the runner entry.
  * @typedef {object} RunnerDeps
  * @property {Win32Api} [api] - replaces the Win32 binding table.
- * @property {{ write: (chunk: string | Uint8Array) => unknown }} [stderr] - replaces `process.stderr`.
  * @property {(token: bigint, options: Omit<import("./proc.js").SpawnOptions, "token">) => import("./proc.js").JobProcess} [spawn] - replaces the spawner.
  * @property {(process: bigint) => number} [wait] - replaces the wait.
  */
@@ -113,8 +107,7 @@ function parseSid(api, sidString) {
 /**
  * Run one confined command end to end and return its exit code. Injectable
  * for tests: `deps.api` replaces the Win32 binding table, `deps.spawn(token,
- * options)` replaces the spawner, `deps.wait(process)` replaces the wait, and
- * `deps.stderr` replaces `process.stderr` (the non-fatal exemption line).
+ * options)` replaces the spawner, and `deps.wait(process)` replaces the wait.
  * Production defaults resolve `win32()`, `spawnInheritedJobProcess`, and
  * `waitForProcessExit` inside `main`, so importing this module stays
  * side-effect-free apart from the entry branch.
@@ -132,7 +125,6 @@ export async function main(rawArgs, deps = {}) {
 	if (parsed.mode === "workspace-write") assertGrantRootsDisjoint(parsed.workspace, parsed.temp);
 
 	const api = deps.api ?? (await win32());
-	const stderr = deps.stderr ?? process.stderr;
 	const spawn = deps.spawn ?? ((token, options) => spawnInheritedJobProcess(api, { ...options, token }));
 	const wait = deps.wait ?? ((childProcess) => waitForProcessExit(api, childProcess));
 
@@ -151,53 +143,23 @@ export async function main(rawArgs, deps = {}) {
 		: [];
 
 	const currentToken = openCurrentProcessToken(api);
-	const lowLabelSid = makeWellKnownSid(api, abi.WinLowLabelSid);
-	const mediumLabelSid = makeWellKnownSid(api, abi.WinMediumLabelSid);
 	const worldSid = makeWellKnownSid(api, abi.WinWorldSid);
-	// Every granted root exempts its multi-hard-link images immediately BEFORE
-	// the apply and repairs links added during propagation immediately AFTER it.
-	// A failed pass leaves a per-root marker; the exact-skip path retries only
-	// while that marker exists. Diagnostics and marker I/O are best effort.
-	/** @param {string} root */
-	const exempt = (root) => {
-		const report = exemptMultiLinkImages(api, root, mediumLabelSid);
-		if (report.failures.length > 0) {
-			writeExemptionMarker(api, root, report);
-			try {
-				stderr.write(`${formatExemptionLine(report)}\n`);
-			} catch {
-				// Best effort by contract: a closed stderr must not block the command.
-			}
-		} else {
-			clearExemptionMarker(api, root);
-		}
-	};
-	/** @param {string} root @param {bigint} sidPtr */
-	const grant = (root, sidPtr) => {
-		grantWrite(api, root, sidPtr, lowLabelSid, worldSid, {
-			beforeApply: () => exempt(root),
-			afterApply: () => exempt(root),
-			afterSkip: () => {
-				if (readExemptionMarker(api, root) !== null) exempt(root);
-			},
-		});
-	};
 	const writeSids = [];
 	if (workspaceSid !== undefined && tempSid !== undefined) {
+		const legacy = { worldSidPtr: worldSid, lowLabelSidPtr: makeWellKnownSid(api, abi.WinLowLabelSid) };
 		const workspaceSidPtr = parseSid(api, workspaceSid);
 		const tempSidPtr = parseSid(api, tempSid);
-		grant(parsed.workspace, workspaceSidPtr);
-		grant(parsed.temp, tempSidPtr);
+		grantWrite(api, parsed.workspace, workspaceSidPtr, legacy);
+		grantWrite(api, parsed.temp, tempSidPtr, legacy);
 		writeSids.push(workspaceSidPtr, tempSidPtr);
 		for (const extraRoot of extraRoots) {
 			const extraSidPtr = parseSid(api, extraWriteSid(extraRoot));
-			grant(extraRoot, extraSidPtr);
+			grantWrite(api, extraRoot, extraSidPtr, legacy);
 			writeSids.push(extraSidPtr);
 		}
 	}
 	const logonSid = findLogonSid(api, currentToken);
 	const token = createRestrictedToken(api, currentToken, logonSid, writeSids, { world: worldSid }, parsed.mode);
-	restrictTokenIntegrity(api, token, lowLabelSid);
 	// temp → workspace → Everyone: new objects created inside the temp tree must
 	// not acquire the shared workspace capability.
 	setTokenDefaultDaclGrant(api, token, writeSids[1] ?? writeSids[0] ?? worldSid);

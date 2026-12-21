@@ -1,7 +1,7 @@
 # pi-sandbox：项目配置目录只读与项目级配置能力门控设计
 
 日期：2026-12-20
-状态：已实现（Linux bwrap 真机验证通过；landlock / windows-acl 按设计不支持项目层）
+状态：已实现（Linux bwrap 真机验证通过；2026-12-21 起 Windows 首选 windows-mxc 并支持项目层；landlock / windows-acl 按设计不支持项目层）
 取代：`2026-10-14-global-only-config-decision.md` 中“项目级配置永久不读取”的结论；该文的历史风险分析仍有效。
 
 ## 1. 背景
@@ -62,6 +62,7 @@
 | seatbelt | 支持 | 可在 allow 规则之后追加 deny；对不存在的路径也可拒绝创建 |
 | custom runner | 支持 | 现有契约就是 bwrap-compatible argv，复用 bwrap profile 构造 |
 | landlock | 不支持 | 路径规则是权限并集，没有 deny，无法从工作区授予中减去子树 |
+| windows-mxc | 支持 | 请求级 probe 必须确认 deny paths；策略同时拒绝项目目录的词法路径与 realpath，并移除保护树内的写授权 |
 | windows-acl | 不支持 | 本期未实现针对该目录的 deny ACE 与删除权限闭合 |
 | unavailable | 不支持 | 没有可验证的进程侧强制面，不能让项目配置改变后续行为 |
 

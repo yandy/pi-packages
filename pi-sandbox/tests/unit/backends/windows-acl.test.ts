@@ -8,6 +8,8 @@ import {
 	windowsAclBackend,
 	windowsAclRunnerArgv,
 } from "../../../src/backends/windows-acl";
+import { resolveWindowsNode } from "../../../src/backends/windows-runtime";
+import { windowsMxcBackend } from "../../../src/backends/windows-mxc";
 import { prefixOf, readOnly as ro, TEMP, WS, workspaceWrite as wsWrite } from "./helpers";
 
 describe("windowsAclAvailability", () => {
@@ -33,6 +35,11 @@ describe("windowsAclAvailability", () => {
 			runner,
 		});
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("resolveWindowsNode treats an own nodeExecutable property as authoritative", () => {
+		expect(resolveWindowsNode({ nodeExecutable: "C:\\custom\\node.exe" })).toBe("C:\\custom\\node.exe");
+		expect(resolveWindowsNode({ nodeExecutable: undefined })).toBeUndefined();
 	});
 
 	/**
@@ -96,12 +103,14 @@ describe("windowsAclRunnerArgv", () => {
 			.toEqual(windowsAclRunnerArgv(wsWrite, availability));
 	});
 
-	it("never emits --writable, whatever extraRoots the policy carries", () => {
+	it("emits every configured --writable root in workspace-write and none in read-only", () => {
 		const extras = { ...wsWrite, extraRoots: ["/srv/a", "/srv/b"] };
 		expect(windowsAclRunnerArgv(extras, availability)).toEqual([
-			availability.node, availability.runner, "--workspace", WS, "--temp", TEMP, "--mode", "workspace-write",
+			availability.node, availability.runner, "--workspace", WS, "--temp", TEMP,
+			"--writable", "/srv/a", "--writable", "/srv/b", "--mode", "workspace-write",
 		]);
-		expect(prefixOf(windowsAclBackend, extras, { windowsAclRung: () => availability })).not.toContain("--writable");
+		expect(prefixOf(windowsAclBackend, extras, { windowsAclRung: () => availability })).toContain("--writable");
+		expect(windowsAclRunnerArgv({ ...ro, extraRoots: ["/srv/a"] }, availability)).not.toContain("--writable");
 	});
 });
 
@@ -123,13 +132,22 @@ describe("windowsAclBackend", () => {
 		expect(windowsAclBackend.failureRules).toEqual([{ allowedExitCodes: [127], fatalSignatures: ["windows-acl-run: "] }]);
 	});
 
+	it("shares the Windows tool-storage wording with MXC and points users to extraWritableDirs", () => {
+		expect(windowsAclBackend.toolStorageStatusLine).toBe(windowsMxcBackend.toolStorageStatusLine);
+		expect(windowsAclBackend.toolStorageIgnoredWarning).toBe(windowsMxcBackend.toolStorageIgnoredWarning);
+		expect(windowsAclBackend.toolStorageIgnoredWarning).toContain("extraWritableDirs");
+		expect(windowsAclBackend.toolStorageIgnoredWarning).not.toMatch(/low integrity/i);
+		expect(windowsMxcBackend.toolStorageIgnoredWarning).not.toMatch(/low integrity/i);
+	});
+
 	it("does not support project config because it has no nested deny ACL yet", () => {
 		expect(windowsAclBackend.supportsProjectConfig).toBe(false);
 	});
 
-	it("grants no extra root to the process and only configured dirs to the fence", () => {
-		expect(windowsAclBackend.processExtraRoots).toEqual({ toolStorage: false, configuredDirs: false });
+	it("grants configured dirs on both sides, with no file-tools-only suffix or Low-label rationale", () => {
+		expect(windowsAclBackend.processExtraRoots).toEqual({ toolStorage: false, configuredDirs: true });
 		expect(windowsAclBackend.fenceExtraRoots).toEqual({ toolStorage: false, configuredDirs: true });
+		expect(windowsAclBackend.extraWritableStatusSuffix).toBeUndefined();
 		expect(windowsAclBackend.discoversGpuDevices).toBe(false);
 	});
 });

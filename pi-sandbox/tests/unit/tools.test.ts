@@ -1382,7 +1382,7 @@ describe("windows tool wiring", () => {
 		}
 	});
 
-	it("windows-acl: the confined command receives no extra roots and built-in storage is never resolved", async () => {
+	it("windows-acl: configured extra roots reach the command while built-in storage is never resolved", async () => {
 		const manual = realpathSync.native(mkdtempSync(join(tmpdir(), "tools-extra-")));
 		try {
 			const { deps } = makeDeps({
@@ -1391,8 +1391,7 @@ describe("windows tool wiring", () => {
 				selected: { runner: "windows-acl" as const, enforcement: "partial" as const },
 				_extraRoots: [manual],
 			});
-			// 纯测试注入：getter 一被读到就抛错。windows-acl 的进程侧能力表不允许任何额外根，
-			// 所以既不得碰 _toolStorageRoots，也不得把手工目录交给 argv。
+			// 纯测试注入：getter 一被读到就抛错。ACL 现在授予配置目录，但仍不自动授予内置工具存储。
 			Object.defineProperty(deps, "_toolStorageRoots", {
 				get() {
 					throw new Error("built-in roots must not be resolved under windows-acl");
@@ -1400,7 +1399,9 @@ describe("windows tool wiring", () => {
 			});
 			const { powershell } = createSandboxTools(deps);
 			await powershell!.execute("pwsh-win-acl", { command: "Get-ChildItem" }, undefined, undefined, toolCtx());
-			expect(createSandboxPowerShellOpsMock).toHaveBeenLastCalledWith(expect.objectContaining({ extraRoots: [] }));
+			expect(createSandboxPowerShellOpsMock).toHaveBeenLastCalledWith(
+				expect.objectContaining({ extraRoots: [manual] }),
+			);
 		} finally {
 			rmSync(manual, { recursive: true, force: true });
 		}

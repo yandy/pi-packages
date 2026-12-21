@@ -17,8 +17,8 @@ import { prefixOf, TEMP, WS } from "./helpers";
  */
 const EXTRA_ROOTS = ["/srv/extra"];
 const POLICIES = {
-	"read-only": { mode: "read-only" as const, workspaceRoot: WS, tempRoot: TEMP, extraRoots: EXTRA_ROOTS },
-	"workspace-write": { mode: "workspace-write" as const, workspaceRoot: WS, tempRoot: TEMP, extraRoots: EXTRA_ROOTS },
+	"read-only": { mode: "read-only" as const, workspaceRoot: WS, tempRoot: TEMP, probeTimeoutMs: 5000, extraRoots: EXTRA_ROOTS },
+	"workspace-write": { mode: "workspace-write" as const, workspaceRoot: WS, tempRoot: TEMP, probeTimeoutMs: 5000, extraRoots: EXTRA_ROOTS },
 };
 const CUSTOM = customRunnerBackend({ runnerCommand: ["myrunner"], runnerFailureSignatures: ["myrunner: "] });
 const BACKEND_CASES: readonly (readonly [string, SandboxBackend])[] = [
@@ -29,9 +29,14 @@ const BACKEND_CASES: readonly (readonly [string, SandboxBackend])[] = [
 const isSingleLine = (text: string) => text.length > 0 && !/[\r\n]/u.test(text);
 
 describe.each(BACKEND_CASES)("backend contract: %s", (_name, backend) => {
+	const hooks: BackendHooks = {
+		discoverGpuDevices: () => [],
+		windowsAclRung: () => ({ node: "node", runner: "runner.js" }),
+		windowsMxcRung: () => ({ node: "node", runner: "mxc-runner.js", probe: "mxc-probe.js" }),
+	};
+
 	it("confine composes the backend prefix, '--' and the command, and carries its dialect and failure rules", () => {
 		// 经真实的 confine 编排断言，而不是自己拼接 '--'：编排回归（漏拼、错序、读错字段）必须在这里变红。
-		const hooks: BackendHooks = { discoverGpuDevices: () => [], windowsAclRung: () => ({ node: "node", runner: "runner.js" }) };
 		const opts =
 			backend === CUSTOM
 				? { tempRoot: TEMP, runnerCommand: ["myrunner"], runnerFailureSignatures: ["myrunner: "], hooks }
@@ -48,13 +53,13 @@ describe.each(BACKEND_CASES)("backend contract: %s", (_name, backend) => {
 	});
 
 	it("workspace-write: every root the process-side capability allows appears in the prefix", () => {
-		const prefix = JSON.stringify(prefixOf(backend, POLICIES["workspace-write"]));
+		const prefix = JSON.stringify(prefixOf(backend, POLICIES["workspace-write"], hooks));
 		const granted = writableRoots("workspace-write", WS, TEMP, backend.processExtraRoots.configuredDirs ? EXTRA_ROOTS : []);
 		for (const root of granted) expect(prefix).toContain(JSON.stringify(root).slice(1, -1));
 	});
 
 	it("read-only: no extra root reaches the process", () => {
-		const prefix = JSON.stringify(prefixOf(backend, POLICIES["read-only"]));
+		const prefix = JSON.stringify(prefixOf(backend, POLICIES["read-only"], hooks));
 		for (const root of EXTRA_ROOTS) expect(prefix).not.toContain(root);
 	});
 
@@ -72,6 +77,34 @@ describe.each(BACKEND_CASES)("backend contract: %s", (_name, backend) => {
 			expect(rule.fatalSignatures.length).toBeGreaterThan(0);
 			for (const signature of rule.fatalSignatures) expect(isSingleLine(signature)).toBe(true);
 		}
+	});
+});
+
+describe("windows-mxc contract specifics", () => {
+	it("keeps the '--' command boundary, exit-127 gate, both runner signatures and every writable root", () => {
+		const backend = backendFor("windows-mxc");
+		const hooks: BackendHooks = {
+			windowsMxcRung: () => ({ node: "node", runner: "mxc-runner.js", probe: "mxc-probe.js" }),
+		};
+		const selected = { runner: "windows-mxc" as const, enforcement: backend.enforcement };
+		const confined = confine(["prog", "--flag"], "workspace-write", WS, {
+			tempRoot: TEMP,
+			selected,
+			hooks,
+			extraRoots: EXTRA_ROOTS,
+		});
+		expect(confined.argv.slice(-3)).toEqual(["--", "prog", "--flag"]);
+		expect(confined.argv).toContain("--writable");
+		expect(confined.argv).toContain(EXTRA_ROOTS[0]);
+		expect(confined.argv).toContain("--protected");
+		expect(confined.runnerFailureRules).toEqual([{
+			allowedExitCodes: [127],
+			fatalSignatures: ["windows-mxc-run: ", "windows-acl-run: "],
+		}]);
+
+		const readOnly = confine(["prog"], "read-only", WS, { tempRoot: TEMP, selected, hooks, extraRoots: EXTRA_ROOTS });
+		expect(readOnly.argv).not.toContain("--writable");
+		expect(readOnly.argv).not.toContain("--protected");
 	});
 });
 

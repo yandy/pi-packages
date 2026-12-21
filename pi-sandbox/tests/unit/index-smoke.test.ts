@@ -165,6 +165,24 @@ async function readPermissionStatus(
 	return String(notify.mock.calls[0]?.[0]);
 }
 
+async function primeWin32Selection(runner: "windows-mxc" | "windows-acl"): Promise<void> {
+	const backends = await import("../../src/backends");
+	backends.resetRunnerCache();
+	const mxc = {
+		node: "C:\\node.exe",
+		runner: "C:\\pkg\\mxc-runner.js",
+		probe: "C:\\pkg\\mxc-probe.js",
+	};
+	const acl = { node: "C:\\node.exe", runner: "C:\\pkg\\acl-runner.js" };
+	const selected = backends.selectRunner(5000, {
+		platform: "win32",
+		windowsMxcRung: runner === "windows-mxc" ? () => mxc : () => undefined,
+		windowsMxcProbe: () => ({ usable: true, tier: "base-container", denyPaths: true }),
+		windowsAclRung: () => acl,
+	});
+	expect(selected.runner).toBe(runner);
+}
+
 function parentCtx(sessionId: string, hasUI = true) {
 	return { hasUI, sessionManager: { getSessionId: () => sessionId }, ui: { select: async () => "Allow once", input: async () => "because" } };
 }
@@ -274,19 +292,47 @@ describe("extension activate", () => {
 		expect(status).toContain("sandbox mode: workspace-write (config default)");
 	});
 
-	it("/permission names the unsupported runner and does not claim shell protection", async () => {
+	it("/permission names windows-acl and does not claim shell protection for an ignored project layer", async () => {
 		const project = join(dir, "windows-project");
 		mkdirSync(join(project, CONFIG_DIR_NAME), { recursive: true });
 		writeFileSync(
 			join(project, CONFIG_DIR_NAME, "settings.json"),
 			JSON.stringify({ extensionSettings: { "pi-sandbox": { mode: "danger-full-access" } } }),
 		);
+		await primeWin32Selection("windows-acl");
 
 		const status = await readPermissionStatus(project, undefined, hostFor("win32"), true);
 
-		expect(status).toMatch(/project config: ignored \((windows-acl|unavailable) cannot protect/u);
-		expect(status).toContain("NOT enforced by confined shell");
+		expect(status).toContain(`project config: ignored (windows-acl cannot protect ${join(project, CONFIG_DIR_NAME)})`);
+		expect(status).toContain("NOT enforced by confined shell (windows-acl)");
 		expect(status).toContain("write/edit: denied");
+	});
+
+	it("/permission reports an MXC-selected trusted project layer as enabled", async () => {
+		const project = join(dir, "windows-mxc-project");
+		const extra = mkdtempSync(join(tmpdir(), "permission-mxc-extra-"));
+		try {
+			mkdirSync(join(project, CONFIG_DIR_NAME), { recursive: true });
+			writeFileSync(
+				join(project, CONFIG_DIR_NAME, "settings.json"),
+				JSON.stringify({
+					extensionSettings: {
+						"pi-sandbox": { mode: "workspace-write", extraWritableDirs: [extra] },
+					},
+				}),
+			);
+			await primeWin32Selection("windows-mxc");
+
+			const status = await readPermissionStatus(project, undefined, hostFor("win32"), true);
+
+			expect(status).toContain(`project config: enabled (${join(project, CONFIG_DIR_NAME, "settings.json")})`);
+			expect(status).toContain("read-only in confined shell (windows-mxc)");
+			expect(status).toContain(`extra writable: ${realpathSync.native(extra)}`);
+			expect(status).not.toContain("file tools only");
+			expect(status).not.toContain("ignored");
+		} finally {
+			rmSync(extra, { recursive: true, force: true });
+		}
 	});
 
 	it("/permission 显示额外可写目录，非 workspace-write 时标注 inactive", async () => {
@@ -381,25 +427,29 @@ describe("tool storage status", () => {
 		expect(String(notify.mock.calls[0]?.[0])).not.toContain("auto (uv)");
 	});
 
-	it("win32 without a custom runner: extra writable dirs are file-tools-only in workspace-write", async () => {
-		const extra = mkdtempSync(join(tmpdir(), "permission-extra-"));
-		try {
-			writeSandboxSettings({ mode: "workspace-write", extraWritableDirs: [extra] });
-			vi.resetModules();
-			const { fakePi, commandHandlers } = makeFakePi();
-			(await import("../../index")).createSandboxExtension(fakePi as never, { host: hostFor("win32") });
-			const notify = vi.fn();
-			await commandHandlers.permission.handler("", { ui: { notify }, cwd: project });
-			const text = String(notify.mock.calls[0]?.[0]);
-			expect(text).toContain(
-				`extra writable: ${realpathSync.native(extra)} (file tools only on Windows — confined commands are denied)`,
-			);
-			expect(text).toContain("tool storage: not granted on Windows");
-			expect(text).not.toContain("(inactive");
-		} finally {
-			rmSync(extra, { recursive: true, force: true });
-		}
-	});
+	it.each(["windows-acl", "windows-mxc"] as const)(
+		"win32 with %s selected: extra writable dirs carry no file-tools-only suffix",
+		async (runner) => {
+			const extra = mkdtempSync(join(tmpdir(), "permission-extra-"));
+			try {
+				writeSandboxSettings({ mode: "workspace-write", extraWritableDirs: [extra] });
+				vi.resetModules();
+				await primeWin32Selection(runner);
+				const { fakePi, commandHandlers } = makeFakePi();
+				(await import("../../index")).createSandboxExtension(fakePi as never, { host: hostFor("win32") });
+				const notify = vi.fn();
+				await commandHandlers.permission.handler("", { ui: { notify }, cwd: project });
+				const text = String(notify.mock.calls[0]?.[0]);
+				expect(text).toContain(`extra writable: ${realpathSync.native(extra)}`);
+				expect(text).not.toContain("file tools only");
+				expect(text).not.toContain("confined commands are denied");
+				expect(text).toContain("tool storage: not granted on Windows");
+				expect(text).not.toContain("(inactive");
+			} finally {
+				rmSync(extra, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("win32 with a custom runner keeps the auto line", async () => {
 		vi.resetModules();

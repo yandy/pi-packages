@@ -22,7 +22,6 @@ describe("win32 abi constants", () => {
 		expect(abi.TOKEN_GROUPS_OFFSET).toBe(8);
 		expect(abi.ACL_HEADER_SIZE).toBe(8);
 		expect(abi.MANDATORY_ACE_OVERHEAD).toBe(8);
-		expect(abi.TOKEN_MANDATORY_LABEL_SIZE).toBe(16);
 		expect(abi.SECURITY_MAX_SID_SIZE).toBe(68);
 		expect(abi.SID_MAX_SUB_AUTHORITIES).toBe(15);
 	});
@@ -45,14 +44,15 @@ describe("win32 abi constants", () => {
 
 	it("keeps the token and label constants", () => {
 		expect([abi.WinWorldSid, abi.WinLowLabelSid]).toEqual([1, 66]);
-		expect([abi.TokenGroups, abi.TokenDefaultDacl, abi.TokenIntegrityLevel]).toEqual([2, 6, 25]);
+		expect([abi.TokenGroups, abi.TokenDefaultDacl]).toEqual([2, 6]);
 		expect(abi.WRITE_RESTRICTED).toBe(0x8);
 		expect(abi.DISABLE_MAX_PRIVILEGE).toBe(0x1);
 		expect("LUA_TOKEN" in abi).toBe(false);
 		expect(abi.SYSTEM_MANDATORY_LABEL_NO_WRITE_UP).toBe(0x1);
 		expect(abi.SYSTEM_MANDATORY_LABEL_ACE_TYPE).toBe(0x11);
-		expect(abi.SE_GROUP_INTEGRITY).toBe(0x20);
 		expect(abi.SE_GROUP_LOGON_ID).toBe(0xc0000000);
+		expect("TokenIntegrityLevel" in abi).toBe(false);
+		expect("SE_GROUP_INTEGRITY" in abi).toBe(false);
 		expect(abi.ACL_REVISION).toBe(2);
 	});
 

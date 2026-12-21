@@ -6,14 +6,12 @@
  * failure is reported with the API name, the exact Win32 code, the formatted
  * system text, and the affected path.
  *
- * Each grant applies three edits in ONE SetNamedSecurityInfoW call: the
- * capability-SID allow ACE, a Deny ACE that removes the ambient
- * `FILE_DELETE_CHILD` right from the world SID, and a Low no-write-up
- * mandatory label ({@link buildLabelAcl}). The deny is what keeps one
- * granted root out of another's reach: Windows also authorizes a delete from
- * the parent directory's `FILE_DELETE_CHILD` right, which the token's
- * write-restricted intersection does not reach, and every granted root carries
- * the Low label that clears the integrity check.
+ * Each new grant adds only the path capability-SID allow ACE. When a root
+ * still carries this package's previous Everyone FILE_DELETE_CHILD deny or
+ * inheritable Low label, the same locked read-merge-write migrates that exact
+ * legacy state: the explicit deny leaves and an owned root receives a
+ * non-inheritable Medium label that clears inherited Low labels. Foreign Low
+ * labels and near-miss ACEs are not ownership evidence and stay untouched.
  *
  * Concurrency: grants are read-merge-write against the directory's CURRENT
  * DACL, and the whole get-merge-set sequence runs under a per-path exclusive
@@ -43,8 +41,10 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import {
+	allocBytes,
 	allocOverlapped,
 	allocPtrSlot,
+	allocUint32,
 	decodeBytes,
 	decodePtr,
 	decodeSidAt,
@@ -52,6 +52,7 @@ import {
 	decodeUint16At,
 	decodeUint32At,
 	encodeBytes,
+	encodeUint32,
 	getTempPath,
 	isInvalidHandle,
 	isNullPtr,
@@ -77,9 +78,8 @@ const MAX_ACL_SIZE = 1_048_576;
  * perms@0, mode@4, inheritance@8, Trustee@16 { pMultipleTrustee@16,
  * MultipleTrusteeOperation@24, TrusteeForm@28, TrusteeType@32, ptstrName@40 }.
  * `permissions` is the access mask. `inheritance` defaults to children of
- * both kinds; the ambient-delete deny narrows it to containers because
- * FILE_DELETE_CHILD is meaningless on a file and its bit would otherwise
- * spread through the file's inherited mask.
+ * both kinds. Legacy migration and its fixtures use the narrower container
+ * inheritance of the old ambient-delete deny.
  *
  * The trustee SID is written at the ABSOLUTE position inside EXPLICIT_ACCESS_W:
  * `TRUSTEE_W_OFFSET + TRUSTEE_W_PTSTRNAME_OFFSET` (16 + 24 = 40).
@@ -207,13 +207,13 @@ export function readCurrentSecurity(api, path) {
 /**
  * Build a mandatory label ACL: one SYSTEM_MANDATORY_LABEL_ACE naming
  * `labelSidPtr` with the no-write-up policy, inheriting as `inheritance` says.
- * The default inherits to subcontainers and objects so later children carry
- * the same label; labelling a single object (an image exemption, the release
- * clear) passes 0. The caller frees the returned ACL with LocalFree
+ * Legacy-root migration and manual release pass 0 for an explicit,
+ * non-inheritable Medium label; inheritance propagation then removes Low ACEs
+ * inherited from the old root. The caller frees the returned ACL with LocalFree
  * (SetNamedSecurityInfoW/SetSecurityInfo copy it); every Win32 call is checked
  * and a half-built ACL is released before the error is thrown.
  * @param {Win32Api} api - the binding table.
- * @param {bigint} labelSidPtr - the integrity SID the label names (Low for a write grant, Medium for an image exemption or a release clear).
+ * @param {bigint} labelSidPtr - the integrity SID the label names.
  * @param {number} [inheritance] - the label ACE inheritance flags.
  * @returns {bigint} the ACL carrying the single label ACE.
  */
@@ -245,72 +245,99 @@ export function buildLabelAcl(api, labelSidPtr, inheritance = abi.SUB_CONTAINERS
 }
 
 /**
- * True when the label ACL already carries the EXACT label this module would
- * add (mandatory-label ACE, OI|CI inheritance, no-write-up policy, the Low
- * SID), so a re-grant can skip the eager full-tree propagation.
- * @param {bigint} labelAcl - the current label ACL pointer (from {@link readCurrentSecurity}).
+ * True when the SACL carries the exact inheritable Low label written by the
+ * previous grant implementation. Only this shape is eligible for migration.
+ * @param {bigint | Buffer | null} labelAcl - the current label ACL pointer (from {@link readCurrentSecurity}).
  * @param {bigint} lowLabelSidPtr - the Low integrity SID to match.
- * @returns {boolean} whether the exact label ACE is already present.
+ * @returns {boolean} whether the exact legacy label ACE is present.
  */
 function hasExactLabel(labelAcl, lowLabelSidPtr) {
-	return readAces(labelAcl).some(
+	return !isNullPtr(labelAcl) && readAces(labelAcl).some(
 		(ace) =>
 			ace.type === abi.SYSTEM_MANDATORY_LABEL_ACE_TYPE &&
 			ace.flags === abi.SUB_CONTAINERS_AND_OBJECTS_INHERIT &&
 			ace.mask === abi.SYSTEM_MANDATORY_LABEL_NO_WRITE_UP &&
-			sameSidAt(labelAcl, ace.sidOffset, lowLabelSidPtr, 0),
+			sameSidAt(/** @type {bigint | Buffer} */ (labelAcl), ace.sidOffset, lowLabelSidPtr, 0),
 	);
 }
 
+/** Create the Medium SID only when an owned legacy root needs label migration. */
+/** @param {Win32Api} api */
+function makeMediumLabelSid(api) {
+	const sid = allocBytes(abi.SECURITY_MAX_SID_SIZE);
+	const sizeSlot = allocUint32();
+	encodeUint32(sizeSlot, abi.SECURITY_MAX_SID_SIZE);
+	if (api.createWellKnownSid(abi.WinMediumLabelSid, null, sid, sizeSlot) === 0) {
+		throwLastError(api, "CreateWellKnownSid", `type ${abi.WinMediumLabelSid}`);
+	}
+	if (api.isValidSid(sid) === 0) throwLastError(api, "IsValidSid", "CreateWellKnownSid Medium label");
+	return sid;
+}
+
 /**
- * Shared tail of grantWrite: merge `entries` into `oldAcl`
- * (null = no explicit DACL yet; SetEntriesInAclW builds one from scratch),
- * free the descriptor before applying the merged ACL, apply the merged DACL
- * together with the Low label in one SetNamedSecurityInfoW call, then free
- * every ACL this call owns — checking each call and reporting with the
- * caller's label. The entry count derives from the buffer, so a grant can
- * carry its capability ACE and its ambient-delete deny in one merge.
- * This package only grants, so the label edit is ALWAYS "apply".
+ * Merge the single capability entry into either the current DACL or the
+ * rebuilt legacy-denyless DACL, then apply it with an optional migration label.
+ * A null label selects DACL_SECURITY_INFORMATION only. The descriptor owns
+ * `oldAcl`; `rebuiltAcl`, the merged ACL, and a non-null label are independent
+ * LocalAlloc allocations. Every path releases its owned allocations, and an
+ * apply failure is reported before cleanup failures.
  * @param {Win32Api} api - the binding table.
- * @param {string} path - the directory the DACL and label edits apply to.
+ * @param {string} path - the directory the DACL and optional label edits apply to.
  * @param {Buffer} entries - packed EXPLICIT_ACCESS_W records to merge.
- * @param {bigint|null} oldAcl - the current explicit DACL (from {@link readCurrentSecurity}).
- * @param {bigint} labelAcl - the Low mandatory label ACL to apply alongside the DACL.
+ * @param {bigint|null} oldAcl - the current explicit DACL owned by `descriptor`.
+ * @param {bigint|null} labelAcl - the migration Medium label, or null for a DACL-only grant.
  * @param {bigint|null} descriptor - the descriptor allocation owning `oldAcl`.
  * @param {string} label - the caller's name for error details.
+ * @param {bigint|null} [rebuiltAcl] - independently owned DACL with the exact legacy deny removed.
  */
-function mergeAndApply(api, path, entries, oldAcl, labelAcl, descriptor, label) {
+function mergeAndApply(api, path, entries, oldAcl, labelAcl, descriptor, label, rebuiltAcl = null) {
+	/** @param {bigint|null} pointer */
+	const free = (pointer) => {
+		if (pointer !== null) api.localFree(pointer);
+	};
 	const newAclSlot = allocPtrSlot();
-	const mergeResult = api.setEntriesInAclW(entries.length / abi.EXPLICIT_ACCESS_W_SIZE, entries, oldAcl, newAclSlot);
+	const mergeResult = api.setEntriesInAclW(
+		entries.length / abi.EXPLICIT_ACCESS_W_SIZE,
+		entries,
+		rebuiltAcl ?? oldAcl,
+		newAclSlot,
+	);
 	if (mergeResult !== abi.ERROR_SUCCESS) {
-		if (descriptor !== null) api.localFree(descriptor); // frees the ACL block too
-		api.localFree(labelAcl);
+		free(descriptor);
+		free(rebuiltAcl);
+		free(labelAcl);
 		throwWin32(api, "SetEntriesInAclW", mergeResult, `${label}(${path})`);
 	}
 	const newAcl = decodePtr(newAclSlot);
 	if (newAcl === null) {
-		if (descriptor !== null) api.localFree(descriptor);
-		api.localFree(labelAcl);
+		free(descriptor);
+		free(rebuiltAcl);
+		free(labelAcl);
 		throwWin32(api, "SetEntriesInAclW", api.getLastError(), `${label}(${path}): null new ACL`);
 	}
 
-	// The descriptor block (oldAcl included) is dead after the merge — free it
-	// before applying, exactly like the POC.
+	// The old descriptor and rebuilt source are dead after the merge. The new
+	// ACL and optional label must remain alive until SetNamedSecurityInfoW returns.
 	const freedDescriptor = descriptor !== null ? api.localFree(descriptor) : null;
+	const freedRebuilt = rebuiltAcl !== null ? api.localFree(rebuiltAcl) : null;
+	const information = abi.DACL_SECURITY_INFORMATION | (labelAcl === null ? 0 : abi.LABEL_SECURITY_INFORMATION);
 	const applyResult = api.setNamedSecurityInfoW(
 		path,
 		abi.SE_FILE_OBJECT,
-		abi.DACL_SECURITY_INFORMATION | abi.LABEL_SECURITY_INFORMATION,
+		information,
 		null,
 		null,
 		newAcl,
 		labelAcl,
 	);
 	const freedNew = api.localFree(newAcl);
-	const freedLabel = api.localFree(labelAcl);
+	const freedLabel = labelAcl !== null ? api.localFree(labelAcl) : null;
 	if (applyResult !== abi.ERROR_SUCCESS) throwWin32(api, "SetNamedSecurityInfoW", applyResult, `${label}(${path})`);
 	if (freedDescriptor !== null && !isNullPtr(freedDescriptor)) {
 		throwLastError(api, "LocalFree", `${label}(${path}) descriptor`);
+	}
+	if (freedRebuilt !== null && !isNullPtr(freedRebuilt)) {
+		throwLastError(api, "LocalFree", `${label}(${path}) rebuilt ACL`);
 	}
 	if (!isNullPtr(freedNew)) throwLastError(api, "LocalFree", `${label}(${path}) new ACL`);
 	if (!isNullPtr(freedLabel)) throwLastError(api, "LocalFree", `${label}(${path}) label ACL`);
@@ -449,13 +476,10 @@ export function hasExactGrant(oldAcl, sidPtr) {
 }
 
 /**
- * True when the explicit DACL already carries the EXACT ambient-delete deny:
- * the container-inherited Deny ACE for {@link abi.FILE_DELETE_CHILD} naming
- * the world SID. It is part of the idempotent skip, so a root granted by an
- * earlier build receives the deny on its next provision. The deny never
- * carries OI|CI: the right is evaluated on directories, and inheriting its bit
- * onto files would deny every FILE_ALL_ACCESS/GENERIC_ALL open inside the root
- * (0x40 is a member of that mask).
+ * True when the explicit DACL carries the EXACT non-inherited ambient-delete
+ * deny written by the previous implementation: container inheritance only,
+ * FILE_DELETE_CHILD only, naming Everyone. Its presence blocks the fast path
+ * and selects precise removal; inherited or otherwise near-miss ACEs stay.
  * @param {bigint} oldAcl - the current explicit DACL pointer (from {@link readCurrentSecurity}).
  * @param {bigint} worldSidPtr - the Everyone SID the deny names.
  * @returns {boolean} whether the exact deny ACE is already present.
@@ -529,84 +553,72 @@ export function hasExplicitOwnedCapabilityAce(acl, ownedSidPtrs) {
 }
 
 /**
- * Grant `GRANT_MASK` (Write+Delete, displays as "Modify") to the capability SID
- * on `path`, deny the world SID the ambient `FILE_DELETE_CHILD` right, and
- * apply the Low mandatory label — one merge. The deny inherits to containers
- * only: the right is evaluated on directories, and inheriting its bit onto
- * files would deny every `FILE_ALL_ACCESS`/`GENERIC_ALL` open inside the root
- * (0x40 is a member of that mask). The capability ACE's DELETE bit is then the
- * only delete authority inside the root, so a file whose own DACL grants no
- * DELETE is no longer deletable through its parent's rights.
+ * Grant `GRANT_MASK` (Write+Delete, excluding WRITE_DAC/WRITE_OWNER) to the
+ * path capability SID. New grants never add an Everyone deny or a SACL label.
  *
- * Idempotent: the exact ACE, deny, and label together SKIP the
- * SetNamedSecurityInfoW apply, which would otherwise re-propagate the
- * identical descriptor across the whole tree (eager inheritance; minutes on
- * large workspaces). Otherwise read-merge-write, so pre-existing explicit ACEs
- * survive. Runs under the per-path lock. The directory must be owned by the
- * caller AND grant WRITE_OWNER (the label lives in the SACL; owner-implicit
- * rights cover only READ_CONTROL and WRITE_DAC) — a Full-control workspace
- * satisfies both.
+ * `legacy` supplies the old Everyone/Low SIDs solely for one-time migration.
+ * An exact explicit deny is rebuilt out of the DACL. The exact inheritable Low
+ * label is replaced by a non-inheritable Medium label only when the same path
+ * already carries its exact explicit capability grant; a same-shaped SID for
+ * another path, an inherited grant, or no capability ACE is not ownership
+ * evidence, so foreign Low remains untouched. All work is serialized by the
+ * per-path lock and any read/rebuild/merge/apply failure propagates before the
+ * runner can spawn a command.
  *
- * `hooks.beforeApply` runs inside the lock, after the exact ACE/deny/label
- * triple missed and BEFORE anything is written, so a caller can make edits
- * that must survive the apply (an explicit Medium label on a shared image is
- * not overwritten by the inheritable Low one). It runs inside the try block
- * that owns the descriptor allocation: a throwing hook releases it once and
- * the original error propagates, like a throwing `buildLabelAcl`. The exact
- * triple skip calls neither `beforeApply` nor `afterApply`.
- * `hooks.afterApply` runs inside the same lock after mergeAndApply succeeds,
- * so a caller can repair objects linked into the tree during the apply. On the
- * exact-skip path `hooks.afterSkip` runs after the descriptor is freed; the
- * return value remains `{ applied: false }`. Any throwing hook propagates.
+ * The fast path requires the exact grant AND neither legacy item requiring
+ * migration. An exact allow alone therefore cannot hide an old deny or Low.
  * @param {Win32Api} api - the binding table.
- * @param {string} path - the directory whose DACL and label gain the grant (the workspace or temp root).
- * @param {bigint} sidPtr - the capability SID the ACE names.
- * @param {bigint} lowLabelSidPtr - the Low integrity SID the mandatory label names.
- * @param {bigint} worldSidPtr - the Everyone SID the ambient-delete deny names.
- * @param {{beforeApply?: () => void, afterApply?: () => void, afterSkip?: () => void}} [hooks] - grant lifecycle hooks, all called inside the lock.
- * @returns {{applied: boolean}} whether the security descriptor was written (`false` = the exact triple already stood).
+ * @param {string} path - the directory whose DACL gains the grant.
+ * @param {bigint} sidPtr - the path capability SID the ACE names.
+ * @param {{worldSidPtr: bigint, lowLabelSidPtr: bigint}} [legacy] - old Everyone/Low SIDs used only to recognize and migrate residual state.
+ * @returns {{applied: boolean}} whether a DACL/SACL write occurred.
  */
-export function grantWrite(api, path, sidPtr, lowLabelSidPtr, worldSidPtr, hooks = {}) {
+export function grantWrite(api, path, sidPtr, legacy) {
 	return withPathLock(api, path, () => {
 		const { oldAcl, labelAcl, descriptor } = readCurrentSecurity(api, path);
-		if (
-			oldAcl !== null &&
-			labelAcl !== null &&
-			hasExactGrant(oldAcl, sidPtr) &&
-			hasExactDeny(oldAcl, worldSidPtr) &&
-			hasExactLabel(labelAcl, lowLabelSidPtr)
-		) {
-			// The exact ACE, deny, and label stand: releasing the descriptor is the whole operation.
+		const exactGrant = oldAcl !== null && hasExactGrant(oldAcl, sidPtr);
+		const removeLegacyDeny = legacy !== undefined && oldAcl !== null && hasExactDeny(oldAcl, legacy.worldSidPtr);
+		const migrateLegacyLabel = legacy !== undefined && exactGrant && hasExactLabel(labelAcl, legacy.lowLabelSidPtr);
+		if (exactGrant && !removeLegacyDeny && !migrateLegacyLabel) {
 			if (descriptor !== null) {
 				const freed = api.localFree(descriptor);
 				if (!isNullPtr(freed)) throwLastError(api, "LocalFree", `grantWrite(${path}) descriptor`);
 			}
-			hooks.afterSkip?.();
 			return { applied: false };
 		}
-		let label;
+
+		/** @type {bigint|null} */
+		let rebuiltAcl = null;
+		/** @type {bigint|null} */
+		let migrationLabel = null;
 		try {
-			hooks.beforeApply?.();
-			label = buildLabelAcl(api, lowLabelSidPtr);
+			if (removeLegacyDeny) {
+				const source = /** @type {bigint} */ (oldAcl);
+				const worldSidPtr = /** @type {bigint} */ (legacy?.worldSidPtr);
+				rebuiltAcl = rebuildAcl(api, source, (ace) =>
+					(ace.flags & abi.INHERITED_ACE) !== 0 || !isExactDenyAce(source, ace, worldSidPtr));
+			}
+			if (migrateLegacyLabel) {
+				const mediumLabelSid = makeMediumLabelSid(api);
+				migrationLabel = buildLabelAcl(api, mediumLabelSid, 0);
+			}
 		} catch (error) {
-			// The read already owns a descriptor allocation; release it before the
-			// hook or label failure propagates.
+			// Best-effort cleanup must not replace the migration failure.
 			if (descriptor !== null) api.localFree(descriptor);
+			if (rebuiltAcl !== null) api.localFree(rebuiltAcl);
+			if (migrationLabel !== null) api.localFree(migrationLabel);
 			throw error;
 		}
 		mergeAndApply(
 			api,
 			path,
-			Buffer.concat([
-				buildExplicitAccess(worldSidPtr, abi.DENY_ACCESS, abi.FILE_DELETE_CHILD, abi.CONTAINER_INHERIT_ACE),
-				buildExplicitAccess(sidPtr, abi.GRANT_ACCESS, abi.GRANT_MASK),
-			]),
+			buildExplicitAccess(sidPtr, abi.GRANT_ACCESS, abi.GRANT_MASK),
 			oldAcl,
-			label,
+			migrationLabel,
 			descriptor,
 			"grantWrite",
+			rebuiltAcl,
 		);
-		hooks.afterApply?.();
 		return { applied: true };
 	});
 }

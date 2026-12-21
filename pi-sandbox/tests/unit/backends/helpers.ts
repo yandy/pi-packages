@@ -11,5 +11,5 @@ export function prefixOf(backend: SandboxBackend, policy: RunnerPolicy, hooks: B
 export const TEMP = "/tmp/pi-sandbox-1000/sess-1";
 export const WS = "/home/u/project";
 
-export const readOnly: RunnerPolicy = { mode: "read-only", workspaceRoot: WS, tempRoot: TEMP };
-export const workspaceWrite: RunnerPolicy = { mode: "workspace-write", workspaceRoot: WS, tempRoot: TEMP };
+export const readOnly: RunnerPolicy = { mode: "read-only", workspaceRoot: WS, tempRoot: TEMP, probeTimeoutMs: 5000 };
+export const workspaceWrite: RunnerPolicy = { mode: "workspace-write", workspaceRoot: WS, tempRoot: TEMP, probeTimeoutMs: 5000 };

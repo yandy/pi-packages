@@ -35,7 +35,7 @@ describe("selectRunner", () => {
 		const probeBwrap = vi.fn(() => true);
 		const windowsAclRung = vi.fn(() => ({ node: "C:\\node.exe", runner: "C:\\runner.js" }));
 		expect(selectRunner(100, { platform: "linux", probeBwrap })).toEqual({ runner: "bwrap", enforcement: "full" });
-		expect(selectRunner(100, { platform: "win32", windowsAclRung, probeBwrap })).toEqual({ runner: "windows-acl", enforcement: "partial" });
+		expect(selectRunner(100, { platform: "win32", windowsMxcRung: () => undefined, windowsAclRung, probeBwrap })).toEqual({ runner: "windows-acl", enforcement: "partial" });
 		expect(probeBwrap).toHaveBeenCalledTimes(1);
 		expect(windowsAclRung).toHaveBeenCalledTimes(1);
 	});
@@ -52,24 +52,38 @@ describe("selectRunner", () => {
 describe("selectRunner on win32", () => {
 	const availability = { node: "C:\\node.exe", runner: "C:\\pkg\\src\\win32\\runner.js" };
 
-	it("selects the windows rung as a sole candidate with partial enforcement", () => {
+	it("selects ACL with partial enforcement when the MXC rung is unavailable", () => {
 		resetRunnerCache();
-		expect(selectRunner(5000, { platform: "win32", windowsAclRung: () => availability })).toEqual({
+		expect(selectRunner(5000, {
+			platform: "win32",
+			windowsMxcRung: () => undefined,
+			windowsAclRung: () => availability,
+		})).toEqual({
 			runner: "windows-acl",
 			enforcement: "partial",
 		});
 	});
 
-	it("reports unavailable when the rung cannot be resolved", () => {
+	it("reports unavailable when both Windows rungs cannot be resolved", () => {
 		resetRunnerCache();
-		expect(selectRunner(5000, { platform: "win32", windowsAclRung: () => undefined })).toEqual({ runner: "unavailable" });
+		expect(selectRunner(5000, {
+			platform: "win32",
+			windowsMxcRung: () => undefined,
+			windowsAclRung: () => undefined,
+		})).toEqual({ runner: "unavailable" });
 	});
 
-	it("sole candidate: never consults the functional probes (no spawn at selection time)", () => {
+	it("ACL fallback never consults the other platforms' functional probes", () => {
 		resetRunnerCache();
 		const probeBwrap = vi.fn(() => true);
 		const probeLandlock = vi.fn(() => "full" as const);
-		const hooks = { platform: "win32", windowsAclRung: () => availability, probeBwrap, probeLandlock };
+		const hooks = {
+			platform: "win32",
+			windowsMxcRung: () => undefined,
+			windowsAclRung: () => availability,
+			probeBwrap,
+			probeLandlock,
+		};
 		expect(selectRunner(5000, hooks)).toEqual({ runner: "windows-acl", enforcement: "partial" });
 		expect(probeBwrap).not.toHaveBeenCalled();
 		expect(probeLandlock).not.toHaveBeenCalled();
@@ -80,7 +94,7 @@ describe("chainFor", () => {
 	it("keeps the declared probe order on each platform", () => {
 		expect(chainFor("linux").map((backend) => backend.kind)).toEqual(["bwrap", "landlock"]);
 		expect(chainFor("darwin").map((backend) => backend.kind)).toEqual(["seatbelt"]);
-		expect(chainFor("win32").map((backend) => backend.kind)).toEqual(["windows-acl"]);
+		expect(chainFor("win32").map((backend) => backend.kind)).toEqual(["windows-mxc", "windows-acl"]);
 		expect(chainFor("freebsd")).toEqual([]);
 	});
 });

@@ -39,14 +39,10 @@ export const TOKEN_QUERY = 0x0008;
 export const TOKEN_ADJUST_DEFAULT = 0x0080;
 /** Group attribute identifying the token logon SID. */
 export const SE_GROUP_LOGON_ID = 0xc0000000;
-/** Group attribute marking the integrity SID of a TOKEN_MANDATORY_LABEL. */
-export const SE_GROUP_INTEGRITY = 0x00000020;
 /** TOKEN_INFORMATION_CLASS value for token groups. */
 export const TokenGroups = 2;
 /** TOKEN_INFORMATION_CLASS value for the token default DACL. */
 export const TokenDefaultDacl = 6;
-/** TOKEN_INFORMATION_CLASS value for the token's integrity level. */
-export const TokenIntegrityLevel = 25;
 
 // --- CreateRestrictedToken flags ---
 
@@ -177,8 +173,6 @@ export const TRUSTEE_W_PTSTRNAME_OFFSET = 24;
 export const SID_AND_ATTRIBUTES_SIZE = 16;
 /** x64 TOKEN_GROUPS offset of the first group entry. */
 export const TOKEN_GROUPS_OFFSET = 8;
-/** x64 TOKEN_MANDATORY_LABEL byte size (the SID is referenced, not embedded). */
-export const TOKEN_MANDATORY_LABEL_SIZE = 16;
 /** x64 ACL header byte size (AclRevision, Sbz1, AclSize, AceCount, Sbz2). */
 export const ACL_HEADER_SIZE = 8;
 /** Bytes a SYSTEM_MANDATORY_LABEL_ACE occupies beyond the ACL header and its SID. */

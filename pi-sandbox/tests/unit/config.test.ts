@@ -195,12 +195,12 @@ describe("toolStorage", () => {
 	});
 });
 
-describe("windows-acl 下的 toolStorage 告警", () => {
-	it("win32: an explicit toolStorage: true warns once that it is ignored", () => {
+describe("Windows 下的 toolStorage 告警", () => {
+	it("win32: an explicit toolStorage: true warns once that built-in storage is not granted automatically", () => {
 		writeGlobal({ toolStorage: true });
 		getSandboxConfig({ platform: "win32" });
 		getSandboxConfig({ platform: "win32" });
-		expect(warnings).toEqual(["sandbox: toolStorage is ignored on Windows — granting shared tool storage would spread Low integrity labels to executables outside the sandbox. Commands that need to write tool storage fail confined and go through escalation."]);
+		expect(warnings).toEqual(["sandbox: toolStorage is ignored on Windows: built-in tool storage is not granted automatically. Add its directory to extraWritableDirs explicitly if confined commands need to write it."]);
 	});
 	it.each([
 		["the default", {}],

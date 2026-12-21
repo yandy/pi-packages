@@ -2,7 +2,7 @@
 import koffi from "koffi";
 import { describe, expect, it } from "vitest";
 import * as abi from "../../../src/win32/abi.js";
-import { createRestrictedToken, restrictTokenIntegrity, setTokenDefaultDaclGrant } from "../../../src/win32/token.js";
+import { createRestrictedToken, setTokenDefaultDaclGrant } from "../../../src/win32/token.js";
 
 const PVOID = koffi.pointer("void");
 
@@ -63,17 +63,6 @@ describe("win32 restricted token", () => {
 		const api = makeApi();
 		expect(() => createRestrictedToken(api as never, 1n as never, 2n as never, [], { world: 3n as never }, "workspace-write"))
 			.toThrowError(/workspace-write restricting list requires at least one write SID/);
-	});
-
-	it("lowers the token to Low integrity with the verified payload", () => {
-		const api = makeApi();
-		restrictTokenIntegrity(api as never, 1n as never, 2n as never);
-		const call = api.calls.find((c) => c.name === "setTokenInformation");
-		expect(call?.args[1]).toBe(abi.TokenIntegrityLevel);
-		const info = call?.args[2] as Buffer;
-		expect(info.length).toBe(abi.TOKEN_MANDATORY_LABEL_SIZE + 12);
-		expect(info.readBigUInt64LE(0)).toBe(2n); // Label.Sid
-		expect(info.readUInt32LE(8)).toBe(abi.SE_GROUP_INTEGRITY);
 	});
 
 	it("merges a full-access ACE for the given SID into the token default DACL", () => {

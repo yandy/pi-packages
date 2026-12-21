@@ -50,7 +50,7 @@ import {
 } from "./backends";
 import type { SessionTemp } from "./session-temp";
 import { toolStorageRoots } from "./tool-storage/index";
-import { readProjectTrusted, resolveWorkspaceConfig } from "./workspace-config";
+import { readProjectTrusted, resolveWorkspaceConfig, type WorkspaceConfigResolution } from "./workspace-config";
 
 /**
  * I2 fail-safe：宿主 builder 在**构造期**抛错时降级为“无 pwsh 覆盖”（undefined）。
@@ -82,8 +82,12 @@ export interface SandboxToolDeps {
 	cwd: string;
 	/** Event bus of the instance displaying a direct approval UI. */
 	emitEvent?: EmitEvent;
-	/** Test injection; production resolves global + trusted project layers per cwd. */
-	getConfig?(context: ToolConfigContext): SandboxConfig;
+	/**
+	 * Test injection; production resolves global + trusted project layers per cwd.
+	 * Returning a full resolution lets tests preserve that call's `projectState`; a bare config
+	 * keeps the legacy seam and treats project config as not accepted.
+	 */
+	getConfig?(context: ToolConfigContext): SandboxConfig | WorkspaceConfigResolution;
 	permission: PermissionState;
 	hooks?: BackendHooks;
 	spawnFn?: SpawnFn;
@@ -127,16 +131,23 @@ function workspaceRootFor(rawCwd: string): string {
 	return root;
 }
 
-/** Config resolution for direct resolveCall users; prepared tool calls pass their resolved config explicitly. */
+/** Bare configs are the legacy injection shape; full resolutions also carry projectState. */
+function isWorkspaceConfigResolution(
+	value: SandboxConfig | WorkspaceConfigResolution,
+): value is WorkspaceConfigResolution {
+	return "config" in value && "projectState" in value;
+}
+
 function configForCall(deps: SandboxToolDeps, ctx?: ToolCtxLike): SandboxConfig {
 	if (deps.getConfig !== undefined) {
-		return deps.getConfig({
+		const injected = deps.getConfig({
 			cwd: ctx?.cwd ?? deps.cwd,
 			projectTrusted: readProjectTrusted(ctx ?? {}),
 			platform: deps.host?.platform ?? detectHost().platform,
 			selected: deps.selected,
 			hooks: deps.hooks,
 		});
+		return isWorkspaceConfigResolution(injected) ? injected.config : injected;
 	}
 	return getSandboxConfig();
 }
@@ -146,8 +157,8 @@ function configForCall(deps: SandboxToolDeps, ctx?: ToolCtxLike): SandboxConfig 
  * 能力表行（`capability`，按 runner 种类声明一次）。非 workspace-write 仍返回手工目录——
  * 围栏与其他模式不读 extraRoots，行为不变。
  *
- * workspace-write 下：内置工具存储只在 `capability.toolStorage` 为真时解析（windows-acl 下
- * 连 `_toolStorageRoots` 都不读）；配置目录只在 `capability.configuredDirs` 为真时出现。
+ * workspace-write 下：内置工具存储只在 `capability.toolStorage` 为真时解析（声明不自动授予的
+ * 后端连 `_toolStorageRoots` 都不读）；配置目录只在 `capability.configuredDirs` 为真时出现。
  */
 function extraRootsForCall(
 	deps: SandboxToolDeps,
@@ -526,12 +537,17 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			selected: deps.selected,
 			hooks: deps.hooks,
 		};
-		const config =
-			deps.getConfig?.(configContext) ??
-			resolveWorkspaceConfig({
+		const injected = deps.getConfig?.(configContext);
+		let config: SandboxConfig;
+		if (injected === undefined) {
+			const resolution = resolveWorkspaceConfig({
 				...configContext,
 				globalConfig: getSandboxConfig({ platform: host.platform }),
-			}).config;
+			});
+			config = resolution.config;
+		} else {
+			config = isWorkspaceConfigResolution(injected) ? injected.config : injected;
+		}
 		const resolved = await resolveCall(params as EscalationParams, ctx, deps, subject, summary, signal, config);
 		const tempRoot = deps.sessionTemp.ensure(sessionId);
 		return { sessionCwd, workspaceRoot, sessionId, config, tempRoot, ...resolved };
@@ -582,7 +598,8 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 
 	/** 文件类工具与围栏共用同一份可写根推导，防止围栏与授予语义漂移。
 	 *  围栏侧按**平台链**而不是实际选中的 runner 判定（spec §3）：win32 无自定义 runner 时
-	 *  围栏就是 windows-acl 的口径（配置目录保留、内置存储不授予），而不是 bwrap 的全授予。 */
+	 *  读取链首 windows-mxc 的能力行；当前 MXC 与 ACL 都允许显式配置目录、不自动授予内置存储。
+	 *  后端差异由各自的 fenceExtraRoots 表达，而不是在通用层按平台或 runner 名分支。 */
 	const fencePolicyOf = (prepared: PreparedCall): FencePolicy => ({
 		mode: prepared.mode,
 		workspaceRoot: prepared.workspaceRoot,

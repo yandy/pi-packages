@@ -120,16 +120,21 @@ export function makeWellKnownSid(api, type) {
 
 /**
  * Merge one full-access allow ACE for `sidPtr` into the token's DEFAULT DACL
- * — the DACL every NEW object the token holder creates (without an explicit
- * security descriptor) takes. The restricted token inherits the user's
- * default DACL verbatim, which names no restricting SID: a new anonymous pipe
- * (child stdio) therefore fails the write pass-2 check at creation
- * (ERROR_ACCESS_DENIED; Node surfaces it as spawn EPERM), breaking every
- * piped-stdio grandchild spawn. The merged ACE names a RESTRICTING SID (the
- * write SID under workspace-write, Everyone under read-only), so each new
- * object's own DACL passes pass-2 while object creation itself stays gated by
- * the parent container's DACL (files outside the granted trees remain
- * uncreatable). Fails closed: any Win32 failure throws before the spawn.
+ * — the DACL assigned to new objects created without an explicit security
+ * descriptor that honor the token default. The restricted token inherits the
+ * user's default DACL verbatim, which names no restricting SID, so such
+ * objects can fail the write pass-2 check (ERROR_ACCESS_DENIED). The merged
+ * ACE names a RESTRICTING SID (the write SID under workspace-write, Everyone
+ * under read-only), letting those objects pass pass-2 while object creation
+ * stays gated by the parent container's DACL (files outside the granted trees
+ * remain uncreatable).
+ *
+ * This only helps objects that actually use the token default DACL. It cannot
+ * fix libuv's Windows stdio pipes, whose server end is created with a fixed
+ * security descriptor (NULL SECURITY_ATTRIBUTES); Node/libuv can still surface
+ * spawn EPERM for piped stdio until a Node release contains libuv#5467
+ * (https://github.com/libuv/libuv/issues/5464). Fails closed: any Win32
+ * failure throws before the spawn.
  * @param {Win32Api} api - the binding table.
  * @param {bigint} token - the restricted token to adjust (requires TOKEN_ADJUST_DEFAULT).
  * @param {bigint} sidPtr - the restricting SID whose full-access ACE joins the default DACL.
@@ -167,26 +172,6 @@ export function setTokenDefaultDaclGrant(api, token, sidPtr) {
 		throwWin32(api, "SetTokenInformation", win32Code, "TokenDefaultDacl");
 	}
 	api.localFree(newDacl);
-}
-
-/**
- * Lower the restricted token's integrity level to Low (S-1-16-4096), the level
- * the mandatory labels `grantWrite` applies are matched against; a token left
- * at Medium would ignore them. Requires TOKEN_ADJUST_DEFAULT on the token;
- * fails closed before any child is spawned.
- * @param {Win32Api} api - the binding table.
- * @param {bigint} token - the restricted token to lower.
- * @param {bigint} lowLabelSidPtr - the Low integrity SID (S-1-16-4096).
- */
-export function restrictTokenIntegrity(api, token, lowLabelSidPtr) {
-	const sidLength = api.getLengthSid(lowLabelSidPtr);
-	if (sidLength === 0) throwLastError(api, "GetLengthSid", "Low integrity label SID");
-	const info = Buffer.alloc(abi.TOKEN_MANDATORY_LABEL_SIZE + sidLength);
-	info.writeBigUInt64LE(ptrAddress(lowLabelSidPtr), 0); // Label.Sid
-	info.writeUInt32LE(abi.SE_GROUP_INTEGRITY, 8); // Label.Attributes
-	if (api.setTokenInformation(token, abi.TokenIntegrityLevel, info, info.length) === 0) {
-		throwLastError(api, "SetTokenInformation", "TokenIntegrityLevel (Low)");
-	}
 }
 
 /** Pack `SID_AND_ATTRIBUTES[count]` (16-byte stride; Attributes stay 0). */
