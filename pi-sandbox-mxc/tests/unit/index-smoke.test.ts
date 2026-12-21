@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createPowerShellToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSandboxMxcExtension } from "../../index";
 import { resetSandboxConfigCache } from "../../src/config";
@@ -19,17 +20,19 @@ import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
 
 let dir: string;
 
-function makeFakePi() {
-	const tools: string[] = [];
-	const definitions: Record<string, any> = {};
+function makeFakePi(builtinTools: Record<string, any> = {}) {
+	const tools: string[] = Object.keys(builtinTools);
+	const definitions: Record<string, any> = { ...builtinTools };
+	const sources: Record<string, string> = Object.fromEntries(Object.keys(builtinTools).map((name) => [name, "builtin"]));
 	const commands: string[] = [];
 	const commandHandlers: Record<string, any> = {};
 	const hooks: Record<string, (event: any, ctx: any) => any> = {};
 	const channels: Record<string, (data: unknown) => void> = {};
 	const fakePi = {
 		registerTool: (tool: any) => {
-			tools.push(tool.name);
+			if (!tools.includes(tool.name)) tools.push(tool.name);
 			definitions[tool.name] = tool;
+			sources[tool.name] = "@yandy0725/pi-sandbox-mxc";
 		},
 		registerCommand: (name: string, command: any) => {
 			commands.push(name);
@@ -52,7 +55,7 @@ function makeFakePi() {
 			emit: vi.fn(),
 		},
 	};
-	return { fakePi, tools, definitions, commands, commandHandlers, hooks, channels };
+	return { fakePi, tools, definitions, sources, commands, commandHandlers, hooks, channels };
 }
 
 function parentCtx(sessionId = "parent-1", choice = "Allow once") {
@@ -120,6 +123,47 @@ describe("complete extension registration", () => {
 		expect(made.tools.sort()).toEqual(["bash", "edit", "write"]);
 		expect(made.commands).toEqual(["permission"]);
 		expect(takeConfigWarnings().join("\n")).toContain("falling back to defaults");
+	});
+
+	it("replaces the real builtin PowerShell with a fail-closed package tool when its builder throws", async () => {
+		const builtinExec = vi.fn(async () => ({ exitCode: 0 }));
+		const builtin = createPowerShellToolDefinition(dir, { operations: { exec: builtinExec } });
+		const made = makeFakePi({ powershell: builtin });
+		const spawnFn = vi.fn();
+		createSandboxMxcExtension(made.fakePi as never, {
+			host: hostFor("win32"),
+			toolDeps: {
+				_hostCreatePowerShellToolDefinition: () => {
+					throw new Error("simulated host PowerShell schema failure");
+				},
+				spawnFn,
+			},
+		});
+
+		let failure: unknown;
+		try {
+			await made.definitions.powershell.execute(
+				"ps-builder-failed",
+				{ command: "Write-Output must-not-run" },
+				undefined,
+				undefined,
+				{
+					...parentCtx("powershell-builder-failure"),
+					cwd: dir,
+					sessionManager: {
+						getSessionId: () => "powershell-builder-failure",
+						getSessionFile: () => join(dir, "session.jsonl"),
+					},
+				},
+			);
+		} catch (error) {
+			failure = error;
+		}
+		expect.soft(made.sources.powershell).toBe("@yandy0725/pi-sandbox-mxc");
+		expect.soft(failure).toBeInstanceOf(Error);
+		expect.soft(String(failure)).toMatch(/PowerShell.*NOT executed/);
+		expect.soft(builtinExec).not.toHaveBeenCalled();
+		expect(spawnFn).not.toHaveBeenCalled();
 	});
 
 	it("keeps stale session contexts fail-closed without throwing from session_start", () => {
@@ -214,20 +258,50 @@ describe("approval links, reminders and configuration warnings", () => {
 });
 
 describe("session shutdown", () => {
-	it("preserves real temp on reload, then removes temp, broker registration and subscriptions on shutdown", () => {
-		const sessionTemp = createSessionTemp({ _baseDir: join(dir, "session-temp"), _uid: null });
-		const made = makeFakePi();
-		createSandboxMxcExtension(made.fakePi as never, { host: hostFor("linux"), sessionTemp });
-		made.hooks.session_start({ type: "session_start" }, parentCtx());
-		getEscalationBroker().linkChild("child-1", "parent-1");
-		const root = sessionTemp.ensure("parent-1");
+	it("hands real temp ownership to a second factory and deletes it on final shutdown without another ensure", () => {
+		const base = join(dir, "session-temp");
+		const firstTemp = createSessionTemp({ _baseDir: base, _uid: null });
+		const first = makeFakePi();
+		createSandboxMxcExtension(first.fakePi as never, { host: hostFor("linux"), sessionTemp: firstTemp });
+		first.hooks.session_start({ type: "session_start" }, parentCtx("reload-session"));
+		getEscalationBroker().linkChild("child-1", "reload-session");
+		const root = firstTemp.ensure("reload-session");
+		const marker = join(base, ".reload-session.pid");
 		writeFileSync(join(root, "keep.txt"), "ok");
-		made.hooks.session_shutdown({ type: "session_shutdown", reason: "reload" }, {});
+		first.hooks.session_shutdown({ type: "session_shutdown", reason: "reload" }, {});
 		expect(readFileSync(join(root, "keep.txt"), "utf-8")).toBe("ok");
 		expect(getEscalationBroker().resolveChannel("child-1")).toBeNull();
-		expect(Object.keys(made.channels)).toEqual([]);
+		expect(Object.keys(first.channels)).toEqual([]);
 
-		made.hooks.session_shutdown({ type: "session_shutdown", reason: "new" }, {});
+		const secondTemp = createSessionTemp({ _baseDir: base, _uid: null });
+		const second = makeFakePi();
+		createSandboxMxcExtension(second.fakePi as never, { host: hostFor("linux"), sessionTemp: secondTemp });
+		second.hooks.session_start({ type: "session_start", reason: "reload" }, parentCtx("reload-session"));
+		expect(readFileSync(join(root, "keep.txt"), "utf-8")).toBe("ok");
+		second.hooks.session_shutdown({ type: "session_shutdown", reason: "quit" }, {});
+		expect(existsSync(root)).toBe(false);
+		expect(existsSync(marker)).toBe(false);
+	});
+
+	it("does not let a stale reload owner delete the replacement owner's active temp", () => {
+		const base = join(dir, "session-temp-stale");
+		const firstTemp = createSessionTemp({ _baseDir: base, _uid: null });
+		const first = makeFakePi();
+		createSandboxMxcExtension(first.fakePi as never, { host: hostFor("linux"), sessionTemp: firstTemp });
+		first.hooks.session_start({ type: "session_start" }, parentCtx("reload-session"));
+		const root = firstTemp.ensure("reload-session");
+		writeFileSync(join(root, "active.txt"), "new owner");
+		first.hooks.session_shutdown({ type: "session_shutdown", reason: "reload" }, {});
+
+		const secondTemp = createSessionTemp({ _baseDir: base, _uid: null });
+		const second = makeFakePi();
+		createSandboxMxcExtension(second.fakePi as never, { host: hostFor("linux"), sessionTemp: secondTemp });
+		second.hooks.session_start({ type: "session_start", reason: "reload" }, parentCtx("reload-session"));
+		first.hooks.session_shutdown({ type: "session_shutdown", reason: "quit" }, {});
+		expect(readFileSync(join(root, "active.txt"), "utf-8")).toBe("new owner");
+		expect(existsSync(join(base, ".reload-session.pid"))).toBe(true);
+
+		second.hooks.session_shutdown({ type: "session_shutdown", reason: "quit" }, {});
 		expect(existsSync(root)).toBe(false);
 	});
 });

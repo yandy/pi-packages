@@ -138,13 +138,20 @@ export function createSandboxMxcExtension(pi: ExtensionAPI, deps: SandboxMxcExte
 		} catch {
 			// Warning delivery must never prevent session startup.
 		}
-		if (!readHasUI(ctx)) return;
-		let sessionId: string;
+		let sessionId: string | null;
 		try {
 			sessionId = ctx.sessionManager.getSessionId();
 		} catch {
-			return;
+			sessionId = null;
 		}
+		if (sessionId !== null) {
+			try {
+				sessionTemp.adopt?.(sessionId);
+			} catch {
+				// Adoption is best-effort; the next real tool call still performs full temp validation.
+			}
+		}
+		if (!readHasUI(ctx) || sessionId === null) return;
 		if (registeredSessionId !== null && registeredSessionId !== sessionId) {
 			broker.unregisterParent(registeredSessionId);
 		}
@@ -167,7 +174,8 @@ export function createSandboxMxcExtension(pi: ExtensionAPI, deps: SandboxMxcExte
 		} catch {
 			reason = undefined;
 		}
-		if (reason !== "reload") sessionTemp.dispose();
+		if (reason === "reload") sessionTemp.retain?.();
+		else sessionTemp.dispose();
 		unsubscribeChildren();
 		if (registeredSessionId === null) return;
 		broker.unregisterParent(registeredSessionId);

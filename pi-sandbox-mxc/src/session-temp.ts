@@ -90,8 +90,12 @@ export interface SessionTemp {
 	 * （spec §4）。每次调用重写标记以刷新其 mtime。任一校验失败抛 SessionTempError。
 	 */
 	ensure(sessionId: string | null): string;
-	/** 删除本实例 ensure 过的全部会话目录及其标记（尽力而为，失败静默，留给清扫）。 */
+	/** 删除本实例拥有的全部会话目录及其标记（尽力而为，失败静默，留给清扫）。 */
 	dispose(): void;
+	/** reload 时保留目录并发布本包所有权记录；此后本实例不能再删除这些目录。 */
+	retain?(): void;
+	/** 从同一基目录的前一个重载实例接管指定会话；路径与标记校验失败时不接管。 */
+	adopt?(sessionId: string | null): void;
 }
 
 /**
@@ -126,9 +130,43 @@ function readPid(marker: string): number | undefined {
 	return Number.isSafeInteger(pid) && pid > 0 && pid <= PID_MAX ? pid : undefined;
 }
 
+interface SessionTempOwnershipRecord {
+	readonly baseDir: string;
+	readonly key: string;
+	readonly owner: object;
+}
+
+type SessionTempOwnershipStore = Map<string, Map<string, SessionTempOwnershipRecord>>;
+
+/** 仅限本包的 reload 所有权槽位；记录永不包含可删除路径，路径始终由当前实例重新计算。 */
+const SESSION_TEMP_OWNERSHIP_KEY = Symbol.for("@yandy0725/pi-sandbox-mxc:session-temp-ownership");
+
+function readOwnershipStore(): SessionTempOwnershipStore | undefined {
+	const value = (globalThis as Record<symbol, unknown>)[SESSION_TEMP_OWNERSHIP_KEY];
+	return value instanceof Map ? (value as SessionTempOwnershipStore) : undefined;
+}
+
+function ownershipFor(
+	store: SessionTempOwnershipStore,
+	baseDir: string,
+	key: string,
+): SessionTempOwnershipRecord | undefined {
+	const record = store.get(baseDir)?.get(key);
+	if (
+		record === undefined ||
+		record.baseDir !== baseDir ||
+		record.key !== key ||
+		typeof record.owner !== "object" ||
+		record.owner === null
+	) {
+		return undefined;
+	}
+	return record;
+}
+
 /**
- * 每个扩展实例（每个会话）一个：`created` 只记本实例 ensure 过的键，`dispose` 只删这些。
- * 不挂 globalThis——父子会话各自清理自己的目录，不需要跨实例共享状态。
+ * 每个扩展实例（每个会话）一个：`created` 只记本实例 ensure 或安全接管的键。
+ * reload 通过本包 globalThis 槽位移交所有权；stale owner 与全局记录里的路径都无权触发删除。
  */
 export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 	const baseDir = deps._baseDir ?? sessionTempBaseDir();
@@ -136,6 +174,8 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 	const now = deps._now ?? Date.now;
 	const uid = deps._uid === undefined ? detectHost().uid : deps._uid;
 	const created = new Set<string>();
+	const owner = {};
+	let retired = false;
 	let swept = false;
 
 	const rootOf = (key: string): string => join(baseDir, key);
@@ -263,6 +303,67 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 		}
 	}
 
+	function setOwnership(store: SessionTempOwnershipStore, key: string): void {
+		let sessions = store.get(baseDir);
+		if (sessions === undefined) {
+			sessions = new Map();
+			store.set(baseDir, sessions);
+		}
+		sessions.set(key, { baseDir, key, owner });
+	}
+
+	/** 首次工具调用也能接管 reload 遗留记录，即使 session_start 的会话 id 不可得。 */
+	function claimRetained(key: string): void {
+		const store = readOwnershipStore();
+		if (store !== undefined && ownershipFor(store, baseDir, key) !== undefined) setOwnership(store, key);
+	}
+
+	function adopt(sessionId: string | null): void {
+		const store = readOwnershipStore();
+		if (store === undefined) return;
+		const key = sessionTempKey(sessionId);
+		if (ownershipFor(store, baseDir, key) === undefined) return;
+		const root = rootOf(key);
+		const marker = markerOf(key);
+		try {
+			// 全局记录只提供接管候选；基目录、会话目录和标记都必须重新通过现有安全校验。
+			validateDir(baseDir, lstatSync(baseDir));
+			validateDir(root, lstatSync(root));
+			const markerInfo = lstatSync(marker);
+			if (!markerInfo.isFile() || markerInfo.isSymbolicLink() || isStale(marker)) return;
+		} catch {
+			return;
+		}
+		setOwnership(store, key);
+		created.add(key);
+	}
+
+	function retain(): void {
+		if (retired) return;
+		retired = true;
+		if (created.size === 0) return;
+		const existing = readOwnershipStore();
+		const store = existing ?? new Map<string, Map<string, SessionTempOwnershipRecord>>();
+		if (existing === undefined) {
+			(globalThis as Record<symbol, unknown>)[SESSION_TEMP_OWNERSHIP_KEY] = store;
+		}
+		for (const key of created) {
+			const record = ownershipFor(store, baseDir, key);
+			// 迟到的 retain 不得抢回已由 replacement 取得的所有权。
+			if (record === undefined || record.owner === owner) setOwnership(store, key);
+		}
+	}
+
+	function forgetOwnership(store: SessionTempOwnershipStore | undefined, key: string): void {
+		if (store === undefined) return;
+		const sessions = store.get(baseDir);
+		sessions?.delete(key);
+		if (sessions?.size === 0) store.delete(baseDir);
+		if (store.size === 0 && readOwnershipStore() === store) {
+			delete (globalThis as Record<symbol, unknown>)[SESSION_TEMP_OWNERSHIP_KEY];
+		}
+	}
+
 	return {
 		path: (sessionId) => rootOf(sessionTempKey(sessionId)),
 		ensure(sessionId) {
@@ -278,15 +379,26 @@ export function createSessionTemp(deps: SessionTempDeps = {}): SessionTemp {
 			// 标记随本进程退出后的下一次清扫一起消失。
 			writeMarker(markerOf(key), rootOf(key));
 			ensureDir(rootOf(key));
+			claimRetained(key);
 			created.add(key);
 			return rootOf(key);
 		},
 		dispose() {
+			if (retired) {
+				created.clear();
+				return;
+			}
+			const store = readOwnershipStore();
 			for (const key of created) {
+				const record = store === undefined ? undefined : ownershipFor(store, baseDir, key);
+				if (record !== undefined && record.owner !== owner) continue;
 				remove(markerOf(key));
 				remove(rootOf(key));
+				if (record !== undefined) forgetOwnership(store, key);
 			}
 			created.clear();
 		},
+		retain,
+		adopt,
 	};
 }

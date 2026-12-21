@@ -240,6 +240,35 @@ export const ESCALATION_GUIDELINE =
 /** Exact-string sharing lets pi deduplicate these rules across every overridden tool. */
 export const SHARED_SANDBOX_GUIDELINES = [TEMP_GUIDELINE, ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE] as const;
 
+/** Independent of host metadata: a failed host builder must still occupy the builtin's name. */
+function createFailClosedPowerShellTool() {
+	return {
+		name: "powershell",
+		label: "powershell (sandboxed)",
+		description: "PowerShell is unavailable because the sandbox override could not be initialized; no command can run.",
+		promptSnippet: "PowerShell is unavailable because its sandbox override failed to initialize.",
+		promptGuidelines: [...SHARED_SANDBOX_GUIDELINES],
+		parameters: Type.Object({
+			command: Type.String(),
+			timeout: Type.Optional(Type.Number()),
+			...ESCALATION_PROPS,
+		}),
+		prepareArguments: withPlaceholderStripping(undefined),
+		exposure: "hidden" as const,
+		async execute(
+			_toolCallId: string,
+			_params: Record<string, unknown>,
+			_signal: AbortSignal | undefined,
+			_onUpdate: unknown,
+			_ctx: ExtensionToolContext,
+		): Promise<never> {
+			throw new Error(
+				"sandbox: PowerShell override initialization failed — the command was NOT executed. Reload the extension or repair the host PowerShell tool before retrying.",
+			);
+		},
+	};
+}
+
 function escalationDescription(base: string): string {
 	return [base, "", SANDBOX_NOTE].join("\n");
 }
@@ -515,26 +544,31 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	};
 
 	const powershellBuilder = createHostPowerShell;
-	const powershell =
-		basePowerShell === undefined || powershellBuilder === undefined
-			? undefined
-			: {
-					...decorateTool(basePowerShell),
-					async execute(
-						toolCallId: string,
-						params: Record<string, unknown>,
-						signal: AbortSignal | undefined,
-						onUpdate: unknown,
-						ctx: ExtensionToolContext,
-					) {
-						const prepared = await prepareCall(params, ctx, "command", () => String(params.command ?? ""), signal);
-						const tool = powershellBuilder(prepared.sessionCwd, {
-							operations: createSandboxPowerShellOps(shellOptions(prepared, "command")),
-						});
-						const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-						return settle(result, prepared);
-					},
-				};
+	const powershell = (() => {
+		if (powershellBuilder === undefined) return undefined;
+		try {
+			if (basePowerShell === undefined) return createFailClosedPowerShellTool();
+			return {
+				...decorateTool(basePowerShell),
+				async execute(
+					toolCallId: string,
+					params: Record<string, unknown>,
+					signal: AbortSignal | undefined,
+					onUpdate: unknown,
+					ctx: ExtensionToolContext,
+				) {
+					const prepared = await prepareCall(params, ctx, "command", () => String(params.command ?? ""), signal);
+					const tool = powershellBuilder(prepared.sessionCwd, {
+						operations: createSandboxPowerShellOps(shellOptions(prepared, "command")),
+					});
+					const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
+					return settle(result, prepared);
+				},
+			};
+		} catch {
+			return createFailClosedPowerShellTool();
+		}
+	})();
 
 	return { bash, write, edit, powershell };
 }
