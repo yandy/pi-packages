@@ -334,6 +334,7 @@ describe("unsupported Windows host", () => {
 
 		const notify = vi.fn();
 		hooks.session_start({}, { hasUI: true, mode: "tui", ui: { notify } });
+		hooks.session_start({}, { hasUI: true, mode: "tui", ui: { notify } });
 		expect(notify).toHaveBeenCalledTimes(1);
 		expect(notify.mock.calls[0]?.[1]).toBe("warning");
 		expect(String(notify.mock.calls[0]?.[0])).toContain("pi-sandbox is inactive on Windows");
@@ -349,14 +350,9 @@ describe("unsupported Windows host", () => {
 			create(fakePi as never, { host: hostFor("win32") });
 
 			hooks.session_start({}, { hasUI: false, mode: "print" });
-			expect(warn).toHaveBeenCalledTimes(1);
-			expect(String(warn.mock.calls[0]?.[0])).toContain("pi-sandbox is inactive on Windows");
-
-			// A UI session marks the process as UI-seen; a later no-UI child must not print over the parent TUI.
-			const notify = vi.fn();
-			hooks.session_start({}, { hasUI: true, mode: "tui", ui: { notify } });
 			hooks.session_start({}, { hasUI: false, mode: "print" });
 			expect(warn).toHaveBeenCalledTimes(1);
+			expect(String(warn.mock.calls[0]?.[0])).toContain("pi-sandbox is inactive on Windows");
 
 			const stale = {
 				get hasUI(): boolean {
@@ -367,6 +363,35 @@ describe("unsupported Windows host", () => {
 				},
 			};
 			expect(() => hooks.session_start({}, stale)).not.toThrow();
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it("does not consume the warning on silent child sessions or a stale ctx", async () => {
+		vi.resetModules();
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const { fakePi, hooks } = makeFakePi();
+			const create = (await import("../../index")).createSandboxExtension;
+			create(fakePi as never, { host: hostFor("win32") });
+
+			hooks.session_start({}, { hasUI: false, mode: "rpc" });
+			expect(warn).not.toHaveBeenCalled();
+
+			const stale = {
+				get hasUI(): boolean {
+					throw new Error("stale ctx");
+				},
+				get mode(): string {
+					throw new Error("stale ctx");
+				},
+			};
+			expect(() => hooks.session_start({}, stale)).not.toThrow();
+
+			const notify = vi.fn();
+			hooks.session_start({}, { hasUI: true, mode: "tui", ui: { notify } });
+			expect(notify).toHaveBeenCalledTimes(1);
 		} finally {
 			warn.mockRestore();
 		}

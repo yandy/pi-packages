@@ -49,9 +49,7 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 			try {
 				await fsAccess(cwd, constants.F_OK);
 			} catch {
-				throw new Error(
-					`Working directory does not exist: ${cwd}\nCannot execute bash commands.`,
-				);
+				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`);
 			}
 			return new Promise<{ exitCode: number | null }>((resolve, reject) => {
 				if (execOpts.signal?.aborted) {
@@ -74,9 +72,6 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 					if (opts.mode === "danger-full-access") {
 						argv = rawArgv;
 					} else {
-						
-						
-						
 						confined = confine(rawArgv, opts.mode as ConfinedSandboxMode, opts.workspaceRoot, opts);
 						argv = confined.argv;
 					}

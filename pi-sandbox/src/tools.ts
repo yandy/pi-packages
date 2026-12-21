@@ -121,8 +121,8 @@ function configForCall(deps: SandboxToolDeps, ctx?: ToolCtxLike): SandboxConfig 
  * 能力表行（`capability`，按 runner 种类声明一次）。非 workspace-write 仍返回手工目录——
  * 围栏与其他模式不读 extraRoots，行为不变。
  *
- * workspace-write 下：内置工具存储只在 `capability.toolStorage` 为真时解析（windows-acl 下
- * 连 `_toolStorageRoots` 都不读）；配置目录只在 `capability.configuredDirs` 为真时出现。
+ * workspace-write 下：内置工具存储只在 `capability.toolStorage` 为真时解析；
+ * 配置目录只在 `capability.configuredDirs` 为真时出现。
  */
 function extraRootsForCall(
 	deps: SandboxToolDeps,
@@ -622,8 +622,6 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			return settle(result, prepared);
 		},
 	};
-
-	
 
 	return { bash, write, edit };
 }

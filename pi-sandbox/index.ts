@@ -78,32 +78,34 @@ const UNSUPPORTED_WINDOWS_MESSAGE =
 	"The built-in bash, powershell, write, and edit tools are NOT confined by pi-sandbox. " +
 	"Uninstall pi-sandbox or run pi on Linux/macOS.";
 
-/** Windows 空实现的一次性警告：有 UI 走 notify，print/json 且本进程无 UI 才退 stderr。 */
+/** Windows 空实现的一次警告：成功投递返回 true；被静默或 ctx 不可信时返回 false，允许下次重试。 */
 function warnUnsupportedPlatform(ctx: {
 	hasUI: boolean;
 	mode?: string;
 	ui?: { notify?: (message: string, type?: "info" | "warning" | "error") => void };
-}): void {
+}): boolean {
 	if (readHasUI(ctx)) {
 		try {
 			const notify = ctx.ui?.notify;
 			if (typeof notify === "function") {
 				notify(UNSUPPORTED_WINDOWS_MESSAGE, "warning");
 				markProcessHasUI();
-				return;
+				return true;
 			}
 		} catch {
 			// 陈旧 ctx：继续走无 UI 判断，任何异常都不得影响会话启动。
 		}
 	}
-	if (processHasUI()) return;
+	if (processHasUI()) return false;
 	let mode: unknown;
 	try {
 		mode = ctx.mode;
 	} catch {
 		mode = undefined;
 	}
-	if (mode === "print" || mode === "json") console.warn(UNSUPPORTED_WINDOWS_MESSAGE);
+	if (mode !== "print" && mode !== "json") return false;
+	console.warn(UNSUPPORTED_WINDOWS_MESSAGE);
+	return true;
 }
 
 export interface SandboxExtensionDeps {
@@ -114,11 +116,13 @@ export interface SandboxExtensionDeps {
 export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionDeps = {}): void {
 	const host = deps.host ?? detectHost();
 	if (!host.supported) {
+		let warningDelivered = false;
 		pi.on("session_start", (_event, ctx) => {
+			if (warningDelivered) return;
 			try {
-				warnUnsupportedPlatform(ctx);
+				if (warnUnsupportedPlatform(ctx)) warningDelivered = true;
 			} catch {
-				// 警告失败不得影响会话启动。
+				// 警告失败不得影响会话启动；下次 session_start 可以重试。
 			}
 		});
 		return;
@@ -235,7 +239,7 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 							: shellSupported
 								? `read-only in confined shell (${cfg.runnerCommand?.length ? "custom" : selected?.runner})`
 								: `NOT enforced by confined shell (${selected?.runner ?? "unavailable"}); write/edit still denied`;
-				// 授予面文案跟随围栏侧后端：windows-acl 平台链上进程侧一个额外根都不授予。
+				// 授予面文案跟随围栏侧后端声明的额外根状态后缀。
 				const fenceBackend = fenceBackendFor(host.platform, cfg.runnerCommand);
 				const lines = [
 					`sandbox mode: ${effective} (${source})`,
@@ -267,7 +271,7 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 			},
 		}),
 	);
-	// 平台专属命令由各后端声明（windows-acl 的手工释放命令，spec §6）：没有后端声明的宿主不注册。
+	// 后端可以声明平台专属命令；没有后端提供 contribute 时不注册任何额外命令。
 	for (const backend of chainFor(host.platform)) backend.contribute?.(pi);
 
 	// 提权审批转发（spec 2026-09-30 §4.5）：子会话 hasUI=false，其提权请求经 broker 路由到父会话弹窗。

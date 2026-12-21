@@ -93,4 +93,3 @@ export function resolveGovernance(
 export function skillPathsFor(platform: NodeJS.Platform): readonly string[] {
 	return chainFor(platform).flatMap((backend) => backend.skillPaths ?? []);
 }
-
