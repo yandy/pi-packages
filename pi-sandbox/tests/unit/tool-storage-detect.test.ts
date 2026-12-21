@@ -1,12 +1,11 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	detectToolStorage,
 	getToolStoragePlan,
 	resetToolStoragePlanCache,
-	usablePnpmRuntimeRoot,
 	type ToolStorageDetectDeps,
 } from "../../src/tool-storage/detect";
 
@@ -72,10 +71,7 @@ describe("tool storage detection", () => {
 		expect(detect({ PATH: bin }).profiles).toEqual(["playwright"]);
 	});
 
-	it.each([
-		"playwright", "playwright.cmd", "playwright.ps1",
-		"playwright-cli", "playwright-cli.cmd", "playwright-cli.ps1",
-	])("distinguishes local %s from a generic npx launcher", (name) => {
+	it.each(["playwright", "playwright-cli"])("distinguishes local %s from a generic npx launcher", (name) => {
 		executable("npx");
 		expect(detect({ PATH: bin }).profiles).toEqual(["npm"]);
 		const localBin = join(workspace, "node_modules", ".bin");
@@ -87,9 +83,9 @@ describe("tool storage detection", () => {
 	it.each([".venv", "venv"])("detects the Python Playwright script in a local %s without an activated PATH", (venv) => {
 		executable("python");
 		expect(detect({ PATH: bin }).profiles).toEqual(["pip"]);
-		const scripts = process.platform === "win32" ? join(workspace, venv, "Scripts") : join(workspace, venv, "bin");
+		const scripts = join(workspace, venv, "bin");
 		mkdirSync(scripts, { recursive: true });
-		writeFileSync(join(scripts, process.platform === "win32" ? "playwright.exe" : "playwright"), "");
+		writeFileSync(join(scripts, "playwright"), "");
 		expect(detect({ PATH: bin }).profiles).toEqual(["pip", "playwright"]);
 	});
 
@@ -105,7 +101,7 @@ describe("tool storage detection", () => {
 
 	it("detects fixed Maven and Gradle wrapper files in the workspace", () => {
 		writeFileSync(join(workspace, "mvnw"), "");
-		writeFileSync(join(workspace, "gradlew.bat"), "");
+		writeFileSync(join(workspace, "gradlew"), "");
 		expect(detect({ PATH: "" }).profiles).toEqual(["maven", "gradle"]);
 	});
 
@@ -115,12 +111,10 @@ describe("tool storage detection", () => {
 		const shared = join(dir, "shared-cache");
 		const plan = detect({ PATH: bin, PIP_CACHE_DIR: shared, UV_CACHE_DIR: shared });
 		expect(plan.profiles).toEqual(["pip", "uv"]);
-		expect(plan.roots.map((root) => root.path)).toEqual([
-			shared,
-			process.platform === "win32"
-				? join(home, "AppData", "Roaming", "uv", "data", "python")
-				: join(home, ".local", "share", "uv", "python"),
-		]);
+		const expectedRoots = [shared];
+		// Windows no longer has a managed-Python default; POSIX keeps the XDG/data convention.
+		if (process.platform !== "win32") expectedRoots.push(join(home, ".local", "share", "uv", "python"));
+		expect(plan.roots.map((root) => root.path)).toEqual(expectedRoots);
 	});
 
 	it("resolves a relative PATH entry against the workspace", () => {
@@ -131,56 +125,12 @@ describe("tool storage detection", () => {
 		expect(detect({ PATH: "bin" }).profiles).toEqual(["uv"]);
 	});
 
-	it("uses Windows PATHEXT without requiring a host Windows filesystem", () => {
-		const seen: string[] = [];
-		const plan = detect(
-			{ PATH: "C:\\tools", PATHEXT: ".CMD;.EXE" },
-			{
-				platform: "win32",
-				home: "C:\\Users\\Alice",
-				agentDir: "C:\\Users\\Alice\\.pi\\agent",
-				isExecutable: (path) => {
-					seen.push(path);
-					return path === "C:\\tools\\pnpm.CMD";
-				},
-				isFile: () => false,
-			},
-		);
-		expect(seen).toContain("C:\\tools\\pnpm.CMD");
-		expect(plan.profiles).toEqual(["corepack", "pnpm"]);
-		expect(plan.roots.every((root) => win32.isAbsolute(root.path))).toBe(true);
-	});
+	;
 
-	it("reads a mixed-case Windows environment and probes each candidate once", () => {
-		const seen: string[] = [];
-		detect(
-			// 同一个目录写成两种大小写：Windows 候选按大小写无关去重，每个候选只验收一次。
-			{ pAtH: ["C:\\tools", "c:\\TOOLS"].join(";"), pAtHeXt: ".CMD" },
-			{
-				platform: "win32",
-				home: "C:\\Users\\Alice",
-				agentDir: "C:\\Users\\Alice\\.pi\\agent",
-				isExecutable: (path) => {
-					seen.push(path);
-					return false;
-				},
-				isFile: () => false,
-			},
-		);
-		expect(seen).toContain(win32.join("C:\\tools", "pnpm"));
-		expect(seen).toContain(win32.join("C:\\tools", "pnpm.CMD"));
-		// uv 只在一个 profile 里，整个探测过程只该看到它两次（裸命令 + PATHEXT）。
-		expect(seen.filter((path) => win32.basename(path).toLowerCase().startsWith("uv"))).toEqual(
-			[win32.join("C:\\tools", "uv"), win32.join("C:\\tools", "uv.CMD")],
-		);
-	});
+	;
 });
 
-describe("usablePnpmRuntimeRoot", () => {
-	it("does not select an XDG runtime root on Windows", () => {
-		expect(usablePnpmRuntimeRoot({ XDG_RUNTIME_DIR: "C:\\run" }, "win32", 1000)).toBeNull();
-	});
-});
+;
 
 describe("getToolStoragePlan cache", () => {
 	it("reuses a canonical workspace plan until reset", () => {

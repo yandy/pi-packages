@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolStoragePlan } from "../../src/tool-storage/detect";
 import {
@@ -139,19 +139,5 @@ describe("unsafeToolStorageRoot", () => {
 		expect(unsafeToolStorageRoot("cache/uv", plan([]))).not.toBeNull();
 	});
 
-	it("uses Windows case-insensitive, separator-insensitive containment", () => {
-		const windowsPlan = plan([], {
-			platform: "win32",
-			home: "C:\\Users\\Alice",
-			agentDir: "C:\\Users\\Alice\\.pi\\agent",
-			workspaceRoot: "D:\\work\\project",
-			sharedRoots: ["C:\\Users\\Alice\\AppData\\Local"],
-		});
-		expect(unsafeToolStorageRoot("C:\\", windowsPlan)).not.toBeNull();
-		expect(unsafeToolStorageRoot("c:/users/alice", windowsPlan)).not.toBeNull();
-		expect(unsafeToolStorageRoot("C:/Users/Alice/AppData/Local", windowsPlan)).not.toBeNull();
-		expect(unsafeToolStorageRoot("C:\\Users\\Alice\\.config\\tool", windowsPlan)).not.toBeNull();
-		expect(unsafeToolStorageRoot("C:\\Users\\Alice\\AppData\\Local\\uv\\cache", windowsPlan)).toBeNull();
-		expect(unsafeToolStorageRoot("D:\\cache", windowsPlan)).toBeNull();
-	});
+	;
 });

@@ -1,19 +1,13 @@
 import { hostFor } from "../host";
 
-export type ToolStoragePlatform = "linux" | "darwin" | "win32";
+export type ToolStoragePlatform = NodeJS.Platform;
 
-/**
- * 路径 API 按**目标平台**选取，而不是按宿主：检测与落盘都要能在 Linux 上演练 win32 布局
- * （Spec 2026-11-27）。路径语义（分隔符、大小写、比较键、包含判定）统一来自宿主适配器。
- */
+/** 路径 API 按目标平台选取；路径语义（分隔符、比较键、包含判定）来自宿主适配器。 */
 export function pathApi(platform: ToolStoragePlatform) {
 	return hostFor(platform).paths.impl;
 }
 
-/**
- * 读一个环境变量名。变量名大小写是否敏感由宿主适配器决定；空串与缺失等价
- * （Windows 上存在「已定义但为空」的变量，它不代表用户指定了路径）。
- */
+/** 读一个环境变量名；空串与缺失等价，都不代表用户指定了路径。 */
 export function envValue(env: NodeJS.ProcessEnv, platform: ToolStoragePlatform, name: string): string | undefined {
 	const value = hostFor(platform).envValue(env, name);
 	return value === undefined || value.length === 0 ? undefined : value;

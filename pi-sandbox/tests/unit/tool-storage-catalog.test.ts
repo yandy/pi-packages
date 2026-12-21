@@ -1,4 +1,4 @@
-import { posix, win32 } from "node:path";
+import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	TOOL_STORAGE_PROFILES,
@@ -10,21 +10,15 @@ import {
 const HOMES = {
 	linux: "/home/alice",
 	darwin: "/Users/alice",
-	win32: "C:\\Users\\Alice",
 } as const;
 
 const WORKSPACES = {
 	linux: "/work/project",
 	darwin: "/work/project",
-	win32: "D:\\work\\project",
 } as const;
 
-function pathApi(platform: ToolStoragePlatform) {
-	return platform === "win32" ? win32 : posix;
-}
-
 function at(platform: ToolStoragePlatform, ...segments: string[]): string {
-	return pathApi(platform).join(HOMES[platform], ...segments);
+	return posix.join(HOMES[platform], ...segments);
 }
 
 function context(platform: ToolStoragePlatform, env: NodeJS.ProcessEnv = {}, overrides: Partial<ToolStorageContext> = {}): ToolStorageContext {
@@ -52,39 +46,39 @@ const DEFAULTS: Array<{
 }> = [
 	{ id: "pip", platform: "linux", expected: [at("linux", ".cache", "pip")] },
 	{ id: "pip", platform: "darwin", expected: [at("darwin", "Library", "Caches", "pip")] },
-	{ id: "pip", platform: "win32", expected: [at("win32", "AppData", "Local", "pip", "Cache")] },
+	,
 	{ id: "uv", platform: "linux", expected: [at("linux", ".cache", "uv"), at("linux", ".local", "share", "uv", "python")] },
 	{ id: "uv", platform: "darwin", expected: [at("darwin", ".cache", "uv"), at("darwin", ".local", "share", "uv", "python")] },
-	{ id: "uv", platform: "win32", expected: [at("win32", "AppData", "Local", "uv", "cache"), at("win32", "AppData", "Roaming", "uv", "data", "python")] },
+	,
 	{ id: "npm", platform: "linux", expected: [at("linux", ".npm")] },
 	{ id: "npm", platform: "darwin", expected: [at("darwin", ".npm")] },
-	{ id: "npm", platform: "win32", expected: [at("win32", "AppData", "Local", "npm-cache")] },
+	,
 	{ id: "corepack", platform: "linux", expected: [at("linux", ".cache", "node", "corepack")] },
 	{ id: "corepack", platform: "darwin", expected: [at("darwin", ".cache", "node", "corepack")] },
-	{ id: "corepack", platform: "win32", expected: [at("win32", "AppData", "Local", "node", "corepack")] },
+	,
 	{ id: "pnpm", platform: "linux", expected: [at("linux", ".local", "share", "pnpm", "store"), at("linux", ".cache", "pnpm"), at("linux", ".local", "state", "pnpm")] },
 	{ id: "pnpm", platform: "darwin", expected: [at("darwin", "Library", "pnpm", "store"), at("darwin", "Library", "Caches", "pnpm"), at("darwin", ".local", "state", "pnpm")] },
 	{ id: "yarn", platform: "linux", expected: [at("linux", ".cache", "yarn"), at("linux", ".yarn", "berry")] },
 	{ id: "yarn", platform: "darwin", expected: [at("darwin", "Library", "Caches", "Yarn"), at("darwin", ".yarn", "berry")] },
-	{ id: "yarn", platform: "win32", expected: [at("win32", "AppData", "Local", "Yarn", "Cache"), at("win32", ".yarn", "berry")] },
+	,
 	{ id: "bun", platform: "linux", expected: [at("linux", ".bun", "install", "cache")] },
 	{ id: "bun", platform: "darwin", expected: [at("darwin", ".bun", "install", "cache")] },
-	{ id: "bun", platform: "win32", expected: [at("win32", ".bun", "install", "cache")] },
+	,
 	{ id: "go", platform: "linux", expected: [at("linux", "go", "pkg", "mod"), at("linux", ".cache", "go-build")] },
 	{ id: "go", platform: "darwin", expected: [at("darwin", "go", "pkg", "mod"), at("darwin", "Library", "Caches", "go-build")] },
-	{ id: "go", platform: "win32", expected: [at("win32", "go", "pkg", "mod"), at("win32", "AppData", "Local", "go-build")] },
+	,
 	{ id: "maven", platform: "linux", expected: [at("linux", ".m2", "repository"), at("linux", ".m2", "wrapper", "dists")] },
 	{ id: "maven", platform: "darwin", expected: [at("darwin", ".m2", "repository"), at("darwin", ".m2", "wrapper", "dists")] },
-	{ id: "maven", platform: "win32", expected: [at("win32", ".m2", "repository"), at("win32", ".m2", "wrapper", "dists")] },
+	,
 	{ id: "gradle", platform: "linux", expected: [at("linux", ".gradle", "caches"), at("linux", ".gradle", "daemon"), at("linux", ".gradle", "jdks"), at("linux", ".gradle", "wrapper", "dists")] },
 	{ id: "gradle", platform: "darwin", expected: [at("darwin", ".gradle", "caches"), at("darwin", ".gradle", "daemon"), at("darwin", ".gradle", "jdks"), at("darwin", ".gradle", "wrapper", "dists")] },
-	{ id: "gradle", platform: "win32", expected: [at("win32", ".gradle", "caches"), at("win32", ".gradle", "daemon"), at("win32", ".gradle", "jdks"), at("win32", ".gradle", "wrapper", "dists")] },
+	,
 	{ id: "vcpkg", platform: "linux", expected: [at("linux", ".cache", "vcpkg", "archives"), at("linux", ".cache", "vcpkg", "registries"), at("linux", ".cache", "vcpkg", "downloads")] },
 	{ id: "vcpkg", platform: "darwin", expected: [at("darwin", ".cache", "vcpkg", "archives"), at("darwin", ".cache", "vcpkg", "registries"), at("darwin", ".cache", "vcpkg", "downloads")] },
-	{ id: "vcpkg", platform: "win32", expected: [at("win32", "AppData", "Local", "vcpkg", "archives"), at("win32", "AppData", "Local", "vcpkg", "registries"), at("win32", "AppData", "Local", "vcpkg", "downloads")] },
+	,
 	{ id: "playwright", platform: "linux", expected: [at("linux", ".cache", "ms-playwright")] },
 	{ id: "playwright", platform: "darwin", expected: [at("darwin", "Library", "Caches", "ms-playwright")] },
-	{ id: "playwright", platform: "win32", expected: [at("win32", "AppData", "Local", "ms-playwright")] },
+	,
 ];
 
 describe("tool storage catalog defaults", () => {
@@ -92,18 +86,7 @@ describe("tool storage catalog defaults", () => {
 		expect(paths(id, platform)).toEqual(expected);
 	});
 
-	it("keeps pnpm's Windows locks in five named LocalAppData children", () => {
-		expect(paths("pnpm", "win32")).toEqual([
-			at("win32", "AppData", "Local", "pnpm", "store"),
-			at("win32", "AppData", "Local", "pnpm-cache"),
-			at("win32", "AppData", "Local", "pnpm-state"),
-			at("win32", "AppData", "Local", "pnpm-store-operation-locks"),
-			at("win32", "AppData", "Local", "pnpm-dir-locks"),
-			at("win32", "AppData", "Local", "pnpm-verify-deps-install-locks"),
-			at("win32", "AppData", "Local", "pnpm-modules-swaps"),
-			at("win32", "AppData", "Local", "pnpm-wasm-sqlite"),
-		]);
-	});
+	;
 });
 
 describe("tool storage path overrides", () => {
@@ -137,8 +120,8 @@ describe("tool storage path overrides", () => {
 	});
 
 	it.each(["npm_config_cache", "NPM_CONFIG_CACHE"])("honors npm's %s", (name) => {
-		const cache = at("win32", "custom-npm");
-		expect(paths("npm", "win32", { [name]: cache })).toEqual([cache]);
+		const cache = at("linux", "custom-npm");
+		expect(paths("npm", "linux", { [name]: cache })).toEqual([cache]);
 	});
 
 	it("honors Corepack, Yarn, Bun, and Gradle storage overrides", () => {
@@ -176,11 +159,11 @@ describe("vcpkg and Playwright storage", () => {
 	});
 
 	it("honors independent vcpkg cache and download overrides", () => {
-		const root = at("win32", "vcpkg-instance");
-		const binary = at("win32", "custom-binary");
-		const registries = at("win32", "custom-registries");
-		const downloads = at("win32", "custom-downloads");
-		expect(paths("vcpkg", "win32", {
+		const root = at("linux", "vcpkg-instance");
+		const binary = at("linux", "custom-binary");
+		const registries = at("linux", "custom-registries");
+		const downloads = at("linux", "custom-downloads");
+		expect(paths("vcpkg", "linux", {
 			VCPKG_ROOT: root,
 			VCPKG_DEFAULT_BINARY_CACHE: binary,
 			X_VCPKG_REGISTRIES_CACHE: registries,
@@ -189,14 +172,14 @@ describe("vcpkg and Playwright storage", () => {
 			binary,
 			registries,
 			downloads,
-			win32.join(root, "buildtrees"),
-			win32.join(root, "packages"),
+			posix.join(root, "buildtrees"),
+			posix.join(root, "packages"),
 		]);
 	});
 
 	it("honors an absolute PLAYWRIGHT_BROWSERS_PATH", () => {
-		const browsers = at("win32", "custom-browsers");
-		expect(paths("playwright", "win32", { PLAYWRIGHT_BROWSERS_PATH: browsers })).toEqual([browsers]);
+		const browsers = at("linux", "custom-browsers");
+		expect(paths("playwright", "linux", { PLAYWRIGHT_BROWSERS_PATH: browsers })).toEqual([browsers]);
 	});
 
 	it("resolves a relative Playwright override from INIT_CWD", () => {
@@ -261,10 +244,10 @@ describe("Go, Maven, and pnpm lock boundaries", () => {
 	});
 
 	it("uses MAVEN_USER_HOME only for wrapper distributions", () => {
-		const custom = at("win32", "maven-home");
-		expect(paths("maven", "win32", { MAVEN_USER_HOME: custom })).toEqual([
-			at("win32", ".m2", "repository"),
-			win32.join(custom, "wrapper", "dists"),
+		const custom = at("linux", "maven-home");
+		expect(paths("maven", "linux", { MAVEN_USER_HOME: custom })).toEqual([
+			at("linux", ".m2", "repository"),
+			posix.join(custom, "wrapper", "dists"),
 		]);
 	});
 

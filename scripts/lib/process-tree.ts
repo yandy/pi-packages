@@ -21,7 +21,7 @@ import { spawn } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 
-import { buildWindowsCommandLine, hostFor, terminateTree } from "../../pi-shared/src/host.ts";
+import { hostFor, terminateTree } from "../../pi-shared/src/host.ts";
 
 export { buildWindowsCommandLine, quoteWindowsShellArg } from "../../pi-shared/src/host.ts";
 
@@ -98,14 +98,28 @@ export function spawnTracked(
 	const spawnOptions: SpawnOptions = {
 		stdio: ["pipe", "pipe", "pipe"],
 		detached: !IS_WINDOWS,
-		shell: IS_WINDOWS,
 		...options,
 	};
-	const child = (
-		IS_WINDOWS && spawnOptions.shell
-			? spawn(buildWindowsCommandLine(command, args), spawnOptions)
-			: spawn(command, args, spawnOptions)
-	) as TrackedChildProcess;
+	let file = command;
+	let spawnArgs: readonly string[] = args;
+	let launchOptions: SpawnOptions = {};
+	if (IS_WINDOWS) {
+		// Resolve `pnpm` to pnpm.cmd and let the shared host build the cmd.exe invocation. Quoting
+		// the command name ourselves and relying on `shell: true` makes cmd.exe fail on .cmd shims
+		// with "The system cannot find the path specified."
+		const host = hostFor("win32");
+		const cwd = typeof spawnOptions.cwd === "string" ? spawnOptions.cwd : process.cwd();
+		file = host.resolveCommand(command, { env: spawnOptions.env ?? process.env, cwd }) ?? command;
+		const launch = host.launch(file, args);
+		file = launch.file;
+		spawnArgs = launch.args;
+		launchOptions = launch.options;
+	}
+	const child = spawn(file, spawnArgs, {
+		...spawnOptions,
+		shell: false,
+		...launchOptions,
+	}) as TrackedChildProcess;
 	let stdout = "";
 	let stderr = "";
 	child.stdout?.setEncoding("utf8");

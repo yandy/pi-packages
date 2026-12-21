@@ -9,6 +9,7 @@ import { resetDenialLedgerForTests } from "../../src/denial-ledger";
 import { createPermissionState, processPermissionState } from "../../src/permission";
 import { resetProactiveEscalationLimiterForTests } from "../../src/proactive-escalation-limiter";
 import { createSandboxTools } from "../../src/tools";
+import { hostFor } from "../../src/host";
 
 /**
  * 包内组合级判例（Ruling 18）：假宿主驱动 index.ts 的 activate + 真 createSandboxTools + 假子会话 ctx，
@@ -69,8 +70,11 @@ afterEach(() => {
 describe("端到端（包内）：子会话提权 → 父会话弹窗 → 一次放行", () => {
 	it("走通 事件→link→子 execute→父 select→落盘，批准一次性，disposed 后回到 fail-closed", async () => {
 		const { fakePi, hooks, channels } = makeFakePi();
-		const activate = (await import("../../index")).default;
-		activate(fakePi as never);
+		const activate = (await import("../../index")).createSandboxExtension;
+		// Preserve the real OS path semantics for this filesystem-level test while bypassing the
+		// unsupported-Windows empty-implementation gate (the production default would stay inactive).
+		const host = { ...hostFor(process.platform), supported: true };
+		activate(fakePi as never, { host });
 
 		// 父会话上线：注册审批通道（用户在父 TUI 上点 "Allow once"）
 		const parentSelect = vi.fn(async () => "Allow once");

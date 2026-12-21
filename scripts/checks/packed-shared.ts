@@ -45,6 +45,8 @@ interface Consumer {
 	command?: string;
 	/** 扩展自己 `pi.registerTool()` 注册的工具名；命令包也可以额外带工具。 */
 	tools?: readonly string[];
+	/** 这些平台上不做命令正向探针（例如扩展按设计保持空实现、不注册命令）；pack/install 仍验收。 */
+	skipCommandProbeOn?: readonly NodeJS.Platform[];
 }
 
 /**
@@ -68,7 +70,12 @@ const CONSUMERS: Consumer[] = [
 	{ dir: "pi-context-insight", command: "insight" },
 	// 显式通知协议的两个端点：pi-notify 消费、pi-sandbox 生产；命令探针证明 tarball 入口真的执行过。
 	{ dir: "pi-notify", command: "notify" },
-	{ dir: "pi-sandbox", command: "permission" },
+	{
+		dir: "pi-sandbox",
+		command: "permission",
+		// Windows 上空实现只注册 session_start 警告，不注册 /permission。
+		skipCommandProbeOn: ["win32"],
+	},
 ];
 
 const PACK_TIMEOUT_MS = 5 * 60_000;
@@ -411,7 +418,10 @@ async function assertToolsLoaded({
 /** 消费方的探针描述，用于日志与最终摘要（不假设每个消费方都有 command）。 */
 function probeLabel(consumer: Consumer): string {
 	const parts: string[] = [];
-	if (consumer.command !== undefined) parts.push(`命令 "${consumer.command}"`);
+	if (consumer.command !== undefined) {
+		const skipped = consumer.skipCommandProbeOn?.includes(process.platform) === true;
+		parts.push(`命令 "${consumer.command}"${skipped ? "（本平台跳过 RPC 探针）" : ""}`);
+	}
 	for (const tool of consumer.tools ?? []) parts.push(`工具 "${tool}"`);
 	return parts.join(" + ");
 }
@@ -488,7 +498,13 @@ async function checkConsumer(
 		log(`安装通过：${packageName} 装入隔离 agent 目录 ${join(agentDir, "npm", "node_modules", packageName)}`);
 
 		if (command !== undefined) {
-			await assertExtensionLoaded({ filterDir: dir, packageName, agentDir, command, log });
+			if (consumer.skipCommandProbeOn?.includes(process.platform) === true) {
+				log(
+					`skipping command "${command}" probe on ${process.platform}: unsupported empty implementation; pack/install checks still ran`,
+				);
+			} else {
+				await assertExtensionLoaded({ filterDir: dir, packageName, agentDir, command, log });
+			}
 		}
 		if (tools !== undefined && tools.length > 0) {
 			await assertToolsLoaded({ filterDir: dir, packageName, agentDir, tools, probeDir: tempRoot, log });
@@ -570,7 +586,7 @@ export async function runPackedShared(args: string[]): Promise<number> {
 	if (consumers.length > 0) {
 		console.log(
 			`打包发布物检查通过：${consumers.map((entry) => `${entry.dir} → ${probeLabel(entry)}`).join("、")} ` +
-				"的 tarball 都带上了共享包与全部导出目标，并由真实 pi 进程从安装目录加载。",
+				"的 tarball 都带上了共享包与全部导出目标，pack/install 验收通过；未跳过的探针由真实 pi 进程从安装目录加载。",
 		);
 	}
 	return 0;

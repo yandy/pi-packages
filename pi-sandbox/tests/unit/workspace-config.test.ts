@@ -116,7 +116,6 @@ describe("resolveWorkspaceConfig", () => {
 
 	it.each([
 		["landlock", "partial"],
-		["windows-acl", "partial"],
 		["unavailable", undefined],
 	] as const)("ignores the entire project layer when selected runner is %s", (runner, enforcement) => {
 		writeProject({ mode: "danger-full-access", probeTimeoutMs: 1, extraWritableDirs: [extraDir] });

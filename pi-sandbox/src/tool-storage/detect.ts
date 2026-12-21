@@ -49,8 +49,7 @@ function commandExists(
 	env: NodeJS.ProcessEnv,
 	isExecutable: (path: string) => boolean,
 ): boolean {
-	// 候选枚举走共享规则（Windows 大小写无关的 PATH/PATHEXT、空/相对条目基准）；
-	// 这里只保留 tool-storage 自己的验收谓词与 canonical workspace 作为基准。
+	// 候选枚举走共享 PATH 规则；这里只保留 tool-storage 自己的验收谓词与 canonical workspace 基准。
 	return enumeratePathCandidates(command, { env, platform, cwd: workspaceRoot }).some((candidate) =>
 		isExecutable(candidate),
 	);
@@ -110,17 +109,13 @@ export function detectToolStorage(workspaceRoot: string, deps: ToolStorageDetect
 		seenRoots.add(key);
 		return true;
 	});
-	// 共享基目录（不得整体成为可写根）：用户目录、各 XDG 位置，以及 Windows 的两个 AppData 目录。
-	const dirs = hostFor(platform).dirs;
-	const dirContext = { env, home };
+	// 共享基目录（不得整体成为可写根）：用户目录与各 XDG 位置。
 	const sharedRoots = [
 		home,
 		...["XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"]
 			.map((name) => absoluteEnvRoot(env, platform, name))
 			.filter((path): path is string => path !== undefined),
-		dirs.localAppData(dirContext),
-		dirs.roamingAppData(dirContext),
-	].filter((path): path is string => path !== undefined);
+	];
 	return {
 		platform,
 		home,

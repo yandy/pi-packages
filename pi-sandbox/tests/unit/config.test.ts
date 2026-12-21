@@ -195,23 +195,8 @@ describe("toolStorage", () => {
 	});
 });
 
-describe("windows-acl 下的 toolStorage 告警", () => {
-	it("win32: an explicit toolStorage: true warns once that it is ignored", () => {
-		writeGlobal({ toolStorage: true });
-		getSandboxConfig({ platform: "win32" });
-		getSandboxConfig({ platform: "win32" });
-		expect(warnings).toEqual(["sandbox: toolStorage is ignored on Windows — granting shared tool storage would spread Low integrity labels to executables outside the sandbox. Commands that need to write tool storage fail confined and go through escalation."]);
-	});
-	it.each([
-		["the default", {}],
-		["an explicit false", { toolStorage: false }],
-		["a custom runner", { toolStorage: true, runnerCommand: ["r"], runnerFailureSignatures: ["r: "] }],
-	])("win32: no warning for %s", (_label, raw) => {
-		writeGlobal(raw);
-		getSandboxConfig({ platform: "win32" });
-		expect(warnings.filter((w) => w.startsWith("sandbox: toolStorage is ignored"))).toEqual([]);
-	});
-	it("other platforms never warn about toolStorage", () => {
+describe("toolStorage ignored warnings", () => {
+	it("linux never warns about toolStorage", () => {
 		writeGlobal({ toolStorage: true });
 		getSandboxConfig({ platform: "linux" });
 		expect(warnings).toEqual([]);
