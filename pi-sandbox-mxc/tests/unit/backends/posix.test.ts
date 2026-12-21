@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { bubblewrapBackend } from "../../../src/backends/bubblewrap";
 import { seatbeltBackend } from "../../../src/backends/seatbelt";
 import type { BackendHooks, RunnerPolicy } from "../../../src/backends/types";
@@ -30,14 +30,27 @@ describe.each([
 		expect(backend.fenceExtraRoots).toEqual({ toolStorage: true, configuredDirs: true });
 	});
 
-	it("uses the same helper argv contract without a Windows runtime gate", () => {
-		const prepared = backend.prepare({ ...hooks, runtimeVersions: { node: "25.0.0" } });
-		expect(prepared.ok).toBe(true);
-		if (!prepared.ok) return;
-		const argv = prepared.argvPrefix(policy);
-		expect(argv.slice(0, 4)).toEqual(["/usr/bin/node", "/pkg/mxc-runner.js", "--backend", kind]);
-		expect(argv).toContain("--protected-canonical");
-		expect(argv).not.toContain("base-container");
+	it.each(["24.0.0", "25.0.0"])(
+		"allows baseline Node %s and uses helper argv without Windows tier/deny-path gates",
+		(node) => {
+			const prepared = backend.prepare({ ...hooks, runtimeVersions: { node } });
+			expect(prepared.ok).toBe(true);
+			if (!prepared.ok) return;
+			const argv = prepared.argvPrefix(policy);
+			expect(argv.slice(0, 4)).toEqual(["/usr/bin/node", "/pkg/mxc-runner.js", "--backend", kind]);
+			expect(argv).toContain("--protected-canonical");
+			expect(argv).not.toContain("base-container");
+		},
+	);
+
+	it.each([
+		["Node 23", { node: "23.11.1" }],
+		["Bun", { node: "24.0.0", bun: "1.3.0" }],
+	])("rejects %s before helper preparation or probing", (_label, runtimeVersions) => {
+		expect(backend.prepare({ ...hooks, runtimeVersions }).ok).toBe(false);
+		const probe = vi.fn(() => ({ usable: true }));
+		expect(backend.probe({ ...hooks, runtimeVersions, probe }, 5000)).toBe("unusable");
+		expect(probe).not.toHaveBeenCalled();
 	});
 
 	it("uses SDK platform support through the generic probe boundary", () => {

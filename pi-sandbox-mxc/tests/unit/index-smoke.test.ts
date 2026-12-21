@@ -122,7 +122,7 @@ describe("complete extension registration", () => {
 		expect(() => createSandboxMxcExtension(made.fakePi as never, { host: hostFor("linux") })).not.toThrow();
 		expect(made.tools.sort()).toEqual(["bash", "edit", "write"]);
 		expect(made.commands).toEqual(["permission"]);
-		expect(takeConfigWarnings().join("\n")).toContain("falling back to defaults");
+		expect(takeConfigWarnings().join("\n")).toContain("invalid probeTimeoutMs");
 	});
 
 	it("replaces the real builtin PowerShell with a fail-closed package tool when its builder throws", async () => {

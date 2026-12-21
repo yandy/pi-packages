@@ -18,7 +18,7 @@ pi install .
 Requirements:
 
 - pi >= 1.5.0. pi does not check this peer floor during installation. On an older host the extension can fail to load and pi may fall back to the **unconfined** built-in `bash`, `write` and `edit` tools (and `powershell` on Windows). After installing, run `/permission` and confirm that it reports an MXC backend.
-- Node.js 24 or later for the standalone MXC helper and `@microsoft/mxc-sdk@1.2.0`. Windows inherited stdio additionally requires Node 24.21+ or 26.8+; Node 25 and Bun are not accepted on the Windows execution path. The helper is started with the pi process's Node executable; it does not use TypeScript type stripping.
+- Node.js 24 or later for the standalone MXC helper and `@microsoft/mxc-sdk@1.2.0` on every backend; Bun is not accepted. Windows inherited stdio additionally requires Node 24.21+ or 26.8+, or a newer supported mainline; Node 25 is not accepted on Windows. The helper is started with the pi process's Node executable; it does not use TypeScript type stripping.
 - The platform-specific MXC capabilities listed below. The SDK and the narrow Windows volume-adapter dependency (`koffi`) are installed as regular dependencies; no separate SDK install is needed.
 
 ## Tools, modes and commands
@@ -83,7 +83,7 @@ The namespace is shared with `pi-sandbox`:
 | Field | Default | Semantics |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`, `workspace-write` or `danger-full-access`. Invalid values warn and fall back to the default. |
-| `probeTimeoutMs` | `5000` | Positive finite millisecond limit for host/request probes. A missing field or JSON `null` silently selects `5000`. Every other non-number, non-finite or non-positive value warns and makes core configuration loading fail safe to defaults; valid extra roots from the same namespace are retained. |
+| `probeTimeoutMs` | `5000` | Positive finite millisecond limit for host/request probes. A missing field or JSON `null` silently selects `5000`. Every other non-number, non-finite or non-positive value emits a configuration warning and changes only this field to `5000`; valid `mode` and `toolStorage` values are preserved, as are valid extra roots from the same namespace. |
 | `toolStorage` | `true` | Enables detection and creation of built-in POSIX tool-storage roots in `workspace-write`. `false` disables all profiles. Windows grants none and warns when `true` is explicitly set. |
 | `extraWritableDirs` | `[]` | Existing absolute directories. `~`, `~/` and Windows `~\` expand to the home directory; entries are canonicalized and deduplicated. Missing, relative or non-directory entries warn and are ignored individually. A non-array or non-string array is ignored as a whole. |
 
@@ -98,6 +98,8 @@ These fields belong to `pi-sandbox`'s non-MXC runner protocol. If either field i
 Global settings are read through the host `SettingsManager.getGlobalSettings()` with `projectTrusted: false`. A trusted project's `extensionSettings.pi-sandbox` layer is accepted only when the selected backend can protect `<workspace>/<CONFIG_DIR_NAME>` (`.pi` by default; `CONFIG_DIR_NAME` comes from the host). All three MXC backend definitions declare this protection; if the backend is unavailable, the entire project namespace is ignored and a warning explains why. An untrusted project layer is ignored. This prevents a project from setting `danger-full-access` for itself.
 
 Global configuration is cached for the extension instance; project configuration is cached by canonical cwd, trust state and backend-protection capability. Restarting pi is the guaranteed way to pick up settings changes; `/reload` is not guaranteed to rebuild these caches. The legacy `sandbox.json` / `sandbox-writable.json` files are not read, and this package never writes `settings.json`.
+
+Field-scoped probe-timeout fallback applies equally to global settings and an accepted project layer, so an invalid timeout cannot widen `read-only` to `workspace-write`. Any remaining unexpected core loading/validation exception fails closed to `read-only`, not the ordinary `workspace-write` default. Valid extra roots remain attached as configuration values but grant no writes in `read-only`.
 
 ### Project configuration directory
 
@@ -156,7 +158,7 @@ The shared `extensionSettings.pi-sandbox` values can stay in place. Permission o
 
 ## Verification boundary
 
-The repository's unit and integration suites cover all three MXC request policies, path protection, configuration, escalation and helper lifecycle. Platform-gated tests and capability-gated real-backend e2e entry points live under `tests/win32/` and `tests/posix/`. Cross-platform request snapshots, typechecking a foreign platform's tests and skipped capability gates are not real-host evidence, and skipped tests are not passes.
+The repository's unit and integration suites cover all three MXC request policies, path protection, configuration, escalation and helper lifecycle. Platform-gated tests and capability-gated real-backend e2e entry points live under `tests/win32/` and `tests/posix/`. POSIX timeout/abort cases identify helper, workload parent and grandchild processes with unique nonce markers plus start times. Bubblewrap asserts reaping of that identified tree. Seatbelt asserts helper termination and observes the descendants; any original survivor produces an explicit skipped/inconclusive result with a visible reason, never a strong-cleanup pass. Cross-platform request snapshots, typechecking a foreign platform's tests and skipped capability gates are not real-host evidence, and skipped tests are not passes.
 
 For **0.1.0**, real-host execution is verified on **Windows 11 build 26300 with Node 26.14.0**: the ProcessContainer capability probe, real workload acceptance, package tests and real tarball install/load probe passed. **Linux and macOS have not been verified on real machines.** Their Bubblewrap and Seatbelt e2e entry points are present but remain capability-gated and unexecuted on their supported hosts. Approval behavior is unit/integration-verified; no real model-driven interactive approval session is claimed.
 

@@ -21,6 +21,13 @@ let projectDir: string;
 let sandboxSettings: Record<string, unknown> = {};
 let warnings: string[] = [];
 
+const INVALID_PROBE_TIMEOUT_JSON = [
+	["zero", "0"],
+	["negative", "-1"],
+	["string", JSON.stringify("100")],
+	["Infinity", "1e400"],
+] as const;
+
 function warned(): string {
 	return warnings.join("\n");
 }
@@ -37,6 +44,12 @@ function writeSettingsRoot(root: unknown): void {
 function writeGlobal(value: Record<string, unknown>): void {
 	sandboxSettings = { ...value };
 	writeSettingsRoot({ extensionSettings: { "pi-sandbox": sandboxSettings } });
+}
+
+function writeGlobalProbeLiteral(probeTimeoutMs: string, extraWritableDir: string): void {
+	writeSettingsRoot(
+		`{"extensionSettings":{"pi-sandbox":{"mode":"read-only","probeTimeoutMs":${probeTimeoutMs},"toolStorage":false,"extraWritableDirs":[${JSON.stringify(extraWritableDir)}]}}}`,
+	);
 }
 
 function writeProject(value: Record<string, unknown>, cwd = projectDir): void {
@@ -180,42 +193,79 @@ describe("field validation and fail-safe loading", () => {
 		expect(warned()).toContain("extensionSettings.pi-sandbox");
 	});
 
-	it("keeps valid extra roots when invalid core config fails safe to workspace-write", () => {
-		const extra = join(dir, "valid-extra");
-		mkdirSync(extra);
-		writeGlobal({ mode: "read-only", probeTimeoutMs: 0, extraWritableDirs: [extra] });
+	it.each(INVALID_PROBE_TIMEOUT_JSON)(
+		"keeps global read-only and toolStorage with invalid probeTimeoutMs %s",
+		(_label, probeTimeoutMs) => {
+			const extra = join(dir, "valid-extra");
+			mkdirSync(extra);
+			writeGlobalProbeLiteral(probeTimeoutMs, extra);
 
-		const cfg = getSandboxConfig();
+			const cfg = getSandboxConfig();
 
-		expect(cfg).toEqual({ ...DEFAULT_SANDBOX_CONFIG, extraWritableDirs: [realpathSync.native(extra)] });
-		expect(warned()).toMatch(/falling back to defaults/u);
-		expect(warned()).toMatch(/valid extra writable roots from the same namespace were kept/u);
-	});
+			expect(cfg).toEqual({
+				mode: "read-only",
+				probeTimeoutMs: 5000,
+				toolStorage: false,
+				extraWritableDirs: [realpathSync.native(extra)],
+			});
+			expect(warned()).toMatch(/invalid probeTimeoutMs/u);
+			expect(warned()).not.toMatch(/falling back to defaults/u);
+		},
+	);
 
-	it("reports invalid probe values through loadSandboxConfigParts without losing roots", () => {
+	it("reports invalid probe values as a successful field-scoped fallback without losing roots", () => {
 		const extra = join(dir, "parts-extra");
 		mkdirSync(extra);
 		writeGlobal({ probeTimeoutMs: 0, extraWritableDirs: [extra] });
 		const parts = loadSandboxConfigParts();
-		expect(parts.ok).toBe(false);
-		if (parts.ok) return;
-		expect(parts.error).toBeInstanceOf(Error);
-		expect(parts.error).toMatchObject({ message: expect.stringMatching(/probeTimeoutMs/u) });
+		expect(parts.ok).toBe(true);
+		if (!parts.ok) return;
+		expect(parts.core).toEqual(DEFAULT_SANDBOX_CONFIG);
 		expect(parts.extraWritableDirs).toEqual([realpathSync.native(extra)]);
+		expect(warned()).toMatch(/invalid probeTimeoutMs/u);
 	});
 
-	it("validates probeTimeoutMs as a positive finite number", () => {
-		for (const probeTimeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, "100"]) {
-			expect(() => validateSandboxConfig({ probeTimeoutMs }, "test")).toThrow(/probeTimeoutMs/u);
-		}
+	it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, "100"])(
+		"warns and uses 5000 for invalid probeTimeoutMs %s without discarding valid core fields",
+		(probeTimeoutMs) => {
+			expect(validateSandboxConfig({ mode: "read-only", probeTimeoutMs, toolStorage: false }, "test")).toEqual({
+				mode: "read-only",
+				probeTimeoutMs: 5000,
+				toolStorage: false,
+				extraWritableDirs: [],
+			});
+			expect(warnings).toHaveLength(1);
+			expect(warned()).toMatch(/invalid probeTimeoutMs/u);
+		},
+	);
+
+	it.each(["missing", "null"] as const)("silently uses 5000 for a %s probeTimeoutMs", (kind) => {
+		const raw: Record<string, unknown> = { mode: "read-only", toolStorage: false };
+		if (kind === "null") raw.probeTimeoutMs = null;
+		expect(validateSandboxConfig(raw, "test").probeTimeoutMs).toBe(5000);
+		expect(warnings).toEqual([]);
 		expect(validateSandboxConfig({ probeTimeoutMs: 100 }, "test").probeTimeoutMs).toBe(100);
 	});
 
-	it("caches the global fail-safe result and warns only once", () => {
-		writeGlobal({ probeTimeoutMs: 0 });
-		expect(getSandboxConfig()).toEqual(DEFAULT_SANDBOX_CONFIG);
-		expect(getSandboxConfig()).toEqual(DEFAULT_SANDBOX_CONFIG);
+	it("caches the field-scoped probe fallback and warns only once", () => {
+		writeGlobal({ mode: "read-only", probeTimeoutMs: 0, toolStorage: false });
+		const expected = { ...DEFAULT_SANDBOX_CONFIG, mode: "read-only", toolStorage: false } as const;
+		expect(getSandboxConfig()).toEqual(expected);
+		expect(getSandboxConfig()).toEqual(expected);
 		expect(warnings).toHaveLength(1);
+		expect(warned()).toMatch(/invalid probeTimeoutMs/u);
+	});
+
+	it("fails closed to read-only on an unexpected core validation error", () => {
+		const createSpy = vi.spyOn(SettingsManager, "create").mockReturnValue({
+			getGlobalSettings: () => ({ extensionSettings: { "pi-sandbox": { mode: 1n } } }),
+		} as unknown as SettingsManager);
+		try {
+			expect(getSandboxConfig()).toEqual({ ...DEFAULT_SANDBOX_CONFIG, mode: "read-only" });
+			expect(warned()).toMatch(/falling back to read-only/u);
+		} finally {
+			createSpy.mockRestore();
+		}
 	});
 
 	it("warns only for an explicitly enabled but unsupported Windows toolStorage setting", () => {

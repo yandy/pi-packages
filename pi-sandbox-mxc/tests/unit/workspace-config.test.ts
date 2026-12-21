@@ -19,6 +19,13 @@ let agentDir: string;
 let projectDir: string;
 let extraDir: string;
 
+const INVALID_PROBE_TIMEOUT_JSON = [
+	["zero", "0"],
+	["negative", "-1"],
+	["string", JSON.stringify("100")],
+	["Infinity", "1e400"],
+] as const;
+
 const globalConfig: SandboxConfig = {
 	...DEFAULT_SANDBOX_CONFIG,
 	mode: "read-only",
@@ -36,6 +43,15 @@ function writeGlobal(section: Record<string, unknown> = {}): void {
 
 function writeProject(section: Record<string, unknown>, namespace?: string): void {
 	writeSettings(join(projectDir, CONFIG_DIR_NAME), section, namespace);
+}
+
+function writeProjectProbeLiteral(probeTimeoutMs: string): void {
+	const path = join(projectDir, CONFIG_DIR_NAME);
+	mkdirSync(path, { recursive: true });
+	writeFileSync(
+		join(path, "settings.json"),
+		`{"extensionSettings":{"pi-sandbox":{"mode":"read-only","probeTimeoutMs":${probeTimeoutMs},"toolStorage":false,"extraWritableDirs":[${JSON.stringify(extraDir)}]}}}`,
+	);
 }
 
 function resolve(overrides: Partial<Parameters<typeof resolveWorkspaceConfig>[0]> = {}) {
@@ -170,7 +186,7 @@ describe("resolveWorkspaceConfig", () => {
 		expect(warningText).toMatch(/project extensionSettings\.pi-sandbox/u);
 		expect(warningText).toMatch(/ignored/u);
 		expect(warningText).not.toMatch(/runnerCommand.*ignored.*runnerFailureSignatures/u);
-		expect(warningText).not.toMatch(/probeTimeoutMs must/u);
+		expect(warningText).not.toMatch(/invalid probeTimeoutMs/u);
 	});
 
 	it("does not let a project danger-full-access value bootstrap an unavailable backend", () => {
@@ -199,13 +215,27 @@ describe("resolveWorkspaceConfig", () => {
 		expect(result.config.extraWritableDirs).toEqual([realpathSync.native(extraDir)]);
 	});
 
-	it("keeps valid project roots when project core validation fails safe", () => {
-		writeProject({ probeTimeoutMs: 0, extraWritableDirs: [extraDir] });
-		const result = resolve({ selected: { runner: "bubblewrap", enforcement: "partial" } });
-		expect(result.projectState).toBe("enabled");
-		expect(result.config).toEqual({ ...DEFAULT_SANDBOX_CONFIG, extraWritableDirs: [realpathSync.native(extraDir)] });
-		expect(takeConfigWarnings().join("\n")).toMatch(/falling back to defaults/u);
-	});
+	it.each(INVALID_PROBE_TIMEOUT_JSON)(
+		"keeps accepted project read-only and toolStorage with invalid probeTimeoutMs %s",
+		(_label, probeTimeoutMs) => {
+			writeGlobal({ mode: "workspace-write", probeTimeoutMs: 1234 });
+			writeProjectProbeLiteral(probeTimeoutMs);
+			const result = resolve({
+				selected: { runner: "bubblewrap", enforcement: "partial" },
+				globalConfig: { ...DEFAULT_SANDBOX_CONFIG, probeTimeoutMs: 1234 },
+			});
+			expect(result.projectState).toBe("enabled");
+			expect(result.config).toEqual({
+				mode: "read-only",
+				probeTimeoutMs: 5000,
+				toolStorage: false,
+				extraWritableDirs: [realpathSync.native(extraDir)],
+			});
+			const warningText = takeConfigWarnings().join("\n");
+			expect(warningText).toMatch(/invalid probeTimeoutMs/u);
+			expect(warningText).not.toMatch(/falling back to defaults/u);
+		},
+	);
 
 	it("never executes or routes selection through a non-empty shared runnerCommand", () => {
 		const marker = join(dir, "custom-runner-executed");

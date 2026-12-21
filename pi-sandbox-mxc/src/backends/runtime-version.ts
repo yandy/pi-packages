@@ -16,6 +16,20 @@ export interface MxcHelperRuntime {
 	readonly probe: string;
 }
 
+/** Parse with the existing stable-version surface; suffix handling is unchanged. */
+function nodeMajorMinor(versions: MxcNodeRuntimeVersionFacts): { major: number; minor: number } | undefined {
+	if (versions.bun !== undefined || versions.node === undefined) return undefined;
+	const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/u.exec(versions.node);
+	if (match === null) return undefined;
+	return { major: Number(match[1]), minor: Number(match[2]) };
+}
+
+/** The SDK requires Node >=24 on every backend; Bun is never a Node substitute. */
+function mxcNodeBaselineSupported(versions: MxcNodeRuntimeVersionFacts): boolean {
+	const parsed = nodeMajorMinor(versions);
+	return parsed !== undefined && parsed.major >= 24;
+}
+
 /**
  * ProcessContainer inherited stdio requires the fixes in Node 24.21+ or 26.8+.
  * Node 25 is unsupported, as is Bun even when it reports a compatible Node version.
@@ -29,11 +43,9 @@ export function mxcNodeRuntimeSupported(
 	const [first, bunVersion] = args as [MxcNodeRuntimeVersionFacts | string | undefined, string?];
 	const versions: MxcNodeRuntimeVersionFacts =
 		args.length === 0 ? process.versions : typeof first === "object" ? first : { node: first, bun: bunVersion };
-	if (versions.bun !== undefined || versions.node === undefined) return false;
-	const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/u.exec(versions.node);
-	if (match === null) return false;
-	const major = Number(match[1]);
-	const minor = Number(match[2]);
+	const parsed = nodeMajorMinor(versions);
+	if (parsed === undefined) return false;
+	const { major, minor } = parsed;
 	if (major === 24) return minor >= 21;
 	if (major === 26) return minor >= 8;
 	return major >= 27;
@@ -45,7 +57,9 @@ function defaultNodeExecutable(): string | undefined {
 
 /** Resolve the two standalone files and the Node executable without importing the SDK in this process. */
 export function resolveMxcHelper(hooks: BackendHooks, windowsRuntime: boolean): MxcHelperRuntime | undefined {
-	if (windowsRuntime && !mxcNodeRuntimeSupported(hooks.runtimeVersions ?? process.versions)) return undefined;
+	const versions = hooks.runtimeVersions ?? process.versions;
+	if (!mxcNodeBaselineSupported(versions)) return undefined;
+	if (windowsRuntime && !mxcNodeRuntimeSupported(versions)) return undefined;
 	const node = Object.hasOwn(hooks, "nodeExecutable") ? hooks.nodeExecutable : defaultNodeExecutable();
 	if (node === undefined || node.length === 0) return undefined;
 	const runner = hooks.runnerPath ?? fileURLToPath(new URL("../runtime/mxc-runner-entry.js", import.meta.url));

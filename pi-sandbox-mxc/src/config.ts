@@ -51,9 +51,20 @@ export function validateSandboxConfig(raw: Record<string, unknown>, source: stri
 		}
 	}
 
-	const probeTimeoutMs = raw.probeTimeoutMs ?? DEFAULT_SANDBOX_CONFIG.probeTimeoutMs;
-	if (typeof probeTimeoutMs !== "number" || !Number.isFinite(probeTimeoutMs) || probeTimeoutMs <= 0) {
-		throw new Error(`sandbox: ${source}: probeTimeoutMs must be a positive finite number`);
+	let probeTimeoutMs = DEFAULT_SANDBOX_CONFIG.probeTimeoutMs;
+	const rawProbeTimeoutMs = raw.probeTimeoutMs;
+	if (rawProbeTimeoutMs !== undefined && rawProbeTimeoutMs !== null) {
+		if (
+			typeof rawProbeTimeoutMs === "number" &&
+			Number.isFinite(rawProbeTimeoutMs) &&
+			rawProbeTimeoutMs > 0
+		) {
+			probeTimeoutMs = rawProbeTimeoutMs;
+		} else {
+			reportConfigWarning(
+				`sandbox: invalid probeTimeoutMs in ${source}, falling back to ${DEFAULT_SANDBOX_CONFIG.probeTimeoutMs}`,
+			);
+		}
 	}
 
 	let toolStorage = DEFAULT_SANDBOX_CONFIG.toolStorage;
@@ -248,10 +259,11 @@ let cachedConfig: SandboxConfig | undefined;
 const workspaceConfigCache = new Map<string, SandboxConfig>();
 
 function failSafeWorkspaceConfig(parts: Extract<SandboxConfigParts, { ok: false }>): SandboxConfig {
+	// No unexpected core error may turn a trustworthy write prohibition into workspace-write.
 	reportConfigWarning(
-		`sandbox: failed to load config, falling back to defaults (mode "${DEFAULT_SANDBOX_CONFIG.mode}"); valid extra writable roots from the same namespace were kept. Cause: ${parts.error instanceof Error ? parts.error.message : String(parts.error)}`,
+		`sandbox: failed to load config, falling back to read-only; valid extra writable roots from the same namespace were kept as configuration values. Cause: ${parts.error instanceof Error ? parts.error.message : String(parts.error)}`,
 	);
-	return { ...DEFAULT_SANDBOX_CONFIG, extraWritableDirs: parts.extraWritableDirs };
+	return { ...DEFAULT_SANDBOX_CONFIG, mode: "read-only", extraWritableDirs: parts.extraWritableDirs };
 }
 
 export interface WorkspaceSandboxConfigDeps extends LoadSandboxConfigDeps {

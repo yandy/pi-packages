@@ -51,7 +51,7 @@
 - npm 当前最新版本为 `@microsoft/mxc-sdk@1.2.0`，首版固定为普通 `dependencies` 的 `1.2.0`，不使用 optional dependency。
 - 公开入口只有 `@microsoft/mxc-sdk/v1`；包根没有公开 API。
 - 使用 `getPlatformSupport()`、Windows `probe()` / `probe(request)`、`spawnWithExtendedOptions()`、进程 `wait()` / `dispose()`。
-- SDK 要求 Node >=24。Windows inherited stdio 另要求 Node 24.x >=24.21、Node 26.x >=26.8 或更新受支持主线；Node 25 与 Bun 不进入 Windows 执行路径。
+- SDK 要求所有后端使用 Node >=24；Bun 不进入任何后端的执行路径。Windows inherited stdio 另要求 Node 24.x >=24.21、Node 26.x >=26.8 或更新受支持主线，Node 25 不进入 Windows 执行路径。
 - SDK 体积和全平台原生资产属于首版接受的安装成本。`node-pty` 构建脚本关闭，因为不使用 PTY。
 
 ### 3.2 后端能力
@@ -118,9 +118,11 @@ Windows 受限模式仅支持 `powershell`。`bash` 以 `exposure: "hidden"` 注
 | 字段 | 默认值 | 语义 |
 |---|---:|---|
 | `mode` | `workspace-write` | 三档默认模式；非法值告警并回落默认 |
-| `probeTimeoutMs` | `5000` | host/request probe 的正数毫秒上限 |
+| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限；缺省或 JSON `null` 静默采用 `5000`，其它非数字、非有限数或非正数值告警并仅将该字段回落为 `5000` |
 | `toolStorage` | `true` | POSIX 自动检测并开放内置存储；Windows 不自动授予 |
 | `extraWritableDirs` | `[]` | 已存在绝对目录；支持 `~` / `~/`（Windows 含 `~\`），非法条目逐项告警并忽略 |
+
+`probeTimeoutMs` 的字段级处理对全局与已接受的可信项目合并配置一致：保留有效 `mode` / `toolStorage`，有效 extra roots 的既有解析与保留行为不变，尤其不得把显式 `read-only` 放宽成 `workspace-write`。任何剩余的非预期核心配置加载/校验异常必须 fail-closed 到 `read-only`，不得使用会丢弃可信严格模式的整核默认回落；此时有效 extra roots 只作为配置值保留，不授予写权限。非法 `mode` 本身没有可保留的有效模式，仍按该字段的默认值处理。
 
 `runnerCommand` 与 `runnerFailureSignatures` 是 `pi-sandbox` 的非 MXC 后端协议。本包发现任一字面非 null 字段时发出一次配置告警并忽略二者：不校验或执行其中的 runner，不用它们替换 MXC failure rules，也不让其它共享字段连带失效。切换扩展后仍由 MXC 唯一决定受限执行与失败分类；这一行为必须写入切换文档和配置测试。
 
@@ -315,7 +317,7 @@ README 中英双版必须包含平台矩阵，至少公开：
 - spawn 前失败、spawn 后失败、exit 127/125、正常退出码、wait/dispose。
 - spawn 尝试后零重试；timeout/abort 终止 helper。
 - 与 `pi-sandbox` 使用同一配置快照时共享字段解释一致；`runnerCommand` / `runnerFailureSignatures` 告警且从不执行。
-- 全局/项目配置合并、项目不可信或后端不支持时整层忽略、坏配置 fail-safe。
+- 全局/项目配置合并、项目不可信或后端不支持时整层忽略；非法 probe timeout 按字段告警并采用 `5000` 且不放宽 `read-only`，非预期核心配置异常 fail-closed 到 `read-only`。
 - temp 生命周期、双轨提权、限流、父子转发、RPC deadline 和迟到应答。
 - `tests/architecture.test.ts`、`tests/prompt-meta.test.ts` 与 manifest/发布物检查。
 
@@ -332,7 +334,7 @@ README 中英双版必须包含平台矩阵，至少公开：
 
 ### 9.4 Linux/macOS 后续真机入口
 
-提供环境门控的集成测试：先检测 SDK 后端和所需能力，再运行文件、网络、进程清理用例。未具备能力时输出明确 skip 原因。当前会话不将这些用例写成已通过，也不以 Windows 上构造的 POSIX request 代替真机结果。
+提供环境门控的集成测试：先检测 SDK 后端和所需能力，再运行文件、网络、进程清理用例。进程清理用例覆盖 timeout/abort 信号、workload 孙进程，并以 nonce 标记与启动时间等 PID 复用安全身份观察原进程。Bubblewrap 必须断言整棵已识别 workload 树被回收；Seatbelt 只承诺 best effort，必须断言 helper 终止并观察后代，若原后代仍存活则给出带可见原因的显式 skipped/inconclusive 结果，不得计为强清理通过或隐藏存活状态。未具备能力时输出明确 skip 原因。当前会话不将这些用例写成已通过，也不以 Windows 上构造的 POSIX request 代替真机结果。
 
 ## 10. 留给实施者的决定
 

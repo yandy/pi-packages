@@ -18,7 +18,7 @@ pi install .
 要求：
 
 - pi >= 1.5.0。pi 安装扩展时不会检查这个 peer 下限；更老的宿主可能加载失败，pi 随后会回落到**未受限**的内建 `bash`、`write`、`edit`（Windows 还有 `powershell`）。安装后运行 `/permission`，确认它报告了 MXC 后端。
-- 独立 MXC helper 与 `@microsoft/mxc-sdk@1.2.0` 需要 Node.js 24+。Windows 的 inherited stdio 另要求 Node 24.21+ 或 26.8+；Windows 执行路径不接受 Node 25 与 Bun。helper 使用 pi 进程的 Node 可执行文件启动，不依赖 TypeScript 类型剥离。
+- 所有后端的独立 MXC helper 与 `@microsoft/mxc-sdk@1.2.0` 都需要 Node.js 24+，不接受 Bun。Windows 的 inherited stdio 另要求 Node 24.21+、26.8+ 或更新且受支持的主线；Windows 执行路径不接受 Node 25。helper 使用 pi 进程的 Node 可执行文件启动，不依赖 TypeScript 类型剥离。
 - 下文列出的各平台 MXC 能力。SDK 与窄用途 Windows 卷枚举依赖（`koffi`）都是普通 dependencies，无需另行安装 SDK。
 
 ## 工具、模式与命令
@@ -83,7 +83,7 @@ pi install .
 | 字段 | 默认值 | 语义 |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`、`workspace-write` 或 `danger-full-access`。非法值告警并回落默认值。 |
-| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限。字段缺省或 JSON `null` 会静默采用 `5000`；其它非数字、非有限数或非正数值才告警并使核心配置 fail-safe 到默认值，同一命名空间中有效的 extra roots 仍保留。 |
+| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限。字段缺省或 JSON `null` 会静默采用 `5000`；其它非数字、非有限数或非正数值发出配置告警并仅把该字段改为 `5000`，保留有效的 `mode`、`toolStorage` 以及同一命名空间中有效的 extra roots。 |
 | `toolStorage` | `true` | 是否在 `workspace-write` 中检测并创建 POSIX 内置 tool-storage 根。`false` 关闭全部 profile。Windows 不授予任何内置存储，并在显式设为 `true` 时告警。 |
 | `extraWritableDirs` | `[]` | 已存在的绝对目录。`~`、`~/` 与 Windows `~\` 会展开到用户主目录；条目经 canonical 化和去重。缺失、相对或非目录条目逐项告警并忽略；非数组或含非字符串的数组整体忽略。 |
 
@@ -98,6 +98,8 @@ pi install .
 全局设置通过宿主 `SettingsManager.getGlobalSettings()` 读取，并固定 `projectTrusted: false`。可信项目的 `extensionSettings.pi-sandbox` 层只有在所选后端能保护 `<workspace>/<CONFIG_DIR_NAME>`（默认 `.pi`；`CONFIG_DIR_NAME` 来自宿主）时才接受。三个 MXC 后端定义都声明支持该保护；若后端不可用，整个项目命名空间忽略并告警。项目不受信任时同样忽略。这样项目无法通过配置把自己提升为 `danger-full-access`。
 
 全局配置按扩展实例缓存；项目配置按 canonical cwd、信任状态和后端保护能力缓存。重启 pi 是确保设置变更生效的可靠方式，`/reload` 不保证重建这些缓存。本包不读取旧 `sandbox.json` / `sandbox-writable.json`，也从不写 `settings.json`。
+
+probe timeout 的字段级回落同时适用于全局配置和已接受的项目层，非法 timeout 不会把 `read-only` 放宽为 `workspace-write`。任何剩余的核心配置加载/校验异常都 fail-closed 到 `read-only`，而不是普通的 `workspace-write` 默认值。有效 extra roots 仍作为配置值保留，但在 `read-only` 下不授予写权限。
 
 ### 项目配置目录
 
@@ -156,7 +158,7 @@ Linux/macOS 上，`workspace-write` 可自动检测并创建常见工具的存�
 
 ## 验收边界
 
-仓库单元与集成套件覆盖三端 MXC request 策略、路径保护、配置、提权和 helper 生命周期。平台相关测试与按能力门禁的真实后端 e2e 入口位于 `tests/win32/` 与 `tests/posix/`。跨平台 request 快照、对另一平台测试做类型检查以及能力门禁 skip 都不是真机证据，被 skip 的测试也不算通过。
+仓库单元与集成套件覆盖三端 MXC request 策略、路径保护、配置、提权和 helper 生命周期。平台相关测试与按能力门禁的真实后端 e2e 入口位于 `tests/win32/` 与 `tests/posix/`。POSIX timeout/abort 用例以唯一 nonce 标记和启动时间识别 helper、workload 父进程与孙进程。Bubblewrap 断言这棵已识别进程树被回收。Seatbelt 断言 helper 终止并观察后代；任何原进程仍存活都会产生带可见原因的显式 skipped/inconclusive 结果，绝不计为强清理通过。跨平台 request 快照、对另一平台测试做类型检查以及能力门禁 skip 都不是真机证据，被 skip 的测试也不算通过。
 
 **0.1.0** 的真机执行验收范围是 **Windows 11 build 26300、Node 26.14.0**：ProcessContainer 能力探针、真实 workload 验收、包测试与真实 tarball 安装/加载探针均通过。**Linux 与 macOS 尚未真机验收。** Bubblewrap 与 Seatbelt 的 e2e 入口已经提供，但在各自受支持的宿主上仍保持能力门禁且未执行。审批行为只有单元/集成验证，不声称完成真实模型驱动的交互审批会话。
 

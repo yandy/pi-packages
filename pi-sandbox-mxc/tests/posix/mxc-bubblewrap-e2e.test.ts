@@ -8,6 +8,13 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MXC_PROBE_ENTRY, MXC_RUNNER_ENTRY } from "../fixtures/mxc-entry";
+import {
+	createPosixTreeFixture,
+	findPosixTreeIdentities,
+	originalPosixProcessStates,
+	type PosixProcessIdentity,
+	terminateVerifiedPosixProcesses,
+} from "../fixtures/posix-process-tree";
 
 const TEST_TIMEOUT = 90_000;
 
@@ -75,6 +82,7 @@ let outside = "";
 let protectedRoot = "";
 let environment: Record<string, string> = {};
 const runningHelpers = new Set<RunningMxc>();
+const activeWorkloadIdentities = new Set<PosixProcessIdentity>();
 const hostServers = new Set<Server>();
 const hostSockets = new Set<Socket>();
 
@@ -99,6 +107,31 @@ async function waitFor(check: () => boolean, description: string, timeoutMs = 20
 		if (Date.now() >= deadline) throw new Error(`timed out waiting for ${description}`);
 		await delay(25);
 	}
+}
+
+async function waitForChildExit(child: ChildProcess, timeoutMs = 15_000): Promise<void> {
+	if (child.exitCode !== null || child.signalCode !== null) return;
+	await new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(() => {
+			cleanup();
+			reject(new Error(`helper pid ${String(child.pid)} did not exit within ${timeoutMs}ms`));
+		}, timeoutMs);
+		const done = () => {
+			cleanup();
+			resolve();
+		};
+		const failed = (error: Error) => {
+			cleanup();
+			reject(error);
+		};
+		const cleanup = () => {
+			clearTimeout(timer);
+			child.off("exit", done);
+			child.off("error", failed);
+		};
+		child.once("exit", done);
+		child.once("error", failed);
+	});
 }
 
 async function stopHelper(running: RunningMxc): Promise<void> {
@@ -149,7 +182,22 @@ afterEach(async () => {
 	runningHelpers.clear();
 	for (const server of hostServers) await closeHostServer(server);
 	hostServers.clear();
+	const identities = [...activeWorkloadIdentities];
+	const cleanupFailures = terminateVerifiedPosixProcesses(identities);
+	if (identities.length > 0) {
+		try {
+			await waitFor(
+				() => originalPosixProcessStates(identities).every((active) => !active),
+				"verified Bubblewrap workload cleanup",
+				5000,
+			);
+		} catch (error) {
+			cleanupFailures.push(String(error));
+		}
+	}
+	activeWorkloadIdentities.clear();
 	if (root.length > 0) rmSync(root, { recursive: true, force: true });
+	expect(cleanupFailures, "PID-reuse-safe workload cleanup").toEqual([]);
 });
 
 interface RunOptions {
@@ -331,6 +379,50 @@ function assertHelperActive(running: RunningMxc): void {
 	if (running.child.exitCode !== null || running.child.signalCode !== null) {
 		throw new Error(`Bubblewrap network workload exited early\n${streams(running.output)}`);
 	}
+}
+
+/** Signal only the helper: a host process-group kill would hide whether Bubblewrap reaped the tree. */
+async function verifyTreeTermination(signal: NodeJS.Signals): Promise<void> {
+	const fixture = createPosixTreeFixture(workspace);
+	const running = startMxc(fixture.source, fixture.args);
+	await waitFor(() => {
+		assertHelperActive(running);
+		return running.output.stdout.includes("mxc-tree-ready");
+	}, "Bubblewrap workload tree readiness", 30_000);
+	let identities: PosixProcessIdentity[] = [];
+	await waitFor(() => {
+		identities = findPosixTreeIdentities(fixture.nonce);
+		return (
+			identities.filter((identity) => identity.role === "parent").length >= 2 &&
+			identities.filter((identity) => identity.role === "grandchild").length === 1
+		);
+	}, "host-visible helper/workload parent and nonce-identified grandchild", 5000);
+	expect(identities.filter((identity) => identity.role === "parent").length).toBeGreaterThanOrEqual(2);
+	expect(identities.filter((identity) => identity.role === "grandchild")).toHaveLength(1);
+	for (const identity of identities) activeWorkloadIdentities.add(identity);
+	expect(originalPosixProcessStates(identities)).toEqual(identities.map(() => true));
+	const heartbeatBeforeSignal = readFileSync(fixture.heartbeat, "utf8");
+	await waitFor(
+		() => readFileSync(fixture.heartbeat, "utf8") !== heartbeatBeforeSignal,
+		"fresh Bubblewrap grandchild heartbeat before helper termination",
+		2000,
+	);
+
+	expect(running.child.kill(signal)).toBe(true);
+	await waitForChildExit(running.child);
+	expect(running.child.signalCode).toBe(signal);
+	await waitFor(
+		() => originalPosixProcessStates(identities).every((active) => !active),
+		`Bubblewrap to reap every identified workload process after ${signal}`,
+		20_000,
+	);
+	expect(originalPosixProcessStates(identities)).toEqual(identities.map(() => false));
+	const stoppedHeartbeat = readFileSync(fixture.heartbeat, "utf8");
+	// The live grandchild rewrites every 100ms; this fixed window proves that updates stopped.
+	await delay(350);
+	expect(readFileSync(fixture.heartbeat, "utf8")).toBe(stoppedHeartbeat);
+	for (const identity of identities) activeWorkloadIdentities.delete(identity);
+	running.groupStopped = true;
 }
 
 describe.skipIf(!BUBBLEWRAP.available)(`real Bubblewrap acceptance (${BUBBLEWRAP.reason})`, () => {
@@ -532,5 +624,12 @@ const net = require("node:net");
 			}
 		}
 		throw new Error(`inbound probe stayed inconclusive after port retries: ${lastInconclusive}`);
+	}, TEST_TIMEOUT);
+
+	it.each([
+		["outer timeout", "SIGKILL"],
+		["outer abort", "SIGTERM"],
+	] as const)("%s terminates the helper and Bubblewrap reaps the identified workload tree", async (_name, signal) => {
+		await verifyTreeTermination(signal);
 	}, TEST_TIMEOUT);
 });
