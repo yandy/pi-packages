@@ -94,8 +94,10 @@ export interface PermissionStatusDescriberDeps {
 function shellStatusLine(
 	host: Host,
 	readActiveTools: (() => readonly string[] | undefined) | undefined,
+	effective: SandboxMode,
 ): string | null {
 	if (!host.refusedShells.includes("bash")) return null;
+	if (effective === "danger-full-access") return "shell: unconfined (danger-full-access; confinement inactive)";
 	const shells = host.confinableShells.join(" ");
 	let active: readonly string[] | undefined;
 	try {
@@ -183,16 +185,17 @@ export function createPermissionStatusDescriber(
 				? `extra writable: ${config.extraWritableDirs.join(", ")}${suffix}`
 				: "extra writable: none",
 		);
-		const capabilityBackend = backend ?? chainFor(host.platform)[0];
 		if (!config.toolStorage) {
 			lines.push("tool storage: off");
-		} else if (capabilityBackend?.toolStorageStatusLine !== undefined) {
-			lines.push(`${capabilityBackend.toolStorageStatusLine}${suffix}`);
+		} else if (selected.runner === "unavailable" || backend === undefined) {
+			lines.push("tool storage: unavailable (backend unavailable; inactive)");
+		} else if (backend.toolStorageStatusLine !== undefined) {
+			lines.push(`${backend.toolStorageStatusLine}${suffix}`);
 		} else {
 			const profiles = detectedProfiles(canonicalWorkspace);
 			lines.push(`tool storage: auto (${profiles.length > 0 ? profiles.join(", ") : "none detected"})${suffix}`);
 		}
-		const shellLine = shellStatusLine(host, deps.readActiveTools);
+		const shellLine = shellStatusLine(host, deps.readActiveTools, effective);
 		if (shellLine !== null) lines.push(shellLine);
 		return lines.join("\n");
 	};

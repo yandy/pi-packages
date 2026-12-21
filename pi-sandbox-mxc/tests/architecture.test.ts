@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -25,5 +27,14 @@ describe("host/backend boundary", () => {
 			mechanismNames: MECHANISM_NAMES,
 		});
 		expect(violations).toEqual([]);
+	});
+
+	it("keeps legacy runners, pi-sandbox internals and terminal-only UI out of the assembled tool chain", () => {
+		for (const file of ["index.ts", join("src", "tools.ts")]) {
+			const source = readFileSync(join(PACKAGE_DIR, file), "utf-8");
+			expect(source).not.toMatch(/runnerCommand|runnerFailureSignatures/u);
+			expect(source).not.toMatch(/from\s+["'][^"']*pi-sandbox\//u);
+			expect(source).not.toMatch(/\.ui\.(?:custom|setWidget|setFooter|setHeader|onTerminalInput)\b/u);
+		}
 	});
 });

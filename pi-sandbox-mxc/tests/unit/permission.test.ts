@@ -278,4 +278,32 @@ describe("createPermissionStatusDescriber", () => {
 			expect(describe(dir, null)).toContain(`shell: powershell only (${expected})`);
 		}
 	});
+
+	it("reports Windows danger-full-access as unconfined instead of powershell-only", () => {
+		const f = fixture("win32", "processcontainer");
+		f.state.override = "danger-full-access";
+		const text = f.describeStatus(dir, null, { isProjectTrusted: () => true });
+		expect(text).toContain("shell: unconfined (danger-full-access; confinement inactive)");
+		expect(text).not.toContain("shell: powershell only");
+	});
+
+	it("marks tool storage unavailable and inactive when the selected backend is unavailable", () => {
+		const f = fixture("linux", "bubblewrap");
+		const detectedProfiles = vi.fn(() => ["npm", "pnpm"]);
+		const describe = createPermissionStatusDescriber({
+			state: f.state,
+			fallbackCwd: dir,
+			host: hostFor("linux"),
+			sessionTemp: f.sessionTemp,
+			getGlobalConfig: () => f.config,
+			selectBackend: () => ({ runner: "unavailable" }),
+			resolveConfig: () => ({ config: f.config, projectState: "absent", runnerKind: "unavailable" }),
+			detectedProfiles,
+			tempExists: () => false,
+		});
+		const text = describe(dir, null);
+		expect(text).toContain("tool storage: unavailable (backend unavailable; inactive)");
+		expect(text).not.toContain("tool storage: auto");
+		expect(detectedProfiles).not.toHaveBeenCalled();
+	});
 });
