@@ -418,7 +418,10 @@ async function assertToolsLoaded({
 /** 消费方的探针描述，用于日志与最终摘要（不假设每个消费方都有 command）。 */
 function probeLabel(consumer: Consumer): string {
 	const parts: string[] = [];
-	if (consumer.command !== undefined) parts.push(`命令 "${consumer.command}"`);
+	if (consumer.command !== undefined) {
+		const skipped = consumer.skipCommandProbeOn?.includes(process.platform) === true;
+		parts.push(`命令 "${consumer.command}"${skipped ? "（本平台跳过 RPC 探针）" : ""}`);
+	}
 	for (const tool of consumer.tools ?? []) parts.push(`工具 "${tool}"`);
 	return parts.join(" + ");
 }
@@ -583,7 +586,7 @@ export async function runPackedShared(args: string[]): Promise<number> {
 	if (consumers.length > 0) {
 		console.log(
 			`打包发布物检查通过：${consumers.map((entry) => `${entry.dir} → ${probeLabel(entry)}`).join("、")} ` +
-				"的 tarball 都带上了共享包与全部导出目标，并由真实 pi 进程从安装目录加载。",
+				"的 tarball 都带上了共享包与全部导出目标，pack/install 验收通过；未跳过的探针由真实 pi 进程从安装目录加载。",
 		);
 	}
 	return 0;
