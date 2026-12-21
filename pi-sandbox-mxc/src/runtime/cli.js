@@ -1,8 +1,5 @@
 // @ts-check
 
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-
 export const STARTUP_FAILURE_EXIT = 127;
 export const RESULT_UNKNOWN_EXIT = 125;
 
@@ -19,12 +16,6 @@ export function writeLine(stream, line) {
 	} catch {
 		// A closed diagnostic stream must not change a fail-closed exit into success.
 	}
-}
-
-/** @param {string} moduleUrl */
-export function isEntryPoint(moduleUrl) {
-	const entry = process.argv[1];
-	return entry !== undefined && path.resolve(entry) === fileURLToPath(moduleUrl);
 }
 
 /**

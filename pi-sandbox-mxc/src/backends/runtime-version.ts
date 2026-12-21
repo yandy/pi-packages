@@ -48,8 +48,8 @@ export function resolveMxcHelper(hooks: BackendHooks, windowsRuntime: boolean): 
 	if (windowsRuntime && !mxcNodeRuntimeSupported(hooks.runtimeVersions ?? process.versions)) return undefined;
 	const node = Object.hasOwn(hooks, "nodeExecutable") ? hooks.nodeExecutable : defaultNodeExecutable();
 	if (node === undefined || node.length === 0) return undefined;
-	const runner = hooks.runnerPath ?? fileURLToPath(new URL("../runtime/mxc-runner.js", import.meta.url));
-	const probe = hooks.probePath ?? fileURLToPath(new URL("../runtime/mxc-probe.js", import.meta.url));
+	const runner = hooks.runnerPath ?? fileURLToPath(new URL("../runtime/mxc-runner-entry.js", import.meta.url));
+	const probe = hooks.probePath ?? fileURLToPath(new URL("../runtime/mxc-probe-entry.js", import.meta.url));
 	const exists = hooks.existsSync ?? existsSync;
 	if (!exists(runner) || !exists(probe)) return undefined;
 	return { node, runner, probe };

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { mxcRunnerMain, parseMxcArgs, prepareProtectedRoot } from "../../../src/runtime/mxc-runner.js";
 
@@ -210,6 +211,14 @@ describe("MXC single-attempt lifecycle", () => {
 		expect(fixture.requestProbeSpawn).not.toHaveBeenCalled();
 		expect(fixture.sdk.spawnWithExtendedOptions).toHaveBeenCalledOnce();
 		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("spawns the unconditional probe entry by default", async () => {
+		const fixture = makeDeps();
+		const deps = { ...fixture.deps, probePath: undefined };
+		await expect(mxcRunnerMain(windowsArgs(), deps as never)).resolves.toBe(23);
+		const [, args] = fixture.requestProbeSpawn.mock.calls[0];
+		expect(args[0]).toBe(fileURLToPath(new URL("../../../src/runtime/mxc-probe-entry.js", import.meta.url)));
 	});
 
 	it("prepares a missing protected root before import/probe and never spawns when it fails", async () => {

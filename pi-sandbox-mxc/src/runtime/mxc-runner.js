@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildContainerRequest } from "./mxc-policy.js";
 import { runMxcRequestProbe } from "./mxc-probe.js";
-import { isEntryPoint, RESULT_UNKNOWN_EXIT, runHelperCli, safeDetail, STARTUP_FAILURE_EXIT, writeLine } from "./cli.js";
+import { RESULT_UNKNOWN_EXIT, safeDetail, STARTUP_FAILURE_EXIT, writeLine } from "./cli.js";
 
 /**
  * @typedef {import("../backends/types.js").Backend} Backend
@@ -223,7 +223,7 @@ export async function mxcRunnerMain(rawArgs, deps = {}) {
 		if (parsed.backend === "processcontainer") {
 			runMxcRequestProbe(request, {
 				node: deps.nodeExecutable ?? process.execPath,
-				probe: deps.probePath ?? fileURLToPath(new URL("./mxc-probe.js", import.meta.url)),
+				probe: deps.probePath ?? fileURLToPath(new URL("./mxc-probe-entry.js", import.meta.url)),
 			}, parsed.probeTimeoutMs, deps.spawnSync);
 		}
 	} catch (error) {
@@ -260,8 +260,4 @@ export async function mxcRunnerMain(rawArgs, deps = {}) {
 	return terminalError === undefined
 		? /** @type {number} */ (exitCode)
 		: report("sandbox-mxc-result-unknown", terminalError, RESULT_UNKNOWN_EXIT);
-}
-
-if (isEntryPoint(import.meta.url)) {
-	runHelperCli(mxcRunnerMain, "sandbox-mxc-run");
 }

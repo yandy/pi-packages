@@ -1,7 +1,7 @@
 // @ts-check
 
 import { spawnSync } from "node:child_process";
-import { isEntryPoint, runHelperCli, safeDetail } from "./cli.js";
+import { safeDetail } from "./cli.js";
 
 const MAX_PROBE_OUTPUT = 64 * 1024;
 
@@ -178,12 +178,15 @@ export async function mxcProbeMain(argv, deps = {}) {
 	const stdout = deps.stdout ?? process.stdout;
 	/** @type {Backend | "unknown"} */
 	let backend = "unknown";
+	const parsed = parseProbeArgs(argv);
+	backend = parsed.backend;
+	// Invalid helper input is a process failure, not an SDK availability verdict.
+	// Reading it before the SDK import also keeps malformed-input tests host-independent.
+	const request = parsed.request ? await readRequest(deps.input) : undefined;
 	try {
-		const parsed = parseProbeArgs(argv);
-		backend = parsed.backend;
 		const sdk = await (deps.importSdk ?? (async () => await import("@microsoft/mxc-sdk/v1")))();
 		const verdict = parsed.request
-			? requestVerdict(sdk, /** @type {ContainerRequest} */ (await readRequest(deps.input)))
+			? requestVerdict(sdk, /** @type {ContainerRequest} */ (request))
 			: hostVerdict(parsed.backend, sdk);
 		stdout.write(`${JSON.stringify(verdict)}\n`);
 	} catch (error) {
@@ -243,8 +246,4 @@ export function runMxcRequestProbe(request, runtime, timeoutMs, spawnProbe = spa
 	if (result.status !== 0) throw new Error(`request probe exited with status ${String(result.status)}`);
 	const verdict = parseMxcProbeOutput(result.stdout, "processcontainer", true);
 	if (!verdict.usable) throw new Error(verdict.detail ?? "request probe reported unavailable");
-}
-
-if (isEntryPoint(import.meta.url)) {
-	runHelperCli(mxcProbeMain, "sandbox-mxc-probe");
 }
