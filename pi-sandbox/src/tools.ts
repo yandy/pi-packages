@@ -10,7 +10,6 @@ import {
 	type AgentToolResult,
 	createBashToolDefinition,
 	createEditToolDefinition,
-	createPowerShellToolDefinition,
 	createWriteToolDefinition,
 	type EditOperations,
 	type ExtensionToolContext,
@@ -38,7 +37,6 @@ import { announceApproval, type EmitEvent } from "./notification";
 import { type PermissionState, readSessionId } from "./permission";
 import { canonicalPath, resolveEffectiveMode, type SandboxMode } from "./policy";
 import { type Host, detectHost } from "./host";
-import { createSandboxPowerShellOps } from "./powershell-ops";
 import { getProactiveEscalationLimiter } from "./proactive-escalation-limiter";
 import {
 	type BackendHooks,
@@ -51,24 +49,6 @@ import {
 import type { SessionTemp } from "./session-temp";
 import { toolStorageRoots } from "./tool-storage/index";
 import { readProjectTrusted, resolveWorkspaceConfig } from "./workspace-config";
-
-/**
- * I2 fail-safe：宿主 builder 在**构造期**抛错时降级为“无 pwsh 覆盖”（undefined）。
- * `createSandboxTools` 绝不能因此抛出——pi 会把整个扩展置 null，bash/write/edit 随即无沙箱裸跑
- * （fail-open，见 index.ts 的 I2）。execute 期的 builder 抛错是另一回事：只影响那一次 pwsh 调用，
- * 不涉及扩展装配。
- */
-function buildHostPowerShellBase(
-	builder: typeof createPowerShellToolDefinition | undefined,
-	cwd: string,
-): ReturnType<typeof createPowerShellToolDefinition> | undefined {
-	if (builder === undefined) return undefined;
-	try {
-		return builder(cwd);
-	} catch {
-		return undefined;
-	}
-}
 
 export interface ToolConfigContext {
 	cwd: string;
@@ -89,15 +69,10 @@ export interface SandboxToolDeps {
 	spawnFn?: SpawnFn;
 	/** 测试注入的预解析 runner；生产缺省走 selectRunner 缓存。 */
 	selected?: ReturnType<typeof selectRunner>;
-	/** 宿主适配器（缺省 detectHost()）：决定 pwsh 工具是否注册、bash 是否对模型不可达，
-	 *  并透传给 shell ops——被拒绝的 shell 由 bash-ops 的 guard（assertShellAllowed）实现，本文件只负责把宿主送到。 */
+	/** 宿主适配器（缺省 detectHost()）：提供平台、路径语义与进程控制，并透传给 shell ops。 */
 	host?: Host;
 	/** 测试注入（testing.md「参数注入」）：替换缺省的 createSandboxBashOps；生产不传。 */
 	_buildBashOps?: typeof createSandboxBashOps;
-	/** 纯测试注入：缺省用宿主的 createPowerShellToolDefinition；测试可注入抛错的 builder 或 spy。 */
-	_hostCreatePowerShellToolDefinition?:
-		| typeof createPowerShellToolDefinition
-		| ((...args: Parameters<typeof createPowerShellToolDefinition>) => never);
 	/** 会话 temp 根服务（spec 2026-12-02 §4）：每次调用前 ensure；生产由 index.ts 注入，测试注入 _baseDir 隔离。 */
 	sessionTemp: SessionTemp;
 	/** 测试注入：替换配置的 extraWritableDirs（额外可写根）；生产缺省用配置值。 */
@@ -484,25 +459,15 @@ function decorateTool<T extends ToolMetadata>(base: T): T {
 }
 
 export function createSandboxTools(deps: SandboxToolDeps) {
-	// 宿主一次性解析：pwsh 注册门控、后端归属与 shell ops 的注入共用同一个适配器。
+	// 宿主一次性解析：后端归属与 shell ops 的注入共用同一个适配器。
 	const host = deps.host ?? detectHost();
 	// 测试注入优先；生产缺省为真实的 createSandboxBashOps。
 	const buildBashOps = deps._buildBashOps ?? createSandboxBashOps;
-	// pwsh 覆盖（spec §4.8）：只在注册 pwsh 的宿主上装配；其余宿主为 undefined，且不触碰 builder。
-	let createHostPowerShell: typeof createPowerShellToolDefinition | undefined;
-	if (host.registerPowerShellTool) {
-		const candidate = deps._hostCreatePowerShellToolDefinition ?? createPowerShellToolDefinition;
-		createHostPowerShell = candidate;
-	}
 	// Ruling 15：以 definition 工厂为 base——自带 promptSnippet/promptGuidelines，
 	// execute 第 5 参 ctx 类型正确（ExtensionToolContext），spread 后注册不丢系统提示元数据。
 	const baseBash = createBashToolDefinition(deps.cwd);
 	const baseWrite = createWriteToolDefinition(deps.cwd);
 	const baseEdit = createEditToolDefinition(deps.cwd);
-	// pwsh 的 base 只用于元数据（label/description/schema/prepareArguments），execute 会被下面的包装覆盖；
-	// 与 bash 一样，builder 在 execute 时按当次 mode 重新装配受限 ops。
-	// I2 fail-safe：构造抛错降级为“无 pwsh 覆盖”，绝不冒泡出 createSandboxTools（fail-open 防线）。
-	const basePowerShell = buildHostPowerShellBase(createHostPowerShell, deps.cwd);
 
 	/**
 	 * 一次调用的公共前导：会话 cwd → 围栏根 → 生效模式（含双轨准入）→ 会话 temp 根。
@@ -602,19 +567,8 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		return prepared.escalated ? withEscalationNote(result, prepared.mode) : result;
 	};
 
-	// Windows 工具装配（spec D3）：win32 上 bash 必须是“注册但模型不可达”。
-	// `defaultActive: false` 不能达成这个约束：`agent-session.js` 的 `_buildRuntime` 把内建默认激活名设为
-	// ["read","bash","edit","write"]（不含其他扩展工具），`_refreshToolRegistry` 又让扩展工具按名覆盖内建定义；
-	// `defaultActive: false` 只禁止注册时自动激活，defaultTools / --tools / setActiveTools 按名激活仍然有效，
-	// 所以默认名字 bash 会解析到本包注册的同名工具并进入激活集。
-	// 正解是 `exposure: "hidden"`：`dist/core/extensions/types.d.ts` 的 `ToolExposure` 定义为
-	// "registered but unreachable; activating it has no effect"；`_applyToolLoadout` 排除 hidden，
-	// `_isDeclarable` 也只接受 direct / model-only，自动激活与命名激活都无法把它声明给模型。
-	// 同时**绝不能**“win32 上不注册 bash”：不注册就会露出 pi 内置的未受限 bash，显式启用即 fail-open。
-	// 注册 + hidden = 名字被遮蔽、模型不可达，无 fail-open 路径。非 win32 不设该键：bash 必须默认激活。
 	const bash = {
 		...decorateTool(baseBash),
-		...(host.refusedShells.includes("bash") ? { exposure: "hidden" as const } : {}),
 		async execute(
 			toolCallId: string,
 			params: Record<string, unknown>,
@@ -669,29 +623,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		},
 	};
 
-	const powershellBuilder = createHostPowerShell;
-	const powershell =
-		basePowerShell === undefined || powershellBuilder === undefined
-			? undefined
-			: {
-					...decorateTool(basePowerShell),
-					// 与 bash 完全同路径：同一 sessionCwd 解析、同一 resolveCall（subject 为 command）、同一 ledger 记账、
-					// 同一 prepareArguments/剥参与同档提权标记；只有受限 ops 的构造器不同。
-					async execute(
-						toolCallId: string,
-						params: Record<string, unknown>,
-						signal: AbortSignal | undefined,
-						onUpdate: unknown,
-						ctx: ExtensionToolContext,
-					) {
-						const prepared = await prepareCall(params, ctx, "command", () => String(params.command ?? ""), signal);
-						const tool = powershellBuilder(prepared.sessionCwd, {
-							operations: createSandboxPowerShellOps(shellOptions(prepared, "command")),
-						});
-						const result = await tool.execute(toolCallId, stripEscalation(params) as never, signal, onUpdate as never, ctx);
-						return settle(result, prepared);
-					},
-				};
+	
 
-	return { bash, write, edit, powershell };
+	return { bash, write, edit };
 }

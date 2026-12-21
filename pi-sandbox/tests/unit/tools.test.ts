@@ -22,14 +22,6 @@ import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
 import { resetRunnerCache } from "../../src/backends";
 import { detectHost, hostFor } from "../../src/host";
 
-// T14 修订（Fix 2）：把受限 pwsh ops 工厂替换成一个可识别的哨兵，使“builder 收到的 operations 是否
-// 来自沙箱工厂”成为可断言的身份问题。若实现误接了宿主的本地（未受限）ops 或任何别的对象，断言必红。
-const { powershellOpsSentinel, createSandboxPowerShellOpsMock } = vi.hoisted(() => {
-	const sentinel = { exec: vi.fn(async () => ({ exitCode: 0 })) };
-	return { powershellOpsSentinel: sentinel, createSandboxPowerShellOpsMock: vi.fn(() => sentinel) };
-});
-vi.mock("../../src/powershell-ops", () => ({ createSandboxPowerShellOps: createSandboxPowerShellOpsMock }));
-
 let dir: string;
 let ws: string;
 /** 真·围栏外落点（既不在 workspace，也不在注入的 tmp 根内）。 */
@@ -51,9 +43,7 @@ function makeDeps(overrides: Partial<Parameters<typeof createSandboxTools>[0]> =
 	return {
 		deps: {
 			cwd: ws,
-			// 平台注入：默认钉 linux，使 bash 受限逻辑用例在 Windows 宿主上也真正执行（win32 上
-			// createSandboxBashOps 会在 spawn 前拒绝 bash；win32 覆盖见 tests/win32/* 与下面的
-			// "windows tool wiring"，它们通过 overrides 显式传 host: hostFor("win32")）。
+			// 平台注入：默认钉 linux，使 bash 受限逻辑用例在任何宿主上都使用同一套 POSIX 路径语义。
 			host: hostFor("linux"),
 			hooks: { discoverGpuDevices: () => [] },
 			getConfig: () => DEFAULT_SANDBOX_CONFIG,
@@ -1213,177 +1203,9 @@ describe("主动轨扣款登记（onProactiveTokenConsumed）", () => {
 	});
 });
 
-describe("windows tool wiring", () => {
-	/** 测试用 pwsh 工具工厂：记录调用（base 元数据一次 + execute 时带 ops 一次），execute 直接回显。 */
-	function fakePowerShellBuilder(calls: { cwd: string; opts?: unknown }[] = []) {
-		return vi.fn((cwd: string, opts?: unknown) => {
-			calls.push({ cwd, opts });
-			return {
-				name: "powershell",
-				label: "PowerShell",
-				description: "Run PowerShell commands",
-				parameters: { type: "object", properties: { command: { type: "string" } } },
-				async execute(_id: string, params: { command?: string }) {
-					return { content: [{ type: "text" as const, text: `ran ${String(params.command ?? "")}` }] };
-				},
-			};
-		});
-	}
+;
 
-	it("builds the tool set on win32 and exposes a powershell tool", () => {
-		const tools = createSandboxTools({ cwd: process.cwd(), permission: processPermissionState, host: hostFor("win32"), _toolStorageRoots: [], sessionTemp: unusedSessionTemp });
-		for (const name of ["bash", "write", "edit"] as const) expect(tools[name]).toBeDefined();
-		expect(tools.powershell?.label).toBe("powershell (sandboxed)");
-	});
-
-	it("registers bash with exposure:hidden on win32 and leaves the key unset elsewhere", () => {
-		// win32 工具接线（D3）：内建默认激活列表按**名字**激活 ["read","bash","edit","write"]，扩展同名工具
-		// 覆盖内建定义；`defaultActive: false` 仍允许命名激活，挡不住默认列表。因此改用 `exposure: "hidden"`：
-		// _applyToolLoadout 丢弃 hidden、命名激活也不生效（registered but unreachable）。
-		// 但绝不能跳过注册（那会露出 pi 内置的未受限 bash，显式启用即 fail-open），所以是“注册 + hidden”。
-		const win32 = createSandboxTools({ cwd: process.cwd(), permission: processPermissionState, host: hostFor("win32"), _toolStorageRoots: [], sessionTemp: unusedSessionTemp });
-		expect((win32.bash as { exposure?: string }).exposure).toBe("hidden");
-		// 非 win32 不设该键（既有行为不变：bash 必须默认激活）——按自有属性判定，避免真值判断漏掉 undefined。
-		const linux = createSandboxTools({ cwd: process.cwd(), permission: processPermissionState, host: hostFor("linux"), _toolStorageRoots: [], sessionTemp: unusedSessionTemp });
-		expect(Object.prototype.hasOwnProperty.call(linux.bash, "exposure")).toBe(false);
-		expect((linux.bash as { exposure?: string }).exposure).toBeUndefined();
-	});
-
-	it("does not register a powershell tool on POSIX platforms (builder present or not)", () => {
-		const build = vi.fn();
-		const tools = createSandboxTools({
-			cwd: process.cwd(),
-			permission: processPermissionState,
-			host: hostFor("linux"),
-			_hostCreatePowerShellToolDefinition: build,
-			_toolStorageRoots: [],
-			sessionTemp: unusedSessionTemp,
-		});
-		expect(tools.powershell).toBeUndefined();
-		// 平台门控先于 builder 构造：非 win32 上连注入的 spy 都不该被调用。
-		expect(build).not.toHaveBeenCalled();
-	});
-
-	it("passes the win32 platform through to the bash ops builder", async () => {
-		// bash 的拒绝行为本身由 Task 12 的 shell-ops 用例钉住；这里只断言 tools 层不吞掉该注入点。
-		// ops 是逐调用构造的（mode 来自当次 resolveCall），故需真跑一次 execute 才能观察到 platform 透传。
-		const build = vi.fn(() => ({ exec: vi.fn(async () => ({ exitCode: 0 })) }));
-		const { deps } = makeDeps({ host: hostFor("win32"), _buildBashOps: build as never });
-		const { bash } = createSandboxTools(deps);
-		await bash.execute("call-win32", { command: "echo hi" }, undefined, undefined, toolCtx());
-		expect(build).toHaveBeenCalledWith(expect.objectContaining({ host: hostFor("win32") }));
-	});
-
-	it("win32 + host builder: powershell carries the same escalation surface and builds ops per call", async () => {
-		// 注入 builder spy，观察 base 元数据装配与 execute 时的受限 ops 构造。
-		const calls: { cwd: string; opts?: unknown }[] = [];
-		const builder = fakePowerShellBuilder(calls);
-		const { deps } = makeDeps({ host: hostFor("win32"), _hostCreatePowerShellToolDefinition: builder });
-		const { powershell } = createSandboxTools(deps);
-		expect(powershell?.name).toBe("powershell");
-		// 与 bash 同一套提权面（extendParams）与同一套 prepareArguments 串联（占位符剥离）。
-		const props = (powershell?.parameters as { properties: Record<string, unknown> }).properties;
-		expect(props.sandbox_permissions).toBeDefined();
-		expect(props.justification).toBeDefined();
-		expect(powershell?.prepareArguments?.({ command: "Get-ChildItem", sandbox_permissions: "null", justification: "null" }))
-			.toEqual({ command: "Get-ChildItem" });
-		// 创建期取一次 base 元数据；execute 时按当次 mode 再构造一次带受限 ops 的定义（与 bash 同构）。
-		expect(calls.length).toBe(1);
-		const result = await powershell!.execute("pwsh-1", { command: "Get-ChildItem" }, undefined, undefined, toolCtx());
-		expect(calls.length).toBe(2);
-		expect(calls[0].opts).toBeUndefined();
-		// 身份钉住（T14 修订）：build 时传到 builder 的必须是受限工厂的产物**本人**，而非宿主的本地（未受限）ops
-		// 或任何拷贝/包装（后者同样“是个 operations”，却会让 pwsh 在沙箱外执行，fail-open）。
-		// 必须用 toBe（引用相等）：toEqual/objectContaining 是结构比较，浅拷贝也能蒙混通过。
-		const executeOpts = calls[1].opts as { operations?: unknown } | undefined;
-		expect(executeOpts?.operations).toBe(powershellOpsSentinel);
-		expect(createSandboxPowerShellOpsMock).toHaveBeenCalledWith(expect.objectContaining({
-			host: hostFor("win32"),
-			onDenial: expect.any(Function),
-		}));
-		expect((result.content[0] as { text: string }).text).toBe("ran Get-ChildItem");
-	});
-
-	it("powershell 与 bash/write/edit 共用同一条缓存重定向禁令（同常量、同去重）", () => {
-		const { deps } = makeDeps({ host: hostFor("win32"), _hostCreatePowerShellToolDefinition: fakePowerShellBuilder() });
-		const { powershell } = createSandboxTools(deps);
-		const guidelines = powershell?.promptGuidelines ?? [];
-		expect(guidelines.some((g) => g.includes("relocating global cache/data directories into the workspace"))).toBe(true);
-	});
-
-	it("a throwing host pwsh builder degrades to no powershell tool without breaking bash/write/edit", () => {
-		// I2 fail-open 回归闸：经注入缝传入抛错的 builder；构造期抛错若冒泡出 createSandboxTools，pi 会把整个扩展置 null，
-		// bash/write/edit 随即无沙箱裸跑。必须降级为“无 pwsh 覆盖”，三个基础工具照常注册。
-		const builder = vi.fn(() => {
-			throw new Error("host builder exploded");
-		});
-		const { deps } = makeDeps({ host: hostFor("win32"), _hostCreatePowerShellToolDefinition: builder });
-		const tools = createSandboxTools(deps);
-		expect(builder).toHaveBeenCalledTimes(1);
-		for (const name of ["bash", "write", "edit"] as const) expect(tools[name]).toBeDefined();
-		expect(tools.powershell).toBeUndefined();
-	});
-
-	it("powershell 与 bash 共用双轨准入：无 denial 可主动审批，空桶才限流，快速通道不受空桶影响", async () => {
-		const { deps } = makeDeps({ host: hostFor("win32"), _hostCreatePowerShellToolDefinition: fakePowerShellBuilder() });
-		const { powershell } = createSandboxTools(deps);
-		const ctx = toolCtx(true, "Allow once") as { ui: { select: ReturnType<typeof vi.fn> } };
-		// 1) 无前置拒绝 + 有令牌：与 bash 一样直接进入审批（subject 是 command，同 bash 文案），带一次性标记。
-		const escalated = await powershell!.execute("pwsh-g1", {
-			command: "Set-Content C:\\outside.txt x",
-			sandbox_permissions: "danger-full-access",
-			justification: "proactive",
-		}, undefined, undefined, ctx as never) as { content: { text: string }[] };
-		expect(ctx.ui.select).toHaveBeenCalledTimes(1);
-		expect(ctx.ui.select.mock.calls[0][0]).toContain("this command");
-		expect(escalated.content.map((c) => c.text).join("\n")).toContain('one-shot escalation to "danger-full-access"');
-		// 2) 显式空桶：不弹窗，结果带限流标记（仍按 workspace-write 执行）。
-		resetProactiveEscalationLimiterForTests();
-		drainProactiveEscalationBudget();
-		const limited = await powershell!.execute("pwsh-g2", {
-			command: "Set-Content C:\\outside.txt x",
-			sandbox_permissions: "danger-full-access",
-			justification: "proactive again",
-		}, undefined, undefined, ctx as never) as { content: { text: string }[] };
-		expect(ctx.ui.select).toHaveBeenCalledTimes(1);
-		expect(limited.content.map((c) => c.text).join("\n")).toContain("proactive escalation was rate-limited");
-		// 3) 空桶下播种 command 类前置拒绝后原样重试：快速通道照常审批（不读空桶）。
-		seedDenial("command");
-		const fastPath = await powershell!.execute("pwsh-g3", {
-			command: "Set-Content C:\\outside.txt x",
-			sandbox_permissions: "danger-full-access",
-			justification: "retry after denial",
-		}, undefined, undefined, ctx as never) as { content: { text: string }[] };
-		expect(ctx.ui.select).toHaveBeenCalledTimes(2);
-		expect(fastPath.content.map((c) => c.text).join("\n")).toContain('one-shot escalation to "danger-full-access"');
-	});
-
-	it("powershell carries manual and built-in roots into the sandbox ops factory", async () => {
-		const extra = realpathSync.native(mkdtempSync(join(tmpdir(), "tools-extra-")));
-		const builtin = realpathSync.native(mkdtempSync(join(tmpdir(), "tools-builtin-")));
-		try {
-			const { deps } = makeDeps({
-				host: hostFor("win32"),
-				_hostCreatePowerShellToolDefinition: fakePowerShellBuilder(),
-				_extraRoots: [extra],
-				_toolStorageRoots: [builtin],
-			});
-			const { powershell } = createSandboxTools(deps);
-			await powershell!.execute("pwsh-extra", { command: "Get-ChildItem" }, undefined, undefined, toolCtx());
-			// 与 bash 同一条接线：配置/注入的额外根必须原样到达受限 ops 工厂的 options
-			//（platform 注入与既有用例同口径），否则 pwsh 在额外根上是 fail-closed 的哑拒。
-			expect(createSandboxPowerShellOpsMock).toHaveBeenLastCalledWith(expect.objectContaining({
-				host: hostFor("win32"),
-				extraRoots: [extra, builtin],
-			}));
-		} finally {
-			rmSync(extra, { recursive: true, force: true });
-			rmSync(builtin, { recursive: true, force: true });
-		}
-	});
-
-	;
-
+describe("runner selection", () => {
 	it("write/edit never select a runner: the fence side reads the platform chain without probing", async () => {
 		resetRunnerCache();
 		const probeBwrap = vi.fn(() => true);
@@ -1401,36 +1223,6 @@ describe("windows tool wiring", () => {
 		// 围栏侧只看平台链首位：首次 write/edit 不得 spawn 探测、也不得写入 runner 缓存。
 		expect(probeBwrap).not.toHaveBeenCalled();
 		expect(probeLandlock).not.toHaveBeenCalled();
-	});
-
-	;
-
-	;
-
-	it("a custom runnerCommand on win32 keeps manual and built-in roots on both sides", async () => {
-		const manual = join(dir, "manual");
-		const builtin = join(dir, "builtin");
-		mkdirSync(manual);
-		mkdirSync(builtin);
-		const { deps } = makeDeps({
-			host: hostFor("win32"),
-			_hostCreatePowerShellToolDefinition: fakePowerShellBuilder(),
-			_extraRoots: [manual],
-			_toolStorageRoots: [builtin],
-			getConfig: () => ({ ...DEFAULT_SANDBOX_CONFIG, runnerCommand: ["custom-runner"], runnerFailureSignatures: ["custom: "] }),
-		});
-		const { powershell, write } = createSandboxTools(deps);
-		await powershell!.execute("pwsh-custom", { command: "Get-ChildItem" }, undefined, undefined, toolCtx());
-		// 自定义 runner 不在平台链上：进程侧按 bwrap 行（全授予）——argv 交给自定义 runner 自己负责。
-		// 断言拿到的就是注入的原样路径（不比对 realpath：windows-latest 的 %TEMP% 是 8.3 短名，
-		// realpathSync.native 会把它展开成 runneradmin，两边拼写必然不同）。
-		expect(createSandboxPowerShellOpsMock).toHaveBeenLastCalledWith(expect.objectContaining({
-			extraRoots: [manual, builtin],
-			runnerCommand: ["custom-runner"],
-		}));
-		// 围栏侧同样按 bwrap 行：内置存储仍可写。
-		await write.execute("w-builtin", { path: join(builtin, "ok.txt"), content: "ok" }, undefined, undefined, toolCtx() as never);
-		expect(readFileSync(join(builtin, "ok.txt"), "utf8")).toBe("ok");
 	});
 });
 

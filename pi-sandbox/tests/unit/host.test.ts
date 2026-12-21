@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostFor as sharedHostFor } from "@yandy0725/pi-shared/host";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hostFor, UnsupportedWindowsShellError } from "../../src/host";
+import { hostFor } from "../../src/host";
 
 describe("shared adapter", () => {
 	it.each(["win32", "linux"] as const)(
@@ -24,27 +24,11 @@ describe("shared adapter", () => {
 	});
 });
 
-describe("shells", () => {
-	it("win32 confines powershell only, refuses bash, and registers the powershell tool", () => {
-		const windows = hostFor("win32");
-		expect(windows.confinableShells).toEqual(["powershell"]);
-		expect(windows.refusedShells).toEqual(["bash"]);
-		expect(windows.registerPowerShellTool).toBe(true);
-	});
-
-	it("posix confines bash, refuses nothing, and registers no powershell tool", () => {
-		const linux = hostFor("linux");
-		expect(linux.confinableShells).toEqual(["bash", "powershell"]);
-		expect(linux.refusedShells).toEqual([]);
-		expect(linux.registerPowerShellTool).toBe(false);
-	});
-
-	it("win32 explains a refused shell with the powershell guidance", () => {
-		const error = hostFor("win32").unsupportedShellError("bash");
-		expect(error).toBeInstanceOf(UnsupportedWindowsShellError);
-		expect(error.message).toContain("[sandbox: bash is not supported on Windows]");
-		expect(error.message).toContain("use the powershell tool instead of bash — the command was NOT executed.");
-		expect(error.message).toContain('"danger-full-access" remains the only explicit bypass.');
+describe("platform support", () => {
+	it("marks only win32 as unsupported", () => {
+		expect(hostFor("win32").supported).toBe(false);
+		expect(hostFor("linux").supported).toBe(true);
+		expect(hostFor("darwin").supported).toBe(true);
 	});
 });
 

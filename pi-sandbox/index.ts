@@ -37,19 +37,6 @@ function readHasUI(ctx: { hasUI: boolean }): boolean {
 }
 
 /**
- * 活动工具探测：取值失败（陈旧 ctx / reload / 取值器抛错）时返回 undefined，表示“无法判断”。
- * 外层 try/catch 保证扩展 factory 永不 throw（I2）；非数组返回值同样归为无法判断。
- */
-function readActiveTools(pi: ExtensionAPI): string[] | undefined {
-	try {
-		const active = pi.getActiveTools();
-		return Array.isArray(active) ? active : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-/**
  * 配置告警的出站接线（见 src/config-warnings.ts）：配置在 factory 顶部读取，那时没有 ctx，
  * 告警只能先入缓冲。这里按宿主能力选择落点——有 UI 交给 `ctx.ui.notify(…, "warning")`
  * （进对话区，而不是被 TUI 覆盖的裸终端）；本进程从未出现过 UI（`pi -p` / JSON）才退回
@@ -86,19 +73,37 @@ function relayConfigWarnings(ctx: {
 	for (const message of takeConfigWarnings()) console.warn(message);
 }
 
-/**
- * `/permission` 的 shell 状态行（Ruling 8）：宿主拒绝某个默认工具（Windows 上的 bash）时才输出，
- * 说明受限模式下可用的 shell，以及它们是否已在活动工具里——`/permission` 是用户排查“bash 为何被拒”的
- * 第一站。能判断出 pwsh 不在活动工具里就注明尚未激活；取值失败（陈旧 ctx / 取值器抛错）时注明
- * `activation unknown`：不断言激活状态，避免裸 `shell: powershell only` 被读成“已启用”（T15 修订）。
- */
-function shellStatusLine(host: Host, pi: ExtensionAPI): string | null {
-	if (!host.refusedShells.includes("bash")) return null;
-	const shells = host.confinableShells.join(" ");
-	const active = readActiveTools(pi);
-	if (active === undefined) return `shell: ${shells} only (activation unknown)`;
-	const activated = host.confinableShells.every((shell) => active.includes(shell));
-	return activated ? `shell: ${shells} only` : `shell: ${shells} only (not activated)`;
+const UNSUPPORTED_WINDOWS_MESSAGE =
+	"[sandbox: unsupported platform] pi-sandbox is inactive on Windows and registered no tools or commands. " +
+	"The built-in bash, powershell, write, and edit tools are NOT confined by pi-sandbox. " +
+	"Uninstall pi-sandbox or run pi on Linux/macOS.";
+
+/** Windows 空实现的一次性警告：有 UI 走 notify，print/json 且本进程无 UI 才退 stderr。 */
+function warnUnsupportedPlatform(ctx: {
+	hasUI: boolean;
+	mode?: string;
+	ui?: { notify?: (message: string, type?: "info" | "warning" | "error") => void };
+}): void {
+	if (readHasUI(ctx)) {
+		try {
+			const notify = ctx.ui?.notify;
+			if (typeof notify === "function") {
+				notify(UNSUPPORTED_WINDOWS_MESSAGE, "warning");
+				markProcessHasUI();
+				return;
+			}
+		} catch {
+			// 陈旧 ctx：继续走无 UI 判断，任何异常都不得影响会话启动。
+		}
+	}
+	if (processHasUI()) return;
+	let mode: unknown;
+	try {
+		mode = ctx.mode;
+	} catch {
+		mode = undefined;
+	}
+	if (mode === "print" || mode === "json") console.warn(UNSUPPORTED_WINDOWS_MESSAGE);
 }
 
 export interface SandboxExtensionDeps {
@@ -108,6 +113,16 @@ export interface SandboxExtensionDeps {
 
 export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionDeps = {}): void {
 	const host = deps.host ?? detectHost();
+	if (!host.supported) {
+		pi.on("session_start", (_event, ctx) => {
+			try {
+				warnUnsupportedPlatform(ctx);
+			} catch {
+				// 警告失败不得影响会话启动。
+			}
+		});
+		return;
+	}
 	const cwd = process.cwd();
 	// I2 fail-safe：坏配置在此 warn 并回落 DEFAULT（仍是受约束的 workspace-write），
 	// 绝不 throw——throw 会让 pi 把整个扩展置 null，三个基础工具随即无沙箱裸跑（fail-open）。
@@ -143,8 +158,6 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 	// Ruling 9：技能按平台**追加**贡献（pi 侧是 mergePaths 合并语义）。只返回本包各后端贡献的技能路径，
 	// 或空数组 = 什么也不加；绝不返回“完整集合”而抹掉其他来源。
 	pi.on("resources_discover", () => ({ skillPaths: [...skillPathsFor(host.platform)] }));
-	// 非 win32 平台不装配 pwsh 覆盖 → tools.powershell 为 undefined：跳过注册。
-	if (tools.powershell !== undefined) pi.registerTool(tools.powershell as never);
 	// 注入点必须是 context_with_system 而不是 context：context 的 handler 一旦改动消息列表，宿主会把
 	// 所有 system 消息（含工具中途变更时插入的更新）回放折叠成一条头部消息，带提醒的那次请求就丢了
 	// 已缓存的前缀；context_with_system 收到含 system 消息的完整会话且原样发出，只追加末尾一条。
@@ -250,8 +263,6 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 					const profiles = detectedToolStorageProfiles(canonicalWorkspace);
 					lines.push(`tool storage: auto (${profiles.length > 0 ? profiles.join(", ") : "none detected"})${suffix}`);
 				}
-				const shellLine = shellStatusLine(host, pi);
-				if (shellLine !== null) lines.push(shellLine);
 				return lines.join("\n");
 			},
 		}),
