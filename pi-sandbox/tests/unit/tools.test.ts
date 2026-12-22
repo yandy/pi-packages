@@ -156,16 +156,14 @@ describe("createSandboxTools schemas", () => {
 		// ③ declared schema 允许 null，所以 optional 的 JSON null 会保留并原样送达 execute（归一化分支保持可达）。
 		for (const tool of [bash, write, edit]) {
 			const props = (tool.parameters as { properties: Record<string, unknown> }).properties;
-			expect(JSON.parse(JSON.stringify(props.sandbox_permissions))).toEqual({
-				anyOf: [
-					{ type: "string", const: "workspace-write" },
-					{ type: "string", const: "danger-full-access" },
-					{ type: "null" },
-				],
-			});
-			expect(JSON.parse(JSON.stringify(props.justification))).toEqual({
-				anyOf: [{ type: "string" }, { type: "null" }],
-			});
+			const permissions = JSON.parse(JSON.stringify(props.sandbox_permissions));
+			expect(permissions.anyOf).toEqual([
+				{ type: "string", const: "workspace-write" },
+				{ type: "string", const: "danger-full-access" },
+				{ type: "null" },
+			]);
+			const justification = JSON.parse(JSON.stringify(props.justification));
+			expect(justification.anyOf).toEqual([{ type: "string" }, { type: "null" }]);
 		}
 		// extendParams 不得丢 base 属性：bash 的 command 仍在 schema 中
 		//（并入自已删除的 "bash keeps command/timeout and gains the escalation pair"）。
@@ -175,29 +173,16 @@ describe("createSandboxTools schemas", () => {
 		expect(required).not.toContain("sandbox_permissions");
 		expect(required).not.toContain("justification");
 	});
-	it("description teaches the escalation contract within the per-tool budget (β′)", () => {
+	it("leaves base tool descriptions untouched instead of repeating SANDBOX_NOTE", () => {
 		const { deps } = makeDeps();
 		const { bash, write, edit } = createSandboxTools(deps);
-		// 跨工具规则只留一句：双轨准入——默认不提权，主动提权受限流约束（spec 2026-11-30 §7）。
-		for (const tool of [bash, write, edit]) {
-			expect(tool.description).toContain("omit escalation (or JSON null) by default");
-			expect(tool.description).toContain("proactive requests are rate-limited");
-			// temp 根是会话私有目录（spec 2026-12-02 §7）：措辞用 $TMPDIR 指代，不点名宿主 temp 路径。
-			expect(tool.description).toContain("the session temp dir ($TMPDIR)");
-			expect(tool.description).not.toContain("OS temp dir");
-			expect(tool.description).not.toContain("/tmp");
-			// 旧版把这套协议写进每个 description（×3 重复）：不许回潮。
-			expect(tool.description).not.toContain("Writes outside the permitted roots are denied");
-			expect(tool.description).not.toContain("Pass justification:");
+		for (const [tool, base] of [
+			[bash, createBashToolDefinition(ws)],
+			[write, createWriteToolDefinition(ws)],
+			[edit, createEditToolDefinition(ws)],
+		] as const) {
+			expect(tool.description).toBe(base.description);
 		}
-		// temp 根是会话私有目录（spec 2026-12-02）→ 常驻面不需要 /tmp 专属措辞：/tmp 的说明在 TEMP_GUIDELINE，
-		// 按字符串去重只付 1 份。
-		for (const tool of [bash, write, edit]) expect(tool.description).not.toContain("tmpfs");
-		// 预算回归闸（β′）：三个工具的常驻增量合计 ≤ 620 chars（当前 597；改前 1281 / 首稿 546）。
-		const added = [bash, write, edit].flatMap((t) =>
-			t.description.split("\n").filter((l) => l.startsWith("Sandbox:")),
-		);
-		expect(added.join("").length).toBeLessThanOrEqual(620);
 	});
 	it("keeps base promptSnippet/promptGuidelines and schema options (Ruling 15)", () => {
 		const { deps } = makeDeps();
@@ -234,7 +219,7 @@ describe("createSandboxTools schemas", () => {
 		const { bash, write, edit } = createSandboxTools(deps);
 		for (const tool of [bash, write, edit]) {
 			const guidelines = tool.promptGuidelines ?? [];
-			const envAt = guidelines.findIndex((g) => g.includes("relocating global cache/data directories into the workspace"));
+			const envAt = guidelines.findIndex((g) => g.includes("need to write global stores or caches"));
 			const escalationAt = guidelines.findIndex((g) => g.includes("retry the exact same call once with sandbox_permissions"));
 			expect(envAt).toBeGreaterThanOrEqual(0);
 			// 注入点在提权协议之前：protocol 行保持最后一条（`sandbox_permissions` 是模型最需要的参数名）。
@@ -250,12 +235,11 @@ describe("createSandboxTools schemas", () => {
 			expect(escalation).not.toContain("Never send escalation fields before a denial");
 			const rule = guidelines[envAt];
 			// A-only（无检测/拒绝兜底）：三类绕行路线必须在措辞里点名，否则规则管不住 flag 与配置文件路线。
-			expect(rule).toContain("XDG_CACHE_HOME");
-			expect(rule).toContain("npm_config_cache");
-			expect(rule).toContain("--cache-dir");
+			expect(rule).toContain("env vars");
+			expect(rule).toContain("flags");
 			expect(rule).toContain("config files");
-			// 被拒后"改 env 再重试"是主要失败模式：提权重试同样不得夹带 relocation。
-			expect(rule).toContain("including on the escalated retry");
+			// 需要全局写入时走提权，而不是把 store/cache 重定向进 workspace。
+			expect(rule).toContain("escalate rather than relocating");
 			// 用户显式要求的 relocation 不应被规则逼成抗命。
 			expect(rule).toContain("unless the user explicitly asked");
 			// 预算回归闸：跨工具去重后 system rules 只多这一条，长度与既有 ESCALATION_GUIDELINE 同量级。
@@ -271,14 +255,13 @@ describe("createSandboxTools schemas", () => {
 		const numeric = /\d/;
 		const quotaWording = /\bremaining\b|\btokens? (?:left|remaining)\b|\brefills?\b|\bbucket\b|\bquota\b|\bcapacity\b/i;
 		for (const tool of [bash, write, edit]) {
-			// 只钉沙箱自己追加的那一行：`escalationDescription` 把它接在 base 描述之后，因此它恒为
-			// 最后一行。不用"首个 `Sandbox:` 行"：宿主 base 描述将来若也带这个前缀，谓词会静默指向
-			// 错误的一行，闸门还在跑却检查错了对象。
-			const lines = (tool.description ?? "").split("\n");
-			const sandboxLine = lines[lines.length - 1];
-			expect(sandboxLine, "最后一行必须是沙箱追加的 Sandbox 提示").toContain("proactive requests are rate-limited");
-			expect(sandboxLine).not.toMatch(numeric);
-			expect(sandboxLine).not.toMatch(quotaWording);
+			// 提权参数说明现在位于字段 schema：只检查这两段本仓新增文案，避免把宿主 base 描述里的数字
+			// （输出行数、字节上限等）误判成额度信息。
+			const properties = (tool.parameters as { properties?: Record<string, { description?: string }> }).properties;
+			const parameterText = [properties?.sandbox_permissions?.description, properties?.justification?.description]
+				.join(" ");
+			expect(parameterText).not.toMatch(numeric);
+			expect(parameterText).not.toMatch(quotaWording);
 			// 同理只钉本仓那一条 escalation guideline：它在 `createSandboxTools` 里被追加成最后一条，
 			// 所以按位置定位即可，不依赖 base 规则的内容（按内容匹配会与宿主文案重合）。
 			const guidelines = tool.promptGuidelines ?? [];
