@@ -1,0 +1,63 @@
+import {
+	createBashToolDefinition,
+	createEditToolDefinition,
+	createPowerShellToolDefinition,
+	createWriteToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { describe, expect, it } from "vitest";
+import { assertPromptHygiene } from "../../../scripts/prompt-hygiene";
+import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
+import { hostFor } from "../../src/host";
+import { createPermissionState } from "../../src/permission";
+import { createSandboxTools, SHARED_SANDBOX_GUIDELINES } from "../../src/tools";
+
+const cwd = process.cwd();
+const sessionTemp = { path: () => "/unused", ensure: () => "/unused", dispose: () => {} };
+
+function baseDeps() {
+	return {
+		cwd,
+		getConfig: () => DEFAULT_SANDBOX_CONFIG,
+		permission: createPermissionState(),
+		sessionTemp,
+		_toolStorageRoots: [],
+	};
+}
+
+describe("prompt metadata and measured hygiene budget", () => {
+	it("preserves every built-in snippet/guideline and shares one exact sandbox guideline tuple", () => {
+		const linux = createSandboxTools({ ...baseDeps(), host: hostFor("linux") });
+		for (const [tool, base] of [
+			[linux.bash, createBashToolDefinition(cwd)],
+			[linux.write, createWriteToolDefinition(cwd)],
+			[linux.edit, createEditToolDefinition(cwd)],
+		] as const) {
+			expect(tool.promptSnippet).toBe(base.promptSnippet);
+			expect(tool.promptGuidelines?.slice(0, base.promptGuidelines?.length ?? 0)).toEqual(base.promptGuidelines ?? []);
+			for (const guideline of SHARED_SANDBOX_GUIDELINES) {
+				expect(tool.promptGuidelines?.filter((candidate) => candidate === guideline)).toHaveLength(1);
+			}
+		}
+
+		const windows = createSandboxTools({ ...baseDeps(), host: hostFor("win32") });
+		const basePowerShell = createPowerShellToolDefinition(cwd);
+		expect(windows.powershell?.promptSnippet).toBe(basePowerShell.promptSnippet);
+		expect(windows.powershell?.promptGuidelines?.slice(0, basePowerShell.promptGuidelines?.length ?? 0)).toEqual(
+			basePowerShell.promptGuidelines ?? [],
+		);
+		for (const guideline of SHARED_SANDBOX_GUIDELINES) {
+			expect(windows.powershell?.promptGuidelines?.filter((candidate) => candidate === guideline)).toHaveLength(1);
+		}
+	});
+
+	it("stays within the measured Windows four-tool prompt budget", () => {
+		const tools = createSandboxTools({ ...baseDeps(), host: hostFor("win32") });
+		assertPromptHygiene({
+			pkg: "pi-sandbox-mxc",
+			// Measured at 6015 chars for the four Windows overrides; rounded up to 6100.
+			budget: 6100,
+			tools: [tools.bash, tools.write, tools.edit, tools.powershell!],
+			authored: [],
+		});
+	});
+});

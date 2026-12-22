@@ -9,6 +9,7 @@
 | 包 | 它解决什么问题 | 额外依赖 |
 |---|---|---|
 | [pi-sandbox](./pi-sandbox/README.zh.md) | 让 agent 的 `bash` / `write` / `edit` 只能在允许的范围内动手 | 无（landlock 执行器随包分发） |
+| [pi-sandbox-mxc](./pi-sandbox-mxc/README.zh.md) | 同一套沙箱工作流，仅使用 MXC V1 ProcessContainer / Bubblewrap / Seatbelt | Node 24+ 与 MXC 宿主能力；与 pi-sandbox 互斥 |
 | [pi-subagents](./pi-subagents/README.zh.md) | 把活儿派给子代理并行做，按成本档位挑模型 | 无 |
 | [pi-coding-tools](./pi-coding-tools/README.zh.md) | 按 AST/LSP 读代码，少读文件、少花 token | `ast-grep` CLI，及各语言的 LSP 服务器 |
 | [pi-context-insight](./pi-context-insight/README.zh.md) | 一次 `/insight`，看清上下文由什么组成、钱花在哪 | 无 |
@@ -30,6 +31,16 @@
 
 ```bash
 pi install npm:@yandy0725/pi-sandbox
+```
+
+### pi-sandbox-mxc — MXC V1 变体
+
+[`pi-sandbox-mxc`](./pi-sandbox-mxc/README.zh.md) 通过 Microsoft MXC V1 SDK 在 Windows、Linux、macOS 上提供同一套核心模式、`/permission`、提权流程与 temp 处理。它没有 ACL 后端，也没有非 MXC runner：平台的 ProcessContainer、Bubblewrap 或 Seatbelt 能力不可用时，受限命令 fail-closed。平台差异需要特别注意——Linux 只允许出站 egress，拒绝入站与 host loopback；macOS 进程树清理为 best effort。完整矩阵与验收边界见包 README。
+
+两个沙箱扩展共用 `extensionSettings.pi-sandbox`，切换时无需改写 mode、roots 或 probe 配置，但 permission 状态、账本与 temp 目录彼此独立。**不要同时启用 `pi-sandbox` 与 `pi-sandbox-mxc`**：两者注册同名工具和 `/permission`，同名覆盖不是受支持的组合机制。停用或卸载其中一个、重启 pi，并用 `/permission` 确认当前后端。
+
+```bash
+pi install npm:@yandy0725/pi-sandbox-mxc
 ```
 
 ### pi-subagents — 子代理与模型分档

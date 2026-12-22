@@ -69,7 +69,7 @@ const CONSUMERS: Consumer[] = [
 	{ dir: "pi-web-tools", tools: ["websearch", "webfetch"] },
 	// 记录契约的读方：只读 `subagents:record`，靠 `insight` 命令证明 tarball 入口真的执行过。
 	{ dir: "pi-context-insight", command: "insight" },
-	// 显式通知协议的两个端点：pi-notify 消费、pi-sandbox 生产；命令探针证明 tarball 入口真的执行过。
+	// 显式通知协议的两个端点：pi-notify 消费、两个 sandbox 包生产；命令探针证明 tarball 入口真的执行过。
 	{ dir: "pi-notify", command: "notify" },
 	{
 		dir: "pi-sandbox",
@@ -77,6 +77,7 @@ const CONSUMERS: Consumer[] = [
 		// package.json 的 os: ["!win32"] 必须让 Windows 安装以 EBADPLATFORM 失败。
 		expectInstallRejectionOn: ["win32"],
 	},
+	{ dir: "pi-sandbox-mxc", command: "permission", tools: ["bash", "write", "edit"] },
 ];
 
 const PACK_TIMEOUT_MS = 5 * 60_000;
