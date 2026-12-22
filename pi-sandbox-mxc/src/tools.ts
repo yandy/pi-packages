@@ -327,7 +327,6 @@ interface PreparedCall extends ResolvedCall {
 	/** Original absolute session spelling; confine/fence derive lexical and canonical roots themselves. */
 	sessionCwd: string;
 	workspaceRoot: string;
-	/** Canonical identity is used only for storage discovery, never to replace the lexical workspace. */
 	sessionId: string | null;
 	config: SandboxConfig;
 	tempRoot: string;
