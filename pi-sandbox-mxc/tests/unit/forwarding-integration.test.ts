@@ -223,7 +223,7 @@ describe("full tool chain with shared custom-runner fields", () => {
 			"--workspace",
 			canonicalPath(workspace),
 			"--temp",
-			join(tempBase, "runner-session"),
+			realpathSync.native(join(tempBase, "runner-session")),
 			"--mode",
 			"workspace-write",
 			"--probe-timeout",

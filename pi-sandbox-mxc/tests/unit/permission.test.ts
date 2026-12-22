@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -167,7 +167,7 @@ describe("createPermissionStatusDescriber", () => {
 		const text = f.describeStatus("", "session-1", { isProjectTrusted: () => true });
 		expect(text).toContain("sandbox mode: workspace-write (config default)");
 		expect(text).toContain(`MXC backend: ${backend} (partial enforcement)`);
-		expect(text).toContain(`workspace: ${dir}`);
+		expect(text).toContain(`workspace: ${realpathSync.native(dir)}`);
 		expect(text).toContain("project config: enabled (");
 		expect(text).toContain("write/edit: denied");
 		expect(text).toContain(`shell: read-only in confined shell (${backend})`);

@@ -188,7 +188,7 @@ describe("tool registration and shell admission", () => {
 			"--workspace",
 			canonicalPath(workspace),
 			"--temp",
-			join(tempBase, "session-1"),
+			realpathSync.native(join(tempBase, "session-1")),
 			"--mode",
 			"workspace-write",
 			"--probe-timeout",

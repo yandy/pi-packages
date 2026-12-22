@@ -55,7 +55,8 @@ describe("confine", () => {
 		});
 
 		const canonicalWorkspace = realpathSync.native(workspace);
-		const protectedLexical = join(canonicalWorkspace, CONFIG_DIR_NAME);
+		const protectedLexical = join(workspace, CONFIG_DIR_NAME);
+		const protectedCanonical = join(canonicalWorkspace, CONFIG_DIR_NAME);
 		expect(result.argv.slice(0, 4)).toEqual(["/usr/bin/node", "/pkg/mxc-runner.js", "--backend", "bubblewrap"]);
 		expect(flagValue(result.argv, "--workspace")).toBe(canonicalWorkspace);
 		expect(flagValue(result.argv, "--temp")).toBe(realpathSync.native(tempRoot));
@@ -63,7 +64,7 @@ describe("confine", () => {
 		expect(result.argv.filter((token) => token === "--writable")).toHaveLength(1);
 		expect(flagValue(result.argv, "--writable")).toBe(realpathSync.native(extra));
 		expect(flagValue(result.argv, "--protected")).toBe(protectedLexical);
-		expect(flagValue(result.argv, "--protected-canonical")).toBe(protectedLexical);
+		expect(flagValue(result.argv, "--protected-canonical")).toBe(protectedCanonical);
 		expect(result.argv.slice(-original.length - 1)).toEqual(["--", ...original]);
 		expect(result.enforcement).toBe("partial");
 		expect(result.runnerFailureRules).toEqual(backendFor("bubblewrap").failureRules);
