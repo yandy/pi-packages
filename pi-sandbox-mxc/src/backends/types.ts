@@ -34,6 +34,13 @@ export interface ContainerRequestInput extends RunnerPolicy {
 	workingDirectory: string;
 	environment: Readonly<Record<string, string | undefined>>;
 	volumeRoots?: readonly string[];
+	/**
+	 * Bubblewrap only: top-level host entries to mount read-only instead of a
+	 * recursive "/". Must exclude /dev and /proc so the backend's private
+	 * device and process mounts are not covered. The runner discovers these;
+	 * the pure policy builder never inspects the host.
+	 */
+	readonly bubblewrapReadonlyRoots?: readonly string[];
 }
 
 export type SandboxEnforcement = "full" | "partial";

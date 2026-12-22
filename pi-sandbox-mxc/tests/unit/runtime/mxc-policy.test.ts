@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { ContainerRequestInput } from "../../../src/backends/types.js";
 import { buildContainerRequest, buildFilesystemPolicy } from "../../../src/runtime/mxc-policy.js";
 
+const bubblewrapReadonlyRoots = ["/bin", "/home", "/tmp", "/usr"] as const;
+
 const linuxInput: ContainerRequestInput = {
 	backend: "bubblewrap",
 	mode: "workspace-write",
 	workspaceRoot: "/work",
 	tempRoot: "/tmp/session",
 	extraRoots: ["/opt/cache", "/work/.pi/nested", "/work", "/opt/cache"],
+	bubblewrapReadonlyRoots,
 	protectedProjectRoot: {
 		lexicalPath: "/work/.pi",
 		canonicalPath: "/work/.pi",
@@ -78,12 +81,12 @@ describe("Bubblewrap request policy", () => {
 		const linux = buildFilesystemPolicy(linuxInput);
 		const linuxRequest = buildContainerRequest(linuxInput);
 
-		expect(linux.readonlyPaths).toEqual(["/"]);
+		expect(linux.readonlyPaths).toEqual(bubblewrapReadonlyRoots);
 		expect(linux.readwritePaths).toEqual(["/work", "/tmp/session", "/opt/cache"]);
 		expect(linux.deniedPaths).toContain("/work/.pi");
 		expect(linux.readwritePaths).not.toContain("/work/.pi/nested");
 		expect(linux).toEqual({
-			readonlyPaths: ["/"],
+			readonlyPaths: bubblewrapReadonlyRoots,
 			readwritePaths: ["/work", "/tmp/session", "/opt/cache"],
 			deniedPaths: ["/work/.pi"],
 		});
@@ -103,7 +106,7 @@ describe("Bubblewrap request policy", () => {
 				LC_ALL: "C.UTF-8",
 			},
 			filesystem: {
-				readonlyPaths: ["/"],
+				readonlyPaths: bubblewrapReadonlyRoots,
 				readwritePaths: ["/work", "/tmp/session", "/opt/cache"],
 				deniedPaths: ["/work/.pi"],
 				clearPolicyOnExit: true,
@@ -119,9 +122,9 @@ describe("Bubblewrap request policy", () => {
 		expect(linuxRequest).not.toHaveProperty("inheritDefaultEnvironment");
 	});
 
-	it("keeps the POSIX root grant in read-only mode and emits no write or deny roots", () => {
+	it("keeps the discovered Bubblewrap read-only roots in read-only mode and emits no write or deny roots", () => {
 		expect(buildFilesystemPolicy({ ...linuxInput, mode: "read-only" })).toEqual({
-			readonlyPaths: ["/"],
+			readonlyPaths: bubblewrapReadonlyRoots,
 			readwritePaths: [],
 			deniedPaths: [],
 		});
@@ -142,11 +145,38 @@ describe("Bubblewrap request policy", () => {
 			],
 		});
 		expect(filesystem).toEqual({
-			readonlyPaths: ["/"],
+			readonlyPaths: bubblewrapReadonlyRoots,
 			readwritePaths: ["/work", "/tmp/session", "/opt/cache", "/work/.pix"],
 			deniedPaths: ["/real/project-config"],
 		});
 	});
+
+	it("fails closed when host readonly roots were not discovered", () => {
+		expect(() => buildFilesystemPolicy({ ...linuxInput, bubblewrapReadonlyRoots: undefined })).toThrow(
+			/bubblewrapReadonlyRoots/u,
+		);
+	});
+
+	it.each([
+		{ label: "workspace", override: { workspaceRoot: "/" } },
+		{ label: "temp", override: { tempRoot: "/" } },
+		{ label: "extra", override: { extraRoots: ["/"] } },
+	])("rejects / as a Bubblewrap $label write root even when discovery returned no roots", ({ override }) => {
+		expect(() => buildFilesystemPolicy({
+			...linuxInput,
+			...override,
+			bubblewrapReadonlyRoots: [],
+		})).toThrow(/must not be the filesystem root/u);
+	});
+
+	it.each(["/dev", "/dev/", "/dev//", "//dev", "/proc", "/proc/", "/proc/."])(
+		"rejects %s as a Bubblewrap write root",
+		(root) => {
+			expect(() => buildFilesystemPolicy({ ...linuxInput, workspaceRoot: root })).toThrow(
+				/backend-managed/u,
+			);
+		},
+	);
 });
 
 describe("Seatbelt request policy", () => {

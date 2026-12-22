@@ -7,7 +7,7 @@
 
 新建公开 Extension Package `@yandy0725/pi-sandbox-mxc`，目录 `pi-sandbox-mxc`。它是可独立安装和发布的完整 pi 扩展，以 `@microsoft/mxc-sdk` 作为唯一的受限命令执行机制，提供与 `@yandy0725/pi-sandbox` 相同的核心用户工作流。两个扩展共用 `extensionSettings.pi-sandbox`，使用户切换扩展时无需迁移配置。
 
-首版在代码上覆盖 Windows、Linux、macOS，分别使用 ProcessContainer、Bubblewrap、Seatbelt。当前验收只要求 Windows 真机跑通；Linux 与 macOS 交付实现、策略单测和环境门控的集成测试，但不标记为已经真机验收。
+首版在代码上覆盖 Windows、Linux、macOS，分别使用 ProcessContainer、Bubblewrap、Seatbelt。Windows 与 Linux 按第 7 节和 README 平台矩阵声明真机验收；macOS 交付实现、策略单测和环境门控的集成测试，但不标记为已经真机验收。
 
 本设计不包含 Windows ACL。不得移植、导入、修改或回退到 ACL，也不包含 DACL/ACE/完整性标签、授权迁移、`/sandbox-release` 或相关测试。
 
@@ -33,7 +33,7 @@
 - 不接管用户输入的 `!` / `!!`、RPC `user_bash` 或 pi 外部进程。
 - 不提供 GPU 自动发现与设备透传。
 - 不支持与 `pi-sandbox` 同时启用，不承诺同名工具叠加时的行为。
-- 不在本次合并、发布或真机验收 Linux/macOS。
+- macOS 不纳入本次真机验收；Linux 的验收范围以第 7 节和 README 平台矩阵为准。
 
 ### 2.3 反目标
 
@@ -63,6 +63,10 @@
 | macOS | Seatbelt | macOS 15+、SDK 原生 Seatbelt 可执行资产 |
 
 MXC Bubblewrap 默认是最小文件系统，并拒绝 `ingress.default: "allow"` 与 `hostLoopback: "allow"`；因此 Linux 无法兑现 pi-sandbox 的完整“网络放行”语义。Seatbelt 的进程树清理是 best effort。以上属于必须公开的后端差异，不得隐藏。
+
+Linux 的宿主只读视图由 `/` 的顶层条目枚举生成，排除 `/dev` 与 `/proc`。MXC 的私有 `/dev`、`/proc` 挂载先于策略挂载建立，递归 `/` 会覆盖二者，使字符设备打开失败并让宿主 proc 视图绕过 PID namespace；`/tmp` 保留为宿主只读顶层挂载，会话 temp 由更具体的 rw bind 覆盖。
+
+`/`、`/dev`、`/proc` 不得作为 Bubblewrap 写根（含解析到这些路径的 symlink 别名）。只读候选若与写根真实路径相同或位于写根内部，必须从只读集合剔除，避免 `/bin -> /usr/bin` 这类更具体的 ro 别名反过来限制 `/usr` 的 rw 授权。
 
 ### 3.3 仓库约束
 
@@ -224,12 +228,12 @@ Linux/macOS 使用 `getPlatformSupport()` 做 host capability 判定，实际 la
 | 后端 | `readonlyPaths` | `readwritePaths` | `deniedPaths` / 保护 |
 |---|---|---|---|
 | ProcessContainer | 固定/可移动卷根、SystemDrive，以及实际路径所在卷或 UNC 根 | workspace、temp、显式 extra roots；Windows 无自动 tool storage | 项目配置根的词法路径与 realpath；过滤保护树内的嵌套写授权 |
-| Bubblewrap | `/`，以恢复“宿主其余位置可读”的目标语义 | workspace、temp、extra roots、检测到的 tool storage | 项目配置根的解析路径；由 SDK 处理别名与 mount precedence |
+| Bubblewrap | 发现的可读顶层条目，排除 `/dev`、`/proc` 以及真实路径位于写根内的候选 | workspace、temp、extra roots、检测到的 tool storage | 项目配置根的解析路径；由 SDK 处理别名与 mount precedence |
 | Seatbelt | `/` | 同 Bubblewrap | 项目配置根；由 SDK 解析 symlink 与路径优先级 |
 
 约束：
 
-- POSIX 根只读授权若被 SDK 或宿主拒绝，该后端不可用并 fail-closed；不得悄悄改成最小文件系统后仍宣称语义对齐。
+- Linux 发现的顶层只读授权或 Seatbelt 的 `/` 若被 SDK 或宿主拒绝，该后端不可用并 fail-closed；不得悄悄改成最小文件系统后仍宣称语义对齐。
 - 项目配置保护根在 workspace-write 下始终生效，与项目 settings 是否存在无关。缺失时创建空目录；创建、lstat 或 realpath 失败则不启动 workload。
 - reparse point/symlink 同时保留词法与解析目标；不得用 realpath 替换掉唯一的词法保护。
 - `deniedPaths` 可能同时阻止读取，这是与 pi-sandbox 只读挂载保护的差异，README 必须说明。
@@ -271,7 +275,7 @@ README 中英双版必须包含平台矩阵，至少公开：
 - `deniedPaths` 对项目配置目录可能同时限制读取。
 - 硬链接、UNC/网络共享、可移动介质和不同 OS build 不纳入未实测保证。
 
-当前交付验收只声明 Windows。Linux/macOS 的单元测试、CI 环境 skip 和“未真机验收”必须分别呈现；skip 不计作通过。
+Windows 与 Linux 的真机验收结论按 README 平台矩阵声明；macOS 仍需真机验收。单元测试、CI 环境 skip 与真机通过必须分别呈现，skip 不计作通过。
 
 ## 8. 包与仓库集成
 

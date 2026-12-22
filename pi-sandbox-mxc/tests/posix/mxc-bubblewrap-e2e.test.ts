@@ -203,6 +203,7 @@ afterEach(async () => {
 interface RunOptions {
 	writables?: string[];
 	protected?: boolean;
+	mode?: "workspace-write" | "read-only";
 }
 
 function runnerArguments(command: string[], options: RunOptions): string[] {
@@ -211,7 +212,7 @@ function runnerArguments(command: string[], options: RunOptions): string[] {
 		"--backend", "bubblewrap",
 		"--workspace", workspace,
 		"--temp", sessionTemp,
-		"--mode", "workspace-write",
+		"--mode", options.mode ?? "workspace-write",
 	];
 	for (const directory of options.writables ?? []) args.push("--writable", directory);
 	if (options.protected === true) {
@@ -431,6 +432,12 @@ describe.skipIf(!BUBBLEWRAP.available)(`real Bubblewrap acceptance (${BUBBLEWRAP
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const nullFd = fs.openSync("/dev/null", "r+");
+fs.closeSync(nullFd);
+const ignored = spawnSync(process.execPath, ["-e", "process.exit(0)"], { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+if (ignored.error || ignored.status !== 0) throw new Error("ignored-stdio spawn failed");
+const procSelfPid = fs.readlinkSync("/proc/self").split("/").pop();
+if (procSelfPid !== String(process.pid)) throw new Error("private /proc PID namespace missing");
 for (const [directory, name] of [[process.argv[1], "workspace"], [process.argv[2], "temp"], [process.argv[3], "extra"]]) {
   fs.writeFileSync(path.join(directory, name + ".txt"), name);
 }
@@ -462,6 +469,28 @@ process.exit(41);
 		const result = runMxc(source, [outside]);
 		expect(result.status, streams(result)).toBe(0);
 		expect(existsSync(join(outside, "forbidden.txt"))).toBe(false);
+	}, TEST_TIMEOUT);
+
+	it("keeps workspace, session temp and outside read-only in read-only mode", () => {
+		writeFileSync(join(workspace, "readable.txt"), "workspace-data");
+		const source = `
+const fs = require("node:fs");
+const path = require("node:path");
+const [workspaceRoot, tempRoot, outsideRoot] = process.argv.slice(1);
+if (fs.readFileSync(path.join(workspaceRoot, "readable.txt"), "utf8") !== "workspace-data") process.exit(60);
+const nullFd = fs.openSync("/dev/null", "r+");
+fs.closeSync(nullFd);
+let denied = 0;
+for (const target of [path.join(workspaceRoot, "new.txt"), path.join(tempRoot, "new.txt"), path.join(outsideRoot, "new.txt")]) {
+  try { fs.writeFileSync(target, "new"); } catch { denied += 1; }
+}
+process.exit(denied === 3 ? 0 : 61);
+`;
+		const result = runMxc(source, [workspace, sessionTemp, outside], { mode: "read-only" });
+		expect(result.status, streams(result)).toBe(0);
+		for (const directory of [workspace, sessionTemp, outside]) {
+			expect(existsSync(join(directory, "new.txt"))).toBe(false);
+		}
 	}, TEST_TIMEOUT);
 
 	it("denies existing .pi modification, creation and deletion with a nested RW alias", () => {

@@ -76,6 +76,7 @@ function makeDeps(overrides: {
 			return ["C:\\"];
 		}),
 		validateDirectory: vi.fn(),
+		discoverBubblewrapReadonlyRoots: vi.fn(() => ["/bin", "/home", "/tmp", "/usr"]),
 		prepareProtectedRoot: vi.fn((root: { lexicalPath: string; canonicalPath: string }) => {
 			calls.push("prepare");
 			if (overrides.prepareError !== undefined) throw overrides.prepareError;
@@ -181,6 +182,7 @@ describe("MXC single-attempt lifecycle", () => {
 		]), fixture.deps as never);
 		expect(code).toBe(23);
 		expect(fixture.calls).toEqual(["prepare", "volumes", "import", "request-probe", "spawn", "wait", "dispose"]);
+		expect(fixture.deps.discoverBubblewrapReadonlyRoots).not.toHaveBeenCalled();
 		const [request, options] = fixture.sdk.spawnWithExtendedOptions.mock.calls[0];
 		expect(options).toEqual({ stdio: "inherit" });
 		expect(request).toMatchObject({
@@ -209,8 +211,43 @@ describe("MXC single-attempt lifecycle", () => {
 		await expect(mxcRunnerMain(linuxArgs(), fixture.deps as never)).resolves.toBe(23);
 		expect(fixture.deps.listVolumeRoots).not.toHaveBeenCalled();
 		expect(fixture.requestProbeSpawn).not.toHaveBeenCalled();
+		expect(fixture.deps.discoverBubblewrapReadonlyRoots).toHaveBeenCalledWith(["/work", "/tmp/session"]);
+		const [request] = fixture.sdk.spawnWithExtendedOptions.mock.calls[0];
+		expect(request.filesystem.readonlyPaths).toEqual(["/bin", "/home", "/tmp", "/usr"]);
 		expect(fixture.sdk.spawnWithExtendedOptions).toHaveBeenCalledOnce();
 		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("keeps every top-level root read-only in read-only mode", async () => {
+		const fixture = makeDeps();
+		fixture.deps.cwd = "/work";
+		fixture.deps.environment = { PATH: "/usr/bin" };
+		const args = [
+			"--backend", "bubblewrap",
+			"--workspace", "/work",
+			"--temp", "/tmp/session",
+			"--mode", "read-only",
+			"--", "node", "-e", "0",
+		];
+		await expect(mxcRunnerMain(args, fixture.deps as never)).resolves.toBe(23);
+		expect(fixture.deps.discoverBubblewrapReadonlyRoots).toHaveBeenCalledWith([]);
+		const [request] = fixture.sdk.spawnWithExtendedOptions.mock.calls[0];
+		expect(request.filesystem).toMatchObject({
+			readonlyPaths: ["/bin", "/home", "/tmp", "/usr"],
+			readwritePaths: [],
+			deniedPaths: [],
+		});
+	});
+
+	it("does not import the SDK or spawn when write-root discovery rejects an alias", async () => {
+		const fixture = makeDeps();
+		fixture.deps.discoverBubblewrapReadonlyRoots = vi.fn(() => {
+			throw new Error("Bubblewrap write root must not replace the backend-managed /dev or /proc mount");
+		});
+		await expect(mxcRunnerMain(linuxArgs(), fixture.deps as never)).resolves.toBe(127);
+		expect(fixture.deps.importSdk).not.toHaveBeenCalled();
+		expect(fixture.sdk.spawnWithExtendedOptions).not.toHaveBeenCalled();
+		expect(fixture.stderr.write).toHaveBeenCalledWith(expect.stringMatching(/backend-managed/u));
 	});
 
 	it("spawns the unconditional probe entry by default", async () => {
