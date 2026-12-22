@@ -5,7 +5,7 @@
  * 没有可用 runner 的 POSIX 宿主上整组跳过。
  */
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
