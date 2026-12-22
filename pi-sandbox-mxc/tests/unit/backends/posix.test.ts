@@ -22,12 +22,12 @@ describe.each([
 	["bubblewrap", "linux", bubblewrapBackend],
 	["seatbelt", "darwin", seatbeltBackend],
 ] as const)("%s backend", (kind, platform, backend) => {
-	it("is the sole definition for its host and grants configured roots and tool storage", () => {
+	it("is the sole definition for its host and grants configured roots", () => {
 		expect(backend.kind).toBe(kind);
 		expect(backend.platforms).toEqual([platform]);
 		expect(backend.supportsProjectConfig).toBe(true);
-		expect(backend.processExtraRoots).toEqual({ toolStorage: true, configuredDirs: true });
-		expect(backend.fenceExtraRoots).toEqual({ toolStorage: true, configuredDirs: true });
+		expect(backend.processExtraRoots).toEqual({ configuredDirs: true });
+		expect(backend.fenceExtraRoots).toEqual({ configuredDirs: true });
 	});
 
 	it.each(["24.0.0", "25.0.0"])(

@@ -28,9 +28,9 @@ pi install .
 |---|---|
 | `bash` | Linux/macOS 上是受限 shell。Windows 上以 `exposure: "hidden"` 注册：模型看不到它，每次受限调用都在 spawn 前拒绝；只有显式 `danger-full-access` 才执行原始 Windows `bash` argv。 |
 | `powershell` | 仅 Windows 注册并覆盖；受限命令经 MXC 执行。若宿主 PowerShell 定义无法初始化，会注册一个 hidden 的 fail-closed 占位工具占住名字，绝不执行命令。POSIX 上本包不注册 PowerShell 覆盖。 |
-| `write` / `edit` | 包装宿主工具定义，使用同一套 canonical 写围栏。`workspace-write` 下只允许工作区、会话 temp 和允许的 extra/tool-storage 根；项目配置目录始终拒绝。`danger-full-access` 直接放行。 |
+| `write` / `edit` | 包装宿主工具定义，使用同一套 canonical 写围栏。`workspace-write` 下只允许工作区、会话 temp 和允许的 extra roots；项目配置目录始终拒绝。`danger-full-access` 直接放行。 |
 | `read` | 不覆盖。本包不提供一般读取隔离：只要你的用户能读，受限命令通常也能读；后端 `deniedPaths` 额外拒绝的路径除外。 |
-| `/permission` | 无参数时显示生效模式及来源、所选 MXC 后端与 enforcement、工作区、项目配置/保护状态、会话 temp、extra roots、tool storage 状态和 Windows shell 激活状态。传入 `read-only`、`workspace-write` 或 `danger-full-access` 可切换进程级覆盖，父会话和所有子代理会话下一次工具调用立即采用。 |
+| `/permission` | 无参数时显示生效模式及来源、所选 MXC 后端与 enforcement、工作区、项目配置/保护状态、会话 temp、extra roots 和 Windows shell 激活状态。传入 `read-only`、`workspace-write` 或 `danger-full-access` 可切换进程级覆盖，父会话和所有子代理会话下一次工具调用立即采用。 |
 
 本包没有 `/sandbox-release`，也没有 ACL/DACL/完整性标签机制，不会执行 `pi-sandbox` ACL 后端那些常驻 Windows 安全描述符变更。
 
@@ -39,7 +39,7 @@ pi install .
 | 模式 | shell | write / edit |
 |---|---|---|
 | `read-only` | 没有普通可写根。POSIX 仍请求宿主只读根：macOS 为 `/`，Linux 为排除 `/dev`、`/proc` 后发现的顶层条目；Windows 请求各卷根只读。 | 所有普通文件写入拒绝。 |
-| `workspace-write`（默认） | 工作区 + 会话 temp + 配置的 extra roots + 支持的 POSIX tool storage。项目配置目录受保护。 | 同一组 canonical 根；即使 extra root 指向项目配置目录或其祖先，该目录仍被拒绝。 |
+| `workspace-write`（默认） | 工作区 + 会话 temp + 配置的 extra roots。项目配置目录受保护。 | 同一组 canonical 根；即使 extra root 指向项目配置目录或其祖先，该目录仍被拒绝。 |
 | `danger-full-access` | 绕过 MXC，执行原始 shell argv。`TMPDIR` / `TMP` / `TEMP` 仍指向会话 temp。 | 直接写入，只受宿主工具自身约束。 |
 
 单次调用的优先级：一次性已批准提权 > 进程级 `/permission` 覆盖 > 生效的全局/项目配置。
@@ -52,7 +52,7 @@ pi install .
 
 | 宿主 | MXC 后端 | 要求与验收范围 | 文件系统 / 网络 / UI 差异 |
 |---|---|---|---|
-| Windows | ProcessContainer（`base-container`） | 需要受 MXC 支持且具备原生 PSEC 的 Windows 版本；同步 request probe 必须返回 `base-container`、确认 `baseContainerSupportsDenyPaths`，并满足 Node stdio 版本下限。0.1.0 的包测试、打包安装探针与真实 ProcessContainer workload 验收已在 Windows 11 build 26300、Node 26.14.0 上通过。真实套件覆盖授权根写入、根外读取与写拒绝、existing/missing/junction `.pi` 保护、nested RW 过滤、Node/PowerShell pipe 与退出码，以及 helper 终止后的 workload 进程树清理。 | 受限模式仅 `powershell`。固定/可移动卷根、`SystemDrive` 以及策略路径所在盘符/UNC 根为只读；只给具体目录写授权。网络 egress、ingress、host loopback 全部允许。UI 启用但禁用剪贴板与输入注入；desktop isolation、`registryRead`、关闭桌面系统控制、系统设置为 none、关闭 IME。不自动授予内置 tool storage。`extraWritableDirs` 同时适用于受限 shell 与 write/edit。 |
+| Windows | ProcessContainer（`base-container`） | 需要受 MXC 支持且具备原生 PSEC 的 Windows 版本；同步 request probe 必须返回 `base-container`、确认 `baseContainerSupportsDenyPaths`，并满足 Node stdio 版本下限。0.1.0 的包测试、打包安装探针与真实 ProcessContainer workload 验收已在 Windows 11 build 26300、Node 26.14.0 上通过。真实套件覆盖授权根写入、根外读取与写拒绝、existing/missing/junction `.pi` 保护、nested RW 过滤、Node/PowerShell pipe 与退出码，以及 helper 终止后的 workload 进程树清理。 | 受限模式仅 `powershell`。固定/可移动卷根、`SystemDrive` 以及策略路径所在盘符/UNC 根为只读；只给具体目录写授权。网络 egress、ingress、host loopback 全部允许。UI 启用但禁用剪贴板与输入注入；desktop isolation、`registryRead`、关闭桌面系统控制、系统设置为 none、关闭 IME。不自动授予缓存或 store。`extraWritableDirs` 同时适用于受限 shell 与 write/edit。 |
 | Linux | Bubblewrap | SDK 目标支持 x86-64/AArch64、bwrap >= 0.5 及 SDK 要求的 deny mount 能力；开放 outbound egress 还需要上文列出的网络工具链与受支持的 proxy enforcement。0.1.0 的包测试与真实 Bubblewrap 验收已在 CachyOS（内核 7.3.9、bwrap 0.13.1、slirp4netns 1.3.8、Node 26.13.1、`@microsoft/mxc-sdk` 1.2.0）通过。真实套件覆盖授权根写入、外部读取/写入拒绝、现存/缺失 `.pi` 保护、Node 管道与退出码、egress 与 host loopback/入站拒绝，以及 helper 终止和工作负载树清理。 | 除 `/dev`、`/proc` 外，默认可读基线由可访问的根目录顶层条目组成；真实路径已被写授权覆盖的条目也会剔除，同时保留 MXC 私有设备/进程挂载。默认 temp 布局下，宿主 `/tmp` 除会话 temp 子树等显式授权外保持只读。`/`、`/dev`、`/proc` 拒绝作为写根。**网络不是完整放行：允许 egress，拒绝 inbound ingress 与 host loopback。** 这是明确的后端限制；所需网络姿态无法满足时 fail-closed。Bubblewrap 禁止嵌套 user namespace，部分容器/浏览器 sandbox 工具需要自行调整。不声明额外 UI 能力。 |
 | macOS | Seatbelt | 需要 macOS 15+ 与 SDK 原生 Seatbelt 可执行资产，以 `getPlatformSupport()` 为准。**0.1.0 未在真实 macOS 主机验收。** | `readonlyPaths: ["/"]`，可写根模型与 Linux 相同。egress、ingress、host loopback 全部允许。进程树清理是 **best effort**。UI 可用但禁用剪贴板与输入注入；启用 `nestedPty`，关闭 Keychain 访问。 |
 
@@ -74,7 +74,6 @@ pi install .
     "pi-sandbox": {
       "mode": "workspace-write",
       "probeTimeoutMs": 5000,
-      "toolStorage": true,
       "extraWritableDirs": []
     }
   }
@@ -84,8 +83,7 @@ pi install .
 | 字段 | 默认值 | 语义 |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`、`workspace-write` 或 `danger-full-access`。非法值告警并回落默认值。 |
-| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限。字段缺省或 JSON `null` 会静默采用 `5000`；其它非数字、非有限数或非正数值发出配置告警并仅把该字段改为 `5000`，保留有效的 `mode`、`toolStorage` 以及同一命名空间中有效的 extra roots。 |
-| `toolStorage` | `true` | 是否在 `workspace-write` 中检测并创建 POSIX 内置 tool-storage 根。`false` 关闭全部 profile。Windows 不授予任何内置存储，并在显式设为 `true` 时告警。 |
+| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限。字段缺省或 JSON `null` 会静默采用 `5000`；其它非数字、非有限数或非正数值发出配置告警并仅把该字段改为 `5000`，保留有效的 `mode` 以及同一命名空间中有效的 extra roots。 |
 | `extraWritableDirs` | `[]` | 已存在的绝对目录。`~`、`~/` 与 Windows `~\` 会展开到用户主目录；条目经 canonical 化和去重。缺失、相对或非目录条目逐项告警并忽略；非数组或含非字符串的数组整体忽略。 |
 
 `workspace-write` 下，手动 extra roots 对受限 shell 与 `write` / `edit` **都**生效，Windows 也是如此。它们永远不能覆盖项目配置目录保护。若某个根包含 pi 的 agent 目录，或位于 agent 目录之内，会发出告警，因为受限模型可能借此改写全局设置或扩展；该根仍保留，不会被静默删除。
@@ -94,7 +92,7 @@ Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析
 
 ### `runnerCommand` 与 `runnerFailureSignatures`
 
-这两个字段属于 `pi-sandbox` 的非 MXC runner 协议。只要任一字段存在且字面值非 `null`，pi-sandbox-mxc 就发出配置告警并忽略**二者**：不校验其形状、不执行 `runnerCommand`，也不用 `runnerFailureSignatures` 替换 MXC 的启动/结果未知失败规则。`mode`、`probeTimeoutMs`、`toolStorage`、`extraWritableDirs` 等其它共享字段照常生效。切换到本包时可以保留这些自定义 runner 字段，它们没有任何作用。
+这两个字段属于 `pi-sandbox` 的非 MXC runner 协议。只要任一字段存在且字面值非 `null`，pi-sandbox-mxc 就发出配置告警并忽略**二者**：不校验其形状、不执行 `runnerCommand`，也不用 `runnerFailureSignatures` 替换 MXC 的启动/结果未知失败规则。`mode`、`probeTimeoutMs`、`extraWritableDirs` 等其它共享字段照常生效。切换到本包时可以保留这些自定义 runner 字段，它们没有任何作用。
 
 ### 全局与项目设置
 
@@ -110,7 +108,7 @@ probe timeout 的字段级回落同时适用于全局配置和已接受的项目
 
 配置告警会先缓冲，直到出现可用 UI。见 [UI 能力](#ui-能力)。
 
-## 会话 temp 与内置 tool storage
+## 会话 temp 与自定义目录
 
 每个会话使用独立 temp 根，并采用不同的 `pi-sandbox-mxc` 基名，不复用 `pi-sandbox` 的运行时状态：
 
@@ -124,9 +122,7 @@ probe timeout 的字段级回落同时适用于全局配置和已接受的项目
 - `/reload` 保留目录；普通 session shutdown 尽力删除。崩溃残留由位于可写会话目录之外的 pid 标记辅助清扫：pid 已不存在或标记超过 7 天后可被清理。
 - 不自动迁移或搬迁全局缓存。工具提示词要求模型不得通过环境变量或 flag 把缓存/数据目录搬进工作区，除非用户明确要求。
 
-Linux/macOS 上，`workspace-write` 可自动检测并创建常见工具的存储：pip、uv、npm、Corepack、pnpm、Yarn、Bun、Go、Maven、Gradle、vcpkg 和 Playwright。检测依据 PATH、项目 wrapper 与本地环境线索，不解析 shell 命令或依赖清单。缺失的存储根会在真正的 `workspace-write` 调用前创建；无法创建或验证的根会告警并省略，但不会让无关 confinement 失效。`read-only`、`danger-full-access` 与 `/permission` 都不会创建。设 `toolStorage: false` 可关闭全部内置授权。
-
-全局安装与全局可执行文件不在这些授权内。自定义存储目录以及所有 Windows 存储目录请使用 `extraWritableDirs`；Windows 不会自动获得内置 tool-storage 写权限。
+扩展不再自动检测、创建或授予任何包管理器 cache/store、浏览器下载目录或 managed runtime。需要时，请把对应的已存在目录加入 `extraWritableDirs`；手工条目不会被自动创建。全局安装、PATH 上的 bin/shim、用户配置与凭据仍不在可写根内，除非另行显式授权。
 
 ## 提权审批
 

@@ -1,11 +1,7 @@
 import { prepareMxcBackend, probeMxcBackend } from "./runtime-version";
 import type { PlatformBackend } from "./types";
 
-const EXTRA_ROOTS = { toolStorage: false, configuredDirs: true } as const;
-
-export const WINDOWS_TOOL_STORAGE_STATUS_LINE = "tool storage: not granted on Windows";
-export const WINDOWS_TOOL_STORAGE_IGNORED_WARNING =
-	"sandbox: toolStorage is ignored on Windows; add a concrete storage directory to extraWritableDirs if needed.";
+const EXTRA_ROOTS = { configuredDirs: true } as const;
 
 export const processcontainerBackend: PlatformBackend = {
 	kind: "processcontainer",
@@ -20,8 +16,6 @@ export const processcontainerBackend: PlatformBackend = {
 		{ allowedExitCodes: [125], fatalSignatures: ["sandbox-mxc-result-unknown: "] },
 	],
 	discoversGpuDevices: false,
-	toolStorageStatusLine: WINDOWS_TOOL_STORAGE_STATUS_LINE,
-	toolStorageIgnoredWarning: WINDOWS_TOOL_STORAGE_IGNORED_WARNING,
 	prepare: (hooks) => prepareMxcBackend("processcontainer", hooks, true),
 	probe: (hooks, timeoutMs) =>
 		probeMxcBackend("processcontainer", hooks, timeoutMs, processcontainerBackend.enforcement, true),

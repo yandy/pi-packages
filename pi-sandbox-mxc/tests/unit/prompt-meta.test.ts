@@ -20,7 +20,6 @@ function baseDeps() {
 		getConfig: () => DEFAULT_SANDBOX_CONFIG,
 		permission: createPermissionState(),
 		sessionTemp,
-		_toolStorageRoots: [],
 	};
 }
 

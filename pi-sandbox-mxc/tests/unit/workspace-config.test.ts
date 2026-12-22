@@ -50,7 +50,7 @@ function writeProjectProbeLiteral(probeTimeoutMs: string): void {
 	mkdirSync(path, { recursive: true });
 	writeFileSync(
 		join(path, "settings.json"),
-		`{"extensionSettings":{"pi-sandbox":{"mode":"read-only","probeTimeoutMs":${probeTimeoutMs},"toolStorage":false,"extraWritableDirs":[${JSON.stringify(extraDir)}]}}}`,
+		`{"extensionSettings":{"pi-sandbox":{"mode":"read-only","probeTimeoutMs":${probeTimeoutMs},"extraWritableDirs":[${JSON.stringify(extraDir)}]}}}`,
 	);
 }
 
@@ -216,7 +216,7 @@ describe("resolveWorkspaceConfig", () => {
 	});
 
 	it.each(INVALID_PROBE_TIMEOUT_JSON)(
-		"keeps accepted project read-only and toolStorage with invalid probeTimeoutMs %s",
+		"keeps accepted project read-only with invalid probeTimeoutMs %s",
 		(_label, probeTimeoutMs) => {
 			writeGlobal({ mode: "workspace-write", probeTimeoutMs: 1234 });
 			writeProjectProbeLiteral(probeTimeoutMs);
@@ -228,7 +228,6 @@ describe("resolveWorkspaceConfig", () => {
 			expect(result.config).toEqual({
 				mode: "read-only",
 				probeTimeoutMs: 5000,
-				toolStorage: false,
 				extraWritableDirs: [realpathSync.native(extraDir)],
 			});
 			const warningText = takeConfigWarnings().join("\n");

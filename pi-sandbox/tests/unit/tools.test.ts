@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { homedir, tmpdir } from "node:os";
@@ -18,7 +18,6 @@ import { getEscalationBroker, resetEscalationBrokerForTests } from "../../src/es
 import { NON_TUI_APPROVAL_DEADLINE_MS } from "../../src/approval-dialog";
 import { getDenialLedger, resetDenialLedgerForTests } from "../../src/denial-ledger";
 import { getProactiveEscalationLimiter, resetProactiveEscalationLimiterForTests } from "../../src/proactive-escalation-limiter";
-import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
 import { resetRunnerCache } from "../../src/backends";
 import { detectHost, hostFor } from "../../src/host";
 
@@ -53,7 +52,6 @@ function makeDeps(overrides: Partial<Parameters<typeof createSandboxTools>[0]> =
 			// 测试注入（testing.md 参数注入）：会话 temp 根钉在 fakeTmpDir/<sessionId> 下，
 			// 于是 dir/outside 成为真·围栏外——判例无需触碰真实 HOME、/etc 或真实的会话 temp 基目录。
 			sessionTemp: makeFakeSessionTemp(),
-			_toolStorageRoots: [],
 			...overrides,
 		},
 		child,
@@ -75,9 +73,6 @@ function makeFakeSessionTemp(overrides: Partial<SessionTemp> = {}): SessionTemp 
 		...overrides,
 	};
 }
-
-/** 只装配不执行的用例用：不触碰文件系统的 SessionTemp。 */
-const unusedSessionTemp: SessionTemp = { path: () => "/unused", ensure: () => "/unused", dispose: () => {} };
 
 /** 测试会话 id：denial-first 门禁按会话记账/消费，默认 ctx 共用它。 */
 const TEST_SESSION = "test-session";
@@ -140,7 +135,6 @@ afterEach(() => {
 	resetEscalationBrokerForTests();
 	resetDenialLedgerForTests();
 	resetProactiveEscalationLimiterForTests();
-	resetToolStoragePlanCache();
 	vi.unstubAllEnvs();
 	rmSync(dir, { recursive: true, force: true });
 });
@@ -1249,96 +1243,7 @@ describe("extraWritableDirs 接线", () => {
 	});
 });
 
-describe("toolStorage 接线", () => {
-	it.each([false, true])("bash receives manual + built-in roots (custom runner: %s)", async (customRunner) => {
-		const manual = join(dir, "manual");
-		const builtin = join(dir, "builtin");
-		mkdirSync(manual);
-		mkdirSync(builtin);
-		const { deps, child, spawnFn } = makeDeps({
-			_extraRoots: [manual],
-			_toolStorageRoots: [builtin],
-			getConfig: () => ({
-				...DEFAULT_SANDBOX_CONFIG,
-				...(customRunner ? { runnerCommand: ["custom-runner"], runnerFailureSignatures: ["custom: "] } : {}),
-			}),
-		});
-		const { bash } = createSandboxTools(deps);
-		const pending = bash.execute("b-tool-storage", { command: "true" }, undefined, undefined, toolCtx() as never);
-		await vi.waitFor(() => { expect(spawnFn).toHaveBeenCalled(); });
-		child.emit("close", 0, undefined);
-		await pending;
-		const [program, args] = (spawnFn as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string, string[]];
-		expect(program).toBe(customRunner ? "custom-runner" : "bwrap");
-		const binds: string[][] = [];
-		for (let index = 0; index < args.length; index++) {
-			if (args[index] === "--bind") binds.push([args[index + 1], args[index + 2]]);
-		}
-		expect(binds).toEqual(expect.arrayContaining([
-			[realpathSync.native(manual), realpathSync.native(manual)],
-			[realpathSync.native(builtin), realpathSync.native(builtin)],
-		]));
-	});
 
-	it("write accepts both manual and built-in roots", async () => {
-		const manual = join(dir, "manual");
-		const builtin = join(dir, "builtin");
-		mkdirSync(manual);
-		mkdirSync(builtin);
-		const { deps } = makeDeps({ _extraRoots: [manual], _toolStorageRoots: [builtin] });
-		const { write } = createSandboxTools(deps);
-		await write.execute("w-manual", { path: join(manual, "ok.txt"), content: "manual" }, undefined, undefined, toolCtx() as never);
-		await write.execute("w-builtin", { path: join(builtin, "ok.txt"), content: "builtin" }, undefined, undefined, toolCtx() as never);
-		const { readFile } = await import("node:fs/promises");
-		expect(await readFile(join(manual, "ok.txt"), "utf-8")).toBe("manual");
-		expect(await readFile(join(builtin, "ok.txt"), "utf-8")).toBe("builtin");
-	});
-
-	it("edit accepts both manual and built-in roots", async () => {
-		const manual = join(dir, "manual");
-		const builtin = join(dir, "builtin");
-		mkdirSync(manual);
-		mkdirSync(builtin);
-		const { deps } = makeDeps({ _extraRoots: [manual], _toolStorageRoots: [builtin] });
-		const { edit } = createSandboxTools(deps);
-		for (const [root, content] of [[manual, "manual"], [builtin, "builtin"]] as const) {
-			const target = join(root, "edit.txt");
-			writeFileSync(target, "before");
-			await edit.execute(`e-${content}`, { path: target, edits: [{ oldText: "before", newText: content }] }, undefined, undefined, toolCtx() as never);
-			const { readFile } = await import("node:fs/promises");
-			expect(await readFile(target, "utf-8")).toBe(content);
-		}
-	});
-
-	it.each(["read-only", "danger-full-access"] as const)("%s does not consume built-in roots", async (mode) => {
-		const { deps, child, spawnFn } = makeDeps({ getConfig: () => ({ ...DEFAULT_SANDBOX_CONFIG, mode }) });
-		Object.defineProperty(deps, "_toolStorageRoots", {
-			get() { throw new Error("built-in roots must not be consumed outside workspace-write"); },
-		});
-		const { bash } = createSandboxTools(deps);
-		const pending = bash.execute(`b-${mode}`, { command: "true" }, undefined, undefined, toolCtx() as never);
-		await vi.waitFor(() => { expect(spawnFn).toHaveBeenCalled(); });
-		child.emit("close", 0, undefined);
-		await expect(pending).resolves.toBeDefined();
-	});
-
-	it("an explicit empty injection never falls back to production detection", async () => {
-		const home = join(dir, "home");
-		const bin = join(dir, "bin");
-		mkdirSync(home);
-		mkdirSync(bin);
-		writeFileSync(join(bin, "uv"), "");
-		chmodSync(join(bin, "uv"), 0o755);
-		vi.stubEnv("HOME", home);
-		vi.stubEnv("USERPROFILE", home);
-		vi.stubEnv("PI_CODING_AGENT_DIR", join(dir, "agent"));
-		vi.stubEnv("PATH", bin);
-		const { deps } = makeDeps({ _toolStorageRoots: [], sessionTemp: unusedSessionTemp });
-		const { write } = createSandboxTools(deps);
-		await write.execute("w-no-detection", { path: join(ws, "ok.txt"), content: "ok" }, undefined, undefined, toolCtx() as never);
-		expect(existsSync(join(home, ".cache", "uv"))).toBe(false);
-	});
-});
 
 describe("审批 deadline 与应答白名单（#253 验收）", () => {
 	/** 子会话 ctx：hasUI=false，审批必须转发到父通道；mode 可选（用于证明实现不看子会话 mode）。 */

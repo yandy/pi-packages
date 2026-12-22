@@ -68,7 +68,6 @@ type ToolDependencyOverrides = Partial<
 		| "selected"
 		| "emitEvent"
 		| "_extraRoots"
-		| "_toolStorageRoots"
 		| "_buildBashOps"
 		| "_hostCreatePowerShellToolDefinition"
 	>
@@ -85,7 +84,7 @@ export function createSandboxMxcExtension(pi: ExtensionAPI, deps: SandboxMxcExte
 	const host = deps.host ?? detectHost();
 	const cwd = process.cwd();
 	// Loading is fail-safe by contract: malformed settings warn and fall back without disabling overrides.
-	getSandboxConfig({ platform: host.platform });
+	getSandboxConfig();
 
 	const sessionTemp = deps.sessionTemp ?? createSessionTemp();
 	let proactiveReminderPending = false;

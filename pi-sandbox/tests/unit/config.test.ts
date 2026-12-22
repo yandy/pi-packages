@@ -84,7 +84,6 @@ describe("loadSandboxConfig", () => {
 			runnerCommand: ["myrunner"],
 			runnerFailureSignatures: ["myrunner: "],
 			probeTimeoutMs: 1000,
-			toolStorage: false,
 		});
 		const cfg = loadSandboxConfig();
 		expect(cfg).toMatchObject({
@@ -92,7 +91,6 @@ describe("loadSandboxConfig", () => {
 			runnerCommand: ["myrunner"],
 			runnerFailureSignatures: ["myrunner: "],
 			probeTimeoutMs: 1000,
-			toolStorage: false,
 		});
 	});
 	it("project settings are ignored even with an explicit cwd: no field merges, no warning", () => {
@@ -103,14 +101,12 @@ describe("loadSandboxConfig", () => {
 			runnerCommand: ["r"],
 			runnerFailureSignatures: ["r:"],
 			probeTimeoutMs: 0,
-			toolStorage: false,
 			extraWritableDirs: [projectDir],
 		});
 		const cfg = loadSandboxConfig({ cwd: projectDir });
 		expect(cfg.mode).toBe("read-only"); // 项目 mode 不生效，全局值胜出
 		expect(cfg.probeTimeoutMs).toBe(1000); // 全局字段不被项目覆盖
 		expect(cfg.runnerCommand).toBeNull(); // 项目 runnerCommand 完全不进入解析
-		expect(cfg.toolStorage).toBe(true);
 		expect(cfg.extraWritableDirs).toEqual([]); // 项目可写根同样不读
 		expect(warnings).toEqual([]);
 	});
@@ -169,36 +165,11 @@ describe("loadSandboxConfig", () => {
 	});
 });
 
-describe("toolStorage", () => {
-	it("enables built-in tool storage by default", () => {
-		expect(loadSandboxConfig().toolStorage).toBe(true);
-	});
-	it.each([true, false])("preserves explicit %s", (enabled) => {
-		writeGlobal({ toolStorage: enabled });
-		expect(loadSandboxConfig().toolStorage).toBe(enabled);
-	});
-	it("warns and falls back to enabled for a non-boolean value", () => {
+describe("legacy toolStorage", () => {
+	it("is ignored as an unknown field without a config property or warning", () => {
 		writeGlobal({ toolStorage: "false" });
-		expect(loadSandboxConfig().toolStorage).toBe(true);
-		expect(warned()).toMatch(/invalid toolStorage/u);
-	});
-	it("ignores the project-level field silently", () => {
-		writeProject({ toolStorage: false });
-		expect(loadSandboxConfig({ cwd: projectDir }).toolStorage).toBe(true);
-		expect(warnings).toEqual([]);
-	});
-	it("keeps the field independent from a malformed extraWritableDirs value", () => {
-		writeGlobal({ toolStorage: false });
-		writeWritable("{broken");
-		expect(loadSandboxConfig().toolStorage).toBe(false);
-		expect(warned()).toMatch(/extraWritableDirs must be an array of path strings/u);
-	});
-});
-
-describe("toolStorage ignored warnings", () => {
-	it("linux never warns about toolStorage", () => {
-		writeGlobal({ toolStorage: true });
-		getSandboxConfig({ platform: "linux" });
+		const config = loadSandboxConfig();
+		expect(config).not.toHaveProperty("toolStorage");
 		expect(warnings).toEqual([]);
 	});
 });
@@ -246,14 +217,12 @@ describe("trusted project settings layer", () => {
 		writeGlobal({
 			mode: "read-only",
 			probeTimeoutMs: 1000,
-			toolStorage: false,
 			runnerCommand: ["global-runner"],
 			runnerFailureSignatures: ["global: "],
 		});
 		writeProject({
 			mode: "workspace-write",
 			probeTimeoutMs: 2000,
-			toolStorage: true,
 			runnerCommand: ["project-runner"],
 			runnerFailureSignatures: ["project: "],
 			extraWritableDirs: [projectExtra],
@@ -264,7 +233,6 @@ describe("trusted project settings layer", () => {
 		expect(cfg).toMatchObject({
 			mode: "workspace-write",
 			probeTimeoutMs: 2000,
-			toolStorage: true,
 			runnerCommand: ["project-runner"],
 			runnerFailureSignatures: ["project: "],
 			extraWritableDirs: [realpathSync.native(projectExtra)],

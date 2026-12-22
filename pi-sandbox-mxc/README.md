@@ -28,9 +28,9 @@ Requirements:
 |---|---|
 | `bash` | On Linux/macOS it is the confined shell. On Windows it is registered with `exposure: "hidden"`: the model cannot select it, and every confined call is refused before spawn. Only explicit `danger-full-access` runs the original Windows `bash` argv. |
 | `powershell` | Registered and overridden on Windows only; confined commands run through MXC. If the host PowerShell definition cannot be initialized, a hidden fail-closed placeholder keeps the name occupied and never runs a command. On POSIX this package does not register a PowerShell override. |
-| `write` / `edit` | The host tool definitions are wrapped with the same canonical write fence. In `workspace-write`, writes are limited to the workspace, session temp and allowed extra/tool-storage roots; the project configuration directory is always denied. `danger-full-access` allows them directly. |
+| `write` / `edit` | The host tool definitions are wrapped with the same canonical write fence. In `workspace-write`, writes are limited to the workspace, session temp and allowed extra roots; the project configuration directory is always denied. `danger-full-access` allows them directly. |
 | `read` | Not overridden. There is no general read isolation: files readable by your user are generally readable by confined commands, except where a backend's `deniedPaths` also denies access. |
-| `/permission` | Without an argument, shows the effective mode and its source, selected MXC backend and enforcement, workspace, project-settings/protection state, session temp path, extra roots, tool-storage state and Windows shell activation. With `read-only`, `workspace-write` or `danger-full-access`, switches the process-wide override for the parent and all subagent sessions. |
+| `/permission` | Without an argument, shows the effective mode and its source, selected MXC backend and enforcement, workspace, project-settings/protection state, session temp path, extra roots and Windows shell activation. With `read-only`, `workspace-write` or `danger-full-access`, switches the process-wide override for the parent and all subagent sessions. |
 
 There is no `/sandbox-release` command and no ACL/DACL/integrity-label machinery in this package. It does not perform the standing Windows security-descriptor changes made by `pi-sandbox`'s ACL backend.
 
@@ -39,7 +39,7 @@ There is no `/sandbox-release` command and no ACL/DACL/integrity-label machinery
 | Mode | Shell | write / edit |
 |---|---|---|
 | `read-only` | No ordinary write roots. POSIX still requests the host read-only roots: `/` on macOS and the discovered top-level entries except `/dev` and `/proc` on Linux; Windows requests its volume roots read-only. | All ordinary writes denied. |
-| `workspace-write` (default) | Workspace + session temp + configured extra roots + supported POSIX tool storage. The project configuration directory is protected. | The same canonical root set; the project configuration directory remains denied even if an extra root names it or an ancestor. |
+| `workspace-write` (default) | Workspace + session temp + configured extra roots. The project configuration directory is protected. | The same canonical root set; the project configuration directory remains denied even if an extra root names it or an ancestor. |
 | `danger-full-access` | MXC is bypassed and the original shell argv is executed. `TMPDIR` / `TMP` / `TEMP` still point at the session temp directory. | Direct writes, subject only to the normal host tools. |
 
 Precedence for a call is: a one-time approved escalation, then the process-wide `/permission` override, then the effective global/project configuration.
@@ -52,7 +52,7 @@ There is exactly one candidate backend per host and no fallback chain. `/permiss
 
 | Host | MXC backend | Requirements and verified scope | Filesystem / network / UI differences |
 |---|---|---|---|
-| Windows | ProcessContainer (`base-container`) | An MXC-supported Windows build with native PSEC; the synchronous request probe must return `base-container`, confirm `baseContainerSupportsDenyPaths`, and the Node stdio floor must be met. For 0.1.0, package tests, the packed-install probe and real ProcessContainer workload acceptance passed on Windows 11 build 26300 with Node 26.14.0. The real suite covers granted-root writes, outside reads/write denial, existing/missing/junction `.pi` protection, nested RW filtering, Node/PowerShell pipes and exit codes, and helper termination with workload-tree cleanup. | Only `powershell` in confined modes. Fixed/removable volume roots, `SystemDrive` and the drive/UNC roots of policy paths are read-only; only concrete directories are granted write access. Network egress, ingress and host loopback are allowed. UI is enabled with clipboard disabled and input injection forbidden; desktop isolation, `registryRead`, no desktop system control, system settings off and IME off. No automatic built-in tool storage. `extraWritableDirs` applies to both confined shell commands and write/edit. |
+| Windows | ProcessContainer (`base-container`) | An MXC-supported Windows build with native PSEC; the synchronous request probe must return `base-container`, confirm `baseContainerSupportsDenyPaths`, and the Node stdio floor must be met. For 0.1.0, package tests, the packed-install probe and real ProcessContainer workload acceptance passed on Windows 11 build 26300 with Node 26.14.0. The real suite covers granted-root writes, outside reads/write denial, existing/missing/junction `.pi` protection, nested RW filtering, Node/PowerShell pipes and exit codes, and helper termination with workload-tree cleanup. | Only `powershell` in confined modes. Fixed/removable volume roots, `SystemDrive` and the drive/UNC roots of policy paths are read-only; only concrete directories are granted write access. Network egress, ingress and host loopback are allowed. UI is enabled with clipboard disabled and input injection forbidden; desktop isolation, `registryRead`, no desktop system control, system settings off and IME off. No automatic cache or store grants. `extraWritableDirs` applies to both confined shell commands and write/edit. |
 | Linux | Bubblewrap | SDK target support for x86-64/AArch64, bwrap >= 0.5 and the SDK's required deny-mount capabilities; outbound egress additionally requires the network toolchain listed above and supported proxy enforcement. For 0.1.0, package tests and the real Bubblewrap suite passed on CachyOS (kernel 7.3.9, bwrap 0.13.1, slirp4netns 1.3.8, Node 26.13.1, `@microsoft/mxc-sdk` 1.2.0). The suite covers granted-root writes, outside reads/write denial, existing/missing `.pi` protection, Node pipes and exit codes, egress with host-loopback and inbound denial, and helper termination with workload-tree cleanup. | Readable top-level host entries except `/dev` and `/proc`, and excluding entries whose resolved path is covered by a write grant, form the default read-only baseline while keeping MXC's private device/process mounts usable. Under the default temp layout, host `/tmp` stays read-only apart from explicit grants such as the session-temp subtree. `/`, `/dev` and `/proc` are refused as write roots. **Network is not full allow: egress is allowed, while inbound ingress and host loopback are denied.** This is a deliberate backend limit; an unavailable required network posture fails closed. Bubblewrap forbids nested user namespaces, so some container/browser-sandbox tools need their own adjustment. No extra UI policy is declared. |
 | macOS | Seatbelt | macOS 15+ and the SDK's native Seatbelt executable assets, as reported by `getPlatformSupport()`. **Not verified on a real macOS host for 0.1.0.** | `readonlyPaths: ["/"]` plus the same writable-root model as Linux. Egress, ingress and host loopback are allowed. Process-tree cleanup is **best effort**. UI is available with clipboard disabled and input injection forbidden; `nestedPty` is enabled and Keychain access is disabled. |
 
@@ -74,7 +74,6 @@ The namespace is shared with `pi-sandbox`:
     "pi-sandbox": {
       "mode": "workspace-write",
       "probeTimeoutMs": 5000,
-      "toolStorage": true,
       "extraWritableDirs": []
     }
   }
@@ -84,8 +83,7 @@ The namespace is shared with `pi-sandbox`:
 | Field | Default | Semantics |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`, `workspace-write` or `danger-full-access`. Invalid values warn and fall back to the default. |
-| `probeTimeoutMs` | `5000` | Positive finite millisecond limit for host/request probes. A missing field or JSON `null` silently selects `5000`. Every other non-number, non-finite or non-positive value emits a configuration warning and changes only this field to `5000`; valid `mode` and `toolStorage` values are preserved, as are valid extra roots from the same namespace. |
-| `toolStorage` | `true` | Enables detection and creation of built-in POSIX tool-storage roots in `workspace-write`. `false` disables all profiles. Windows grants none and warns when `true` is explicitly set. |
+| `probeTimeoutMs` | `5000` | Positive finite millisecond limit for host/request probes. A missing field or JSON `null` silently selects `5000`. Every other non-number, non-finite or non-positive value emits a configuration warning and changes only this field to `5000`; the valid `mode` value is preserved, as are valid extra roots from the same namespace. |
 | `extraWritableDirs` | `[]` | Existing absolute directories. `~`, `~/` and Windows `~\` expand to the home directory; entries are canonicalized and deduplicated. Missing, relative or non-directory entries warn and are ignored individually. A non-array or non-string array is ignored as a whole. |
 
 In `workspace-write`, manual extra roots apply to **both** confined shell commands and `write` / `edit`, including on Windows. They never override the project configuration directory protection. A root that contains pi's agent directory, or is contained by it, produces a warning because a confined model might rewrite global settings or extensions; it is retained rather than silently removed.
@@ -94,7 +92,7 @@ On Linux, `/`, `/dev` and `/proc` are refused as Bubblewrap write roots, includi
 
 ### `runnerCommand` and `runnerFailureSignatures`
 
-These fields belong to `pi-sandbox`'s non-MXC runner protocol. If either field is present with a non-null literal value, pi-sandbox-mxc emits a configuration warning and ignores **both** fields. It does not validate their shape, execute `runnerCommand`, or replace the MXC startup/result-unknown failure rules with `runnerFailureSignatures`. Other shared fields such as `mode`, `probeTimeoutMs`, `toolStorage` and `extraWritableDirs` still apply. Removing the custom runner fields is optional when switching; they simply have no effect in this package.
+These fields belong to `pi-sandbox`'s non-MXC runner protocol. If either field is present with a non-null literal value, pi-sandbox-mxc emits a configuration warning and ignores **both** fields. It does not validate their shape, execute `runnerCommand`, or replace the MXC startup/result-unknown failure rules with `runnerFailureSignatures`. Other shared fields such as `mode`, `probeTimeoutMs` and `extraWritableDirs` still apply. Removing the custom runner fields is optional when switching; they simply have no effect in this package.
 
 ### Global and project settings
 
@@ -110,7 +108,7 @@ In `workspace-write`, `<workspace>/<CONFIG_DIR_NAME>` is denied to `write` / `ed
 
 Configuration warnings are buffered until a usable UI exists. See [UI surface](#ui-surface).
 
-## Session temp and built-in tool storage
+## Session temp and custom directories
 
 Every session gets its own temp root using the distinct `pi-sandbox-mxc` base name; it does not reuse `pi-sandbox` runtime state:
 
@@ -124,9 +122,7 @@ Every session gets its own temp root using the distinct `pi-sandbox-mxc` base na
 - `/reload` retains the directory. Ordinary session shutdown deletes it best effort. Crash leftovers carry a pid marker outside the writable session directory and are swept after the pid is gone or the marker is older than seven days.
 - There is no automatic migration or relocation of global caches. The tools instruct the model not to move cache/data directories into the workspace through environment variables or flags unless you explicitly requested it.
 
-On Linux and macOS, `workspace-write` can automatically detect and create storage for common tools: pip, uv, npm, Corepack, pnpm, Yarn, Bun, Go, Maven, Gradle, vcpkg and Playwright. Detection uses PATH entries, project wrappers and local environment hints; it does not parse shell commands or manifests. Missing storage roots are created before a real `workspace-write` call; a root that cannot be created or validated is warned about and omitted without disabling unrelated confinement. `read-only`, `danger-full-access` and `/permission` create none. Set `toolStorage: false` to disable all built-in grants.
-
-Global installs and global executables remain outside these grants. Use `extraWritableDirs` for custom stores and for any Windows storage directory; Windows never receives automatic built-in tool-storage write access.
+No package-manager cache or store, browser download directory, or managed runtime directory is detected, created, or granted automatically. Add each required existing directory to `extraWritableDirs`; manual entries are not created automatically. Global installs, PATH bin/shim directories, user configuration, and credentials remain outside the writable roots unless separately authorized.
 
 ## Escalation approval
 

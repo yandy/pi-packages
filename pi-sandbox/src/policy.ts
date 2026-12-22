@@ -31,7 +31,7 @@ export function canonicalRoots(paths: readonly string[]): string[] {
 
 /**
  * workspace-write = workspace + 会话 temp 根（每会话一个的私有目录，spec 2026-12-02 §2）
- * + extraRoots（配置来源：extraWritableDirs 与内置工具存储）（canonical、去重）；
+ * + extraRoots（配置来源：extraWritableDirs）（canonical、去重）；
  * read-only / danger-full-access 为空（temp 根与 extraRoots 都不适用于它们）。
  * seatbelt profile 与 fs 围栏共用此推导，防止语义漂移（spec 2026-09-29 §4）。tempRoot 必须由
  * 调用方显式传入：没有「缺省宿主 temp」，宿主的 /tmp、$TMPDIR、%TEMP% 一律不被授予。

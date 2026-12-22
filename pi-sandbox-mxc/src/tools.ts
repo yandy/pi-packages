@@ -46,11 +46,10 @@ import { assertWriteAllowed, FenceDenialError, type FencePolicy } from "./fence"
 import { type Host, detectHost } from "./host";
 import { announceApproval, type EmitEvent } from "./notification";
 import { type PermissionState, readSessionId } from "./permission";
-import { canonicalPath, resolveEffectiveMode, type SandboxMode } from "./policy";
+import { resolveEffectiveMode, type SandboxMode } from "./policy";
 import { createSandboxPowerShellOps } from "./powershell-ops";
 import { getProactiveEscalationLimiter } from "./proactive-escalation-limiter";
 import type { SessionTemp } from "./session-temp";
-import { toolStorageRoots } from "./tool-storage/index";
 import { readProjectTrusted, resolveWorkspaceConfig } from "./workspace-config";
 
 export interface ToolConfigContext {
@@ -74,7 +73,6 @@ export interface SandboxToolDeps {
 	emitEvent?: EmitEvent;
 	sessionTemp: SessionTemp;
 	_extraRoots?: readonly string[];
-	_toolStorageRoots?: readonly string[];
 	_buildBashOps?: typeof createSandboxBashOps;
 	_hostCreatePowerShellToolDefinition?: typeof createPowerShellToolDefinition;
 	onProactiveTokenConsumed?: () => void;
@@ -122,7 +120,7 @@ function configForCall(deps: SandboxToolDeps, ctx?: ToolCtxLike): SandboxConfig 
 		hooks: deps.hooks,
 	};
 	if (deps.getConfig !== undefined) return deps.getConfig(context);
-	const globalConfig = getSandboxConfig({ platform: context.platform });
+	const globalConfig = getSandboxConfig();
 	return resolveWorkspaceConfig({ ...context, globalConfig }).config;
 }
 
@@ -329,8 +327,6 @@ interface PreparedCall extends ResolvedCall {
 	/** Original absolute session spelling; confine/fence derive lexical and canonical roots themselves. */
 	sessionCwd: string;
 	workspaceRoot: string;
-	/** Canonical identity is used only for storage discovery, never to replace the lexical workspace. */
-	canonicalWorkspace: string;
 	sessionId: string | null;
 	config: SandboxConfig;
 	tempRoot: string;
@@ -357,21 +353,13 @@ function decorateTool<T extends ToolMetadata>(base: T): T {
 
 function extraRootsForCall(
 	deps: SandboxToolDeps,
-	canonicalWorkspace: string,
 	config: SandboxConfig,
 	mode: SandboxMode,
 	capability: ExtraRootCapability,
 ): readonly string[] {
 	const manual = deps._extraRoots ?? config.extraWritableDirs;
 	if (mode !== "workspace-write") return manual;
-	const builtin = !capability.toolStorage
-		? []
-		: deps._toolStorageRoots !== undefined
-			? deps._toolStorageRoots
-			: config.toolStorage
-				? toolStorageRoots(canonicalWorkspace)
-				: [];
-	return [...(capability.configuredDirs ? manual : []), ...builtin];
+	return capability.configuredDirs ? manual : [];
 }
 
 export function createSandboxTools(deps: SandboxToolDeps) {
@@ -394,7 +382,6 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	): Promise<PreparedCall> {
 		const sessionCwd = (ctx as { cwd?: string }).cwd ?? deps.cwd;
 		const workspaceRoot = sessionCwd;
-		const canonicalWorkspace = canonicalPath(sessionCwd);
 		const sessionId = readSessionId(ctx);
 		const projectTrusted = readProjectTrusted(ctx);
 		let selected = deps.selected;
@@ -409,7 +396,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		if (deps.getConfig !== undefined) {
 			config = deps.getConfig(configContext);
 		} else {
-			const globalConfig = getSandboxConfig({ platform: host.platform });
+			const globalConfig = getSandboxConfig();
 			// Project governance selects with global values first; the shell reuses that exact verdict.
 			const resolution = resolveWorkspaceConfig({ ...configContext, globalConfig });
 			config = resolution.config;
@@ -417,7 +404,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		}
 		const resolved = await resolveCall(params as EscalationParams, ctx, deps, subject, summary, signal, config);
 		const tempRoot = deps.sessionTemp.ensure(sessionId);
-		return { sessionCwd, workspaceRoot, canonicalWorkspace, sessionId, config, tempRoot, selected, ...resolved };
+		return { sessionCwd, workspaceRoot, sessionId, config, tempRoot, selected, ...resolved };
 	}
 
 	const denialRecorder = (prepared: PreparedCall, kind: "command" | "operation") => {
@@ -440,13 +427,13 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		const selected = runnerSelection(prepared);
 		const capability: ExtraRootCapability =
 			selected === undefined || selected.runner === "unavailable"
-				? { toolStorage: false, configuredDirs: false }
+				? { configuredDirs: false }
 				: backendFor(selected.runner).processExtraRoots;
 		return {
 			mode: prepared.mode,
 			workspaceRoot: prepared.workspaceRoot,
 			tempRoot: prepared.tempRoot,
-			extraRoots: extraRootsForCall(deps, prepared.canonicalWorkspace, prepared.config, prepared.mode, capability),
+			extraRoots: extraRootsForCall(deps, prepared.config, prepared.mode, capability),
 			selected,
 			host,
 			probeTimeoutMs: prepared.config.probeTimeoutMs,
@@ -462,12 +449,12 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 				? backendFor(prepared.selected.runner)
 				: undefined;
 		const backend = selectedBackend ?? chainFor(host.platform)[0];
-		const capability = backend?.fenceExtraRoots ?? { toolStorage: false, configuredDirs: false };
+		const capability = backend?.fenceExtraRoots ?? { configuredDirs: false };
 		return {
 			mode: prepared.mode,
 			workspaceRoot: prepared.workspaceRoot,
 			tempRoot: prepared.tempRoot,
-			extraRoots: extraRootsForCall(deps, prepared.canonicalWorkspace, prepared.config, prepared.mode, capability),
+			extraRoots: extraRootsForCall(deps, prepared.config, prepared.mode, capability),
 		};
 	};
 

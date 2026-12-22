@@ -62,7 +62,6 @@ export function resolveWorkspaceConfig(input: {
 		projectTrusted: true,
 		projectLayerAllowed: supported,
 		runnerKind: selected.runner,
-		platform: input.platform,
 	});
 	return { config, projectState: supported ? "enabled" : "unsupported", runnerKind: selected.runner, selected };
 }

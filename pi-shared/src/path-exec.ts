@@ -19,8 +19,8 @@
  *   (`playwright.cmd`) is never stacked with `PATHEXT` — the old behaviour produced
  *   `playwright.cmd.CMD`, a name that never exists.
  * - An empty entry means the `cwd` itself and a relative entry resolves against `cwd`.
- *   `cwd` defaults to `process.cwd()`; callers that resolve against a different root (the
- *   sandbox tool-storage passes the canonical workspace) pass it explicitly. An explicitly empty
+ *   `cwd` defaults to `process.cwd()`; callers that resolve against a different root pass it
+ *   explicitly. An explicitly empty
  *   `PATH` is one empty entry. A missing `PATH` produces no candidates on POSIX, while Windows
  *   retains its command-search behavior and treats it as one empty entry.
  * - Candidates are deduplicated Windows-case-insensitively and POSIX-verbatim, so a

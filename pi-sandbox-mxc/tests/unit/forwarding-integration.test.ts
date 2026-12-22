@@ -113,7 +113,6 @@ describe("child approval through the assembled extension", () => {
 			getConfig: () => DEFAULT_SANDBOX_CONFIG,
 			permission: createPermissionState(),
 			sessionTemp: fakeSessionTemp(),
-			_toolStorageRoots: [],
 		});
 		const childCtx = {
 			hasUI: false,
@@ -194,7 +193,6 @@ describe("full tool chain with shared custom-runner fields", () => {
 					existsSync: () => true,
 				},
 				spawnFn: spawnFn as never,
-				_toolStorageRoots: [],
 			},
 		});
 		const ctx = {

@@ -6,7 +6,6 @@ import { detectHost, type Host } from "./host";
 import { canonicalPath, isSandboxMode, SANDBOX_MODES, type SandboxMode } from "./policy";
 import { projectConfigDir } from "./protected";
 import type { SessionTemp } from "./session-temp";
-import { detectedToolStorageProfiles } from "./tool-storage/index";
 import { readProjectTrusted, resolveWorkspaceConfig } from "./workspace-config";
 
 /**
@@ -85,7 +84,6 @@ export interface PermissionStatusDescriberDeps {
 	getGlobalConfig?: typeof getSandboxConfig;
 	selectBackend?: typeof selectRunner;
 	resolveConfig?: typeof resolveWorkspaceConfig;
-	detectedProfiles?: typeof detectedToolStorageProfiles;
 	tempExists?: (path: string) => boolean;
 	/** Live host query; missing, non-array and throwing results all mean activation unknown. */
 	readActiveTools?: () => readonly string[] | undefined;
@@ -121,12 +119,11 @@ export function createPermissionStatusDescriber(
 	const getGlobalConfig = deps.getGlobalConfig ?? getSandboxConfig;
 	const selectBackend = deps.selectBackend ?? selectRunner;
 	const resolveConfig = deps.resolveConfig ?? resolveWorkspaceConfig;
-	const detectedProfiles = deps.detectedProfiles ?? detectedToolStorageProfiles;
 	const tempExists = deps.tempExists ?? existsSync;
 
 	return (cwd, sessionId, statusCtx = {}) => {
 		const effectiveCwd = cwd || deps.fallbackCwd;
-		const globalConfig = getGlobalConfig({ platform: host.platform });
+		const globalConfig = getGlobalConfig();
 		const selected = selectBackend(globalConfig.probeTimeoutMs, { platform: host.platform });
 		const resolution = resolveConfig({
 			cwd: effectiveCwd,
@@ -187,16 +184,6 @@ export function createPermissionStatusDescriber(
 				? `extra writable: ${config.extraWritableDirs.join(", ")}${suffix}`
 				: "extra writable: none",
 		);
-		if (!config.toolStorage) {
-			lines.push("tool storage: off");
-		} else if (selected.runner === "unavailable" || backend === undefined) {
-			lines.push("tool storage: unavailable (backend unavailable; inactive)");
-		} else if (backend.toolStorageStatusLine !== undefined) {
-			lines.push(`${backend.toolStorageStatusLine}${suffix}`);
-		} else {
-			const profiles = detectedProfiles(canonicalWorkspace);
-			lines.push(`tool storage: auto (${profiles.length > 0 ? profiles.join(", ") : "none detected"})${suffix}`);
-		}
 		const shellLine = shellStatusLine(host, deps.readActiveTools, effective);
 		if (shellLine !== null) lines.push(shellLine);
 		return lines.join("\n");

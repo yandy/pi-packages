@@ -11,12 +11,11 @@ export type SelectedRunner = { runner: RunnerKind; enforcement: SandboxEnforceme
 
 /** 额外可写根的授予能力：进程 argv 与进程内 write/edit 围栏分别声明。 */
 export interface ExtraRootCapability {
-	toolStorage: boolean;
 	configuredDirs: boolean;
 }
 
-/** 进程侧与围栏侧都授予全部额外根的能力（bwrap / landlock / seatbelt / 自定义 runner）。 */
-export const ALL_EXTRA_ROOTS: ExtraRootCapability = { toolStorage: true, configuredDirs: true };
+/** 进程侧与围栏侧都授予配置的额外根（bwrap / landlock / seatbelt / 自定义 runner）。 */
+export const ALL_EXTRA_ROOTS: ExtraRootCapability = { configuredDirs: true };
 
 export interface RunnerPolicy {
 	mode: ConfinedSandboxMode;
@@ -93,8 +92,4 @@ export interface PlatformBackend extends SandboxBackend {
 	contribute?(pi: import("@earendil-works/pi-coding-agent").ExtensionAPI): void;
 	/** /permission 的 extra writable 行后缀，仅 workspace-write。 */
 	readonly extraWritableStatusSuffix?: string;
-	/** /permission 的 tool storage 行，替代默认的探测行。 */
-	readonly toolStorageStatusLine?: string;
-	/** 配置显式打开 toolStorage 却不会被授予时的告警。 */
-	readonly toolStorageIgnoredWarning?: string;
 }
