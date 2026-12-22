@@ -152,9 +152,15 @@ function extraRootsForCall(
  *  本仓显式允许，所以 JSON null 原样送达 execute 的归一化。字符串占位符的强转与硬拒边界见 spec §5.4。 */
 export const ESCALATION_PROPS = {
 	sandbox_permissions: Type.Optional(
-		Type.Union([Type.Literal("workspace-write"), Type.Literal("danger-full-access"), Type.Null()]),
+		Type.Union([Type.Literal("workspace-write"), Type.Literal("danger-full-access"), Type.Null()], {
+			description: "One-shot wider mode for this call; omitted or null keeps the current mode.",
+		}),
 	),
-	justification: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+	justification: Type.Optional(
+		Type.Union([Type.String(), Type.Null()], {
+			description: "Why wider access is needed; shown in the approval prompt.",
+		}),
+	),
 };
 
 interface EscalationParams {
@@ -322,17 +328,12 @@ function withPlaceholderStripping<T>(base: ((args: unknown) => T) | undefined): 
  * 提示预算（β′，每请求成本受控）：
  * - `tool.description` 与参数 schema 是**按工具**进请求的 → 同一句话写进 bash/write/edit 就付 3 份；
  * - `promptGuidelines` 进 system prompt 的 rules，pi 按字符串去重（`buildRules` 的 seen 集）→ 只付 1 份。
- * 当前布局：每个常驻通道只有一条共享文案——SANDBOX_NOTE 按工具付 3 份，TEMP_GUIDELINE、
- * ENV_REDIRECT_GUIDELINE 与 ESCALATION_GUIDELINE 各付 1 份。常驻文案只写按局面的结论（正常请求、denial 重试、被限流后按当前
- * 档继续且不改写绕行、Deny/无通道时解释）；额度数值（容量、补充周期、剩余次数）在模型可见面一概
- * 不出现，协议细节留按需面（denial hint / 校验错误 / 批准后标记 / 限流标记）。
+ * 当前布局：TEMP_GUIDELINE、ENV_REDIRECT_GUIDELINE 与 ESCALATION_GUIDELINE 各付 1 份；
+ * 工具 description 不追加共享文案，提权参数语义由 ESCALATION_PROPS 的字段描述承载。
+ * 常驻文案只写按局面的结论（正常请求、denial 重试、被限流后按当前档继续且不改写绕行、Deny/无通道时解释）；
+ * 额度数值（容量、补充周期、剩余次数）在模型可见面一概不出现，协议细节留按需面（denial hint / 校验错误 /
+ * 批准后标记 / 限流标记）。
  */
-const SANDBOX_NOTE =
-	"Sandbox: omit escalation (or JSON null) by default; workspace-write covers the workspace and the session temp dir ($TMPDIR). Escalate narrowly with justification; proactive requests are rate-limited.";
-
-function escalationDescription(base: string): string {
-	return [base, "", SANDBOX_NOTE].join("\n");
-}
 
 /** 批准后追加一行按需反馈（其余字段原样保留）。 */
 function withEscalationNote<T>(result: AgentToolResult<T>, mode: SandboxMode): AgentToolResult<T> {
@@ -367,7 +368,7 @@ export const TEMP_GUIDELINE =
  * 为什么是纯提示词而非检测/拒绝：workspace-write 下 uv/pnpm 等写 ~/.cache 会被沙箱拒；模型却常先手
  * `XDG_CACHE_HOME=<ws>/.cache ...`，写入落到 workspace 后**不再产生拒绝**——既看不到真实拒绝，也绕过了
  * 审批通道（双轨准入的两条路径都无从触发），静默绕行、污染 workspace、破坏全局缓存复用。
- * 本规则在模型决策点把这条路线定性为违规，并把正确路径（原样运行 → 真被拒 → 提权）写出来。
+ * 本规则在模型决策点把这条路线定性为违规，并说明需要全局写入时应提权而不是重定向。
  * 取舍：A-only 是软约束，模型仍可能不遵守；措辞里不再声称"会被拒绝"（那是 B 方案的行为，
  * 说了就是假话），只做规范性声明 + 解释为什么。若观察期仍频繁绕行，再补检测/拒绝（两处文案可复用）。
  *
@@ -375,7 +376,7 @@ export const TEMP_GUIDELINE =
  * ESCALATION_GUIDELINE **之前**，保持协议行（含 sandbox_permissions 参数名）是最后一条。
  */
 const ENV_REDIRECT_GUIDELINE =
-	"Never work around the sandbox by relocating global cache/data directories into the workspace — no environment-variable overrides (XDG_CACHE_HOME, XDG_DATA_HOME, HOME, UV_CACHE_DIR, PIP_CACHE_DIR, npm_config_cache, PNPM_HOME, YARN_CACHE_FOLDER, CARGO_HOME, GOPATH, ...), no cache-relocating tool flags (--cache-dir, --store-dir, --cache), and no config files that do the same — unless the user explicitly asked for exactly that relocation. Run tools unmodified — including on the escalated retry: when their real global write is denied, retry that same call with escalation rather than adding a relocation.";
+	"For `uv sync`, `pnpm install`, and similar commands that need to write global stores or caches, escalate rather than relocating those directories into the workspace via env vars, flags, or config files — unless the user explicitly asked for that relocation.";
 
 function stripEscalation(params: Record<string, unknown>) {
 	const { sandbox_permissions: _sp, justification: _just, ...rest } = params;
@@ -451,7 +452,6 @@ function decorateTool<T extends ToolMetadata>(base: T): T {
 	return {
 		...base,
 		label: `${base.label} (sandboxed)`,
-		description: escalationDescription(base.description),
 		promptGuidelines: [...(base.promptGuidelines ?? []), TEMP_GUIDELINE, ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE],
 		parameters: extendParams(base.parameters),
 		prepareArguments: withPlaceholderStripping(base.prepareArguments),

@@ -211,9 +211,15 @@ interface EscalationParams {
 
 export const ESCALATION_PROPS = {
 	sandbox_permissions: Type.Optional(
-		Type.Union([Type.Literal("workspace-write"), Type.Literal("danger-full-access"), Type.Null()]),
+		Type.Union([Type.Literal("workspace-write"), Type.Literal("danger-full-access"), Type.Null()], {
+			description: "One-shot wider mode for this call; omitted or null keeps the current mode.",
+		}),
 	),
-	justification: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+	justification: Type.Optional(
+		Type.Union([Type.String(), Type.Null()], {
+			description: "Why wider access is needed; shown in the approval prompt.",
+		}),
+	),
 };
 
 function extendParams(base: TSchema): TSchema {
@@ -225,14 +231,11 @@ function withPlaceholderStripping<T>(base: ((args: unknown) => T) | undefined): 
 	return (args: unknown): T => stripEscalationPlaceholders(base === undefined ? args : base(args)) as T;
 }
 
-const SANDBOX_NOTE =
-	"Sandbox: omit escalation (or JSON null) by default; workspace-write covers the workspace and the session temp dir ($TMPDIR). Escalate narrowly with justification; proactive requests are rate-limited.";
-
 export const TEMP_GUIDELINE =
 	"Temp files go under the session temp dir ($TMPDIR; TMP and TEMP point there too) — it is private to this session and stable across calls. The OS temp dir (/tmp, %TEMP%) is read-only in confined modes: a command that hard-codes it is denied, and the fix is $TMPDIR or mktemp, not escalation.";
 
 export const ENV_REDIRECT_GUIDELINE =
-	"Never work around the sandbox by relocating global cache/data directories into the workspace — no environment-variable overrides (XDG_CACHE_HOME, XDG_DATA_HOME, HOME, UV_CACHE_DIR, PIP_CACHE_DIR, npm_config_cache, PNPM_HOME, YARN_CACHE_FOLDER, CARGO_HOME, GOPATH, ...), no cache-relocating tool flags (--cache-dir, --store-dir, --cache), and no config files that do the same — unless the user explicitly asked for exactly that relocation. Run tools unmodified — including on the escalated retry: when their real global write is denied, retry that same call with escalation rather than adding a relocation.";
+	"For `uv sync`, `pnpm install`, and similar commands that need to write global stores or caches, escalate rather than relocating those directories into the workspace via env vars, flags, or config files — unless the user explicitly asked for that relocation.";
 
 export const ESCALATION_GUIDELINE =
 	"Use escalation only when the exact call is known to require a wider mode; never add it defensively. Proactive approval is rate-limited. After a sandbox denial marker, retry the exact same call once with sandbox_permissions (the narrowest wider mode that suffices) plus justification; denial retries do not consume the proactive budget. If proactive escalation is rate-limited, continue under the current mode and do not rewrite the call to bypass the sandbox. If denied or unavailable, stop and explain instead of working around it.";
@@ -267,10 +270,6 @@ function createFailClosedPowerShellTool() {
 			);
 		},
 	};
-}
-
-function escalationDescription(base: string): string {
-	return [base, "", SANDBOX_NOTE].join("\n");
 }
 
 function withEscalationNote<T>(result: AgentToolResult<T>, mode: SandboxMode): AgentToolResult<T> {
@@ -350,7 +349,6 @@ function decorateTool<T extends ToolMetadata>(base: T): T {
 	return {
 		...base,
 		label: `${base.label} (sandboxed)`,
-		description: escalationDescription(base.description),
 		promptGuidelines: [...(base.promptGuidelines ?? []), ...SHARED_SANDBOX_GUIDELINES],
 		parameters: extendParams(base.parameters),
 		prepareArguments: withPlaceholderStripping(base.prepareArguments),
