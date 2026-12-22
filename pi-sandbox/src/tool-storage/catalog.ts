@@ -70,37 +70,25 @@ function roots(profile: ToolStorageProfileId, paths: readonly (string | undefine
 
 function pipRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	const dirs = hostFor(context.platform).dirs;
-	const cache =
-		overrideEnv(context, "PIP_CACHE_DIR") ??
-		dirs.libraryCache(context, "pip") ??
-		dirs.localAppData(context, "pip", "Cache");
+	const cache = overrideEnv(context, "PIP_CACHE_DIR") ?? dirs.libraryCache(context, "pip");
 	return roots("pip", [cache]);
 }
 
 function uvRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	const dirs = hostFor(context.platform).dirs;
-	const cache =
-		overrideEnv(context, "UV_CACHE_DIR") ?? dirs.dotCache(context, "uv") ?? dirs.localAppData(context, "uv", "cache");
-	const python =
-		overrideEnv(context, "UV_PYTHON_INSTALL_DIR") ??
-		dirs.data(context, "uv", "python") ??
-		dirs.roamingAppData(context, "uv", "data", "python");
+	const cache = overrideEnv(context, "UV_CACHE_DIR") ?? dirs.dotCache(context, "uv");
+	const python = overrideEnv(context, "UV_PYTHON_INSTALL_DIR") ?? dirs.data(context, "uv", "python");
 	return roots("uv", [cache, python]);
 }
 
 function npmRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	const overridden = overridePath(context, env(context, "npm_config_cache") ?? env(context, "NPM_CONFIG_CACHE"));
-	return roots("npm", [
-		overridden ??
-			hostFor(context.platform).dirs.localAppData(context, "npm-cache") ??
-			pathApi(context.platform).join(context.home, ".npm"),
-	]);
+	return roots("npm", [overridden ?? pathApi(context.platform).join(context.home, ".npm")]);
 }
 
 function corepackRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	return roots("corepack", [
 		overrideEnv(context, "COREPACK_HOME") ??
-			hostFor(context.platform).dirs.localAppData(context, "node", "corepack") ??
 			hostFor(context.platform).dirs.homeDotCache(context, "node", "corepack"),
 	]);
 }
@@ -125,26 +113,19 @@ function pnpmRoots(context: ToolStorageContext): ToolStorageRoot[] {
 				? path.join(data, "pnpm", "store")
 				: dirs.userLibrary(context, "pnpm", "store");
 	const cacheBase = xdg(context, "XDG_CACHE_HOME");
-	const cache =
-		cacheBase !== undefined
-			? path.join(cacheBase, "pnpm")
-			: (dirs.libraryCache(context, "pnpm") ?? dirs.localAppData(context, "pnpm-cache"));
+	const cache = cacheBase !== undefined ? path.join(cacheBase, "pnpm") : dirs.libraryCache(context, "pnpm");
 	const stateBase = xdg(context, "XDG_STATE_HOME");
-	const state =
-		stateBase !== undefined
-			? path.join(stateBase, "pnpm")
-			: (dirs.state(context, "pnpm") ?? dirs.localAppData(context, "pnpm-state"));
-	// 锁目录：Windows 在 LOCALAPPDATA（单用户命名空间，锁名不分片）；POSIX 用通过准入检查的 XDG 运行目录，锁名按 uid 分片。
-	const lockRoot =
-		dirs.localAppData(context) ??
-		(context.pnpmRuntimeRoot !== null && context.uid !== null ? context.pnpmRuntimeRoot : null);
-	const scoped = hostFor(context.platform).hasUids;
+	const state = stateBase !== undefined ? path.join(stateBase, "pnpm") : dirs.state(context, "pnpm");
+	// 锁目录只使用通过准入检查的 XDG 运行目录，锁名按 uid 分片。
+	const lockRoot = context.pnpmRuntimeRoot !== null && context.uid !== null ? context.pnpmRuntimeRoot : null;
 	const locks =
-		lockRoot === null ? [] : PNPM_LOCK_NAMES.map((name) => path.join(lockRoot, scoped ? `${name}-${context.uid}` : name));
+		lockRoot === null
+			? []
+			: PNPM_LOCK_NAMES.map((name) => path.join(lockRoot, `${name}-${context.uid}`));
 	return roots("pnpm", [store, cache, state, ...locks]);
 }
 
-/** Yarn classic 的缓存目录名随平台而异（工具自身的行为）：linux 小写，macOS 与 Windows 大写。 */
+/** Yarn classic 的缓存目录名随平台而异（工具自身的行为）：linux 小写，macOS 大写。 */
 const YARN_CLASSIC_DIR: Partial<Record<ToolStoragePlatform, string>> = { linux: "yarn", darwin: "Yarn" };
 
 function yarnRoots(context: ToolStorageContext): ToolStorageRoot[] {
@@ -152,8 +133,7 @@ function yarnRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	const dirs = hostFor(context.platform).dirs;
 	const classic =
 		overrideEnv(context, "YARN_CACHE_FOLDER") ??
-		dirs.systemCache(context, YARN_CLASSIC_DIR[context.platform] ?? "yarn") ??
-		dirs.localAppData(context, "Yarn", "Cache");
+		dirs.systemCache(context, YARN_CLASSIC_DIR[context.platform] ?? "yarn");
 	const berry = overrideEnv(context, "YARN_GLOBAL_FOLDER") ?? path.join(context.home, ".yarn", "berry");
 	return roots("yarn", [classic, berry]);
 }
@@ -182,7 +162,7 @@ function goRoots(context: ToolStorageContext): ToolStorageRoot[] {
 		// Go rejects relative GOCACHE values rather than resolving them against the project.
 		build = path.isAbsolute(goCache) ? path.normalize(goCache) : undefined;
 	} else if (goCache === undefined) {
-		build = dirs.systemCache(context, "go-build") ?? dirs.localAppData(context, "go-build");
+		build = dirs.systemCache(context, "go-build");
 	}
 	return roots("go", [mod, build]);
 }
@@ -207,8 +187,8 @@ function gradleRoots(context: ToolStorageContext): ToolStorageRoot[] {
 function vcpkgRoots(context: ToolStorageContext): ToolStorageRoot[] {
 	const path = pathApi(context.platform);
 	const dirs = hostFor(context.platform).dirs;
-	const cacheBase = dirs.dotCache(context) ?? dirs.localAppData(context);
-	if (cacheBase === undefined) throw new Error("no cache directory convention on this platform");
+	const cacheBase = dirs.dotCache(context);
+	if (cacheBase === undefined) return [];
 	const cache = path.join(cacheBase, "vcpkg");
 	const root = overrideEnv(context, "VCPKG_ROOT");
 	const binary = overrideEnv(context, "VCPKG_DEFAULT_BINARY_CACHE") ?? path.join(cache, "archives");
@@ -232,13 +212,11 @@ function playwrightRoots(context: ToolStorageContext): ToolStorageRoot[] {
 		return roots("playwright", [path.resolve(initCwd ?? context.workspaceRoot, overridden)]);
 	}
 	const dirs = hostFor(context.platform).dirs;
-	return roots("playwright", [
-		dirs.systemCache(context, "ms-playwright") ?? dirs.localAppData(context, "ms-playwright"),
-	]);
+	return roots("playwright", [dirs.systemCache(context, "ms-playwright")]);
 }
 
 export const TOOL_STORAGE_PROFILES: readonly ToolStorageProfileDefinition[] = [
-	{ id: "pip", commands: ["pip", "pip3", "python", "python3", "py"], roots: pipRoots },
+	{ id: "pip", commands: ["pip", "pip3", "python", "python3"], roots: pipRoots },
 	{ id: "uv", commands: ["uv"], roots: uvRoots },
 	{ id: "npm", commands: ["npm", "npx"], roots: npmRoots },
 	{ id: "corepack", commands: ["corepack", "pnpm", "yarn"], roots: corepackRoots },
@@ -246,23 +224,17 @@ export const TOOL_STORAGE_PROFILES: readonly ToolStorageProfileDefinition[] = [
 	{ id: "yarn", commands: ["yarn", "yarnpkg", "corepack"], roots: yarnRoots },
 	{ id: "bun", commands: ["bun", "bunx"], roots: bunRoots },
 	{ id: "go", commands: ["go"], roots: goRoots },
-	{ id: "maven", commands: ["mvn"], wrappers: ["mvnw", "mvnw.cmd"], roots: mavenRoots },
-	{ id: "gradle", commands: ["gradle"], wrappers: ["gradlew", "gradlew.bat"], roots: gradleRoots },
+	{ id: "maven", commands: ["mvn"], wrappers: ["mvnw"], roots: mavenRoots },
+	{ id: "gradle", commands: ["gradle"], wrappers: ["gradlew"], roots: gradleRoots },
 	{ id: "vcpkg", commands: ["vcpkg"], roots: vcpkgRoots },
 	{
 		id: "playwright",
 		commands: ["playwright", "playwright-cli"],
 		wrappers: [
 			"node_modules/.bin/playwright",
-			"node_modules/.bin/playwright.cmd",
-			"node_modules/.bin/playwright.ps1",
 			"node_modules/.bin/playwright-cli",
-			"node_modules/.bin/playwright-cli.cmd",
-			"node_modules/.bin/playwright-cli.ps1",
 			".venv/bin/playwright",
 			"venv/bin/playwright",
-			".venv/Scripts/playwright.exe",
-			"venv/Scripts/playwright.exe",
 		],
 		roots: playwrightRoots,
 	},

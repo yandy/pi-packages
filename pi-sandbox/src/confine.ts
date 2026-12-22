@@ -10,8 +10,7 @@ import {
 	type SelectedRunner,
 } from "./backends";
 import { discoverGpuDevices } from "./gpu";
-import type { Host } from "./host";
-import { canonicalPath, canonicalRoots, type ConfinedSandboxMode, type SandboxMode } from "./policy";
+import { canonicalPath, canonicalRoots, type ConfinedSandboxMode } from "./policy";
 import { projectConfigDir, ProtectedRootUnsafeError } from "./protected";
 
 export type { RunnerFailureRule };
@@ -33,18 +32,6 @@ export class SandboxUnavailableError extends Error {
 				: `SANDBOX_UNAVAILABLE (${mode}): no usable sandbox runner on this host; the command was NOT executed. Install bwrap (Linux) or set mode "danger-full-access" explicitly to run unsandboxed.`,
 		);
 		this.name = "SandboxUnavailableError";
-	}
-}
-
-/**
- * 被宿主拒绝的 shell 在任何受限模式下都不执行，绝不 spawn（Windows 受限模式只支持 pwsh，Ruling 2）。
- * @param shell - 待执行的 shell 名（`"bash"` / `"powershell"`）。
- * @param host - 宿主适配器（注入点）。
- * @param mode - 本次调用解析出的生效模式。
- */
-export function assertShellAllowed(shell: string, host: Host, mode: SandboxMode): void {
-	if (host.refusedShells.some((refused) => refused === shell) && mode !== "danger-full-access") {
-		throw host.unsupportedShellError(shell);
 	}
 }
 

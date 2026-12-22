@@ -3,8 +3,8 @@
 	"publishConfig": {
 		"access": "public"
 	},
-	"version": "2.1.0",
-	"description": "pi coding-agent extension: process-level sandbox (bwrap / landlock / seatbelt / windows-acl) — workspace writable, everything else readable, fail-closed",
+	"version": "2.1.2",
+	"description": "pi coding-agent extension: process-level sandbox (bwrap / landlock / seatbelt) — workspace writable, everything else readable, fail-closed",
 	"license": "MIT",
 	"repository": {
 		"type": "git",
@@ -12,13 +12,15 @@
 		"directory": "pi-sandbox"
 	},
 	"type": "module",
+	"os": [
+		"!win32"
+	],
 	"keywords": [
 		"pi-package"
 	],
 	"files": [
 		"index.ts",
-		"src/",
-		"resources/"
+		"src/"
 	],
 	"bundleDependencies": [
 		"@yandy0725/pi-shared"
@@ -50,7 +52,6 @@
 		"vitest": "catalog:"
 	},
 	"dependencies": {
-		"@deepseek-ai/node-addon-system": "^0.1.2",
-		"koffi": "^3.5.0"
+		"@deepseek-ai/node-addon-system": "^0.1.2"
 	}
 }

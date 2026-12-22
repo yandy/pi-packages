@@ -4,14 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-	assertShellAllowed,
 	classifyDenial,
 	classifyRunnerFailure,
 	confine,
 	SandboxUnavailableError,
 } from "../../src/confine";
 import { backendFor } from "../../src/backends";
-import { UnsupportedWindowsShellError, hostFor } from "../../src/host";
 
 const noGpuDevices = () => [] as const;
 const hooks = { launcherPath: () => "/opt/landlock-run", discoverGpuDevices: noGpuDevices };
@@ -105,23 +103,15 @@ describe("confine", () => {
 		]);
 	});
 
-	it("does not discover GPU devices for seatbelt or windows-acl", () => {
+	it("does not discover GPU devices for seatbelt", () => {
 		const discoverGpuDevices = vi.fn(() => ["/dev/nvidia0"]);
 		const seatbelt = confine(["true"], "read-only", "/ws", { tempRoot: TEMP,
 			selected: { runner: "seatbelt", enforcement: "full" },
 			hooks: { discoverGpuDevices, seatbeltExec: "/usr/bin/sbx" },
 		});
-		const windows = confine(["true"], "read-only", "C:\\work\\demo", { tempRoot: TEMP,
-			selected: { runner: "windows-acl", enforcement: "partial" },
-			hooks: {
-				discoverGpuDevices,
-				windowsAclRung: () => ({ node: "C:\\node.exe", runner: "C:\\runner.js" }),
-			},
-		});
 
 		expect(discoverGpuDevices).not.toHaveBeenCalled();
 		expect(seatbelt.argv).not.toContain("/dev/nvidia0");
-		expect(windows.argv).not.toContain("/dev/nvidia0");
 	});
 });
 
@@ -150,107 +140,7 @@ describe("classifyRunnerFailure", () => {
 	});
 });
 
-describe("windows-acl dialect", () => {
-	it("classifies the four Windows denial dialects case-insensitively", () => {
-		const signatures = backendFor("windows-acl").denialSignatures;
-		expect(signatures).toEqual(["access is denied", "access to the path", "permission denied", "operation not permitted"]);
-		for (const text of [
-			"Access is denied.",
-			"Access to the path 'C:\\other\\x.txt' is denied.",
-			"rm: cannot remove '/c/tmp/x': Permission denied",
-			"EPERM: operation not permitted, unlink 'C:\\x'",
-		]) {
-			expect(classifyDenial(1, text, signatures)).toBe(true);
-		}
-		expect(classifyDenial(1, "command not found", signatures)).toBe(false);
-		expect(classifyDenial(0, "Access is denied.", signatures)).toBe(false);
-	});
-
-	it("treats exit 127 plus the runner signature as a runner failure (and nothing else)", () => {
-		const rules = backendFor("windows-acl").failureRules;
-		expect(classifyRunnerFailure(127, "windows-acl-run: --temp is not an existing directory: C:\\nope", rules)).toMatch(/--temp is not an existing directory/);
-		// 已知取舍：受限命令自身 exit 127 且恰好打印签名也会命中（Review Focus #3）
-		expect(classifyRunnerFailure(127, "windows-acl-run: Access is denied.", rules)).toBeDefined();
-		// 但 exit 非 127 时绝不判为 runner 失败（命令真的跑过）
-		expect(classifyRunnerFailure(1, "windows-acl-run: Access is denied.", rules)).toBeUndefined();
-		expect(classifyRunnerFailure(127, "Access is denied.", rules)).toBeUndefined();
-	});
-
-	it("wraps the win32 runner argv with the resolved rung", () => {
-		const confined = confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
-			hooks: {
-				platform: "win32",
-				windowsAclRung: () => ({ node: "C:\\node.exe", runner: "C:\\pkg\\src\\win32\\runner.js" }),
-			},
-		});
-		expect(confined.argv.slice(0, 4)).toEqual(["C:\\node.exe", "C:\\pkg\\src\\win32\\runner.js", "--workspace", "C:\\work\\demo"]);
-		expect(confined.argv[confined.argv.indexOf("--temp") + 1]).toBe(TEMP);
-		expect(confined.argv).toContain("--mode");
-		expect(confined.argv.slice(-4)).toEqual(["--", "pwsh.exe", "-Command", "echo hi"]);
-		expect(confined.enforcement).toBe("partial");
-		// 显式字面量：锁定方言内容与顺序，以及 127 exit 门控（不能只跟导出表互等，否则缺键时 undefined===undefined 假阳性）
-		expect(confined.denialSignatures).toEqual(["access is denied", "access to the path", "permission denied", "operation not permitted"]);
-		expect(confined.runnerFailureRules).toEqual([{ allowedExitCodes: [127], fatalSignatures: ["windows-acl-run: "] }]);
-		expect(confined.denialSignatures).toEqual(backendFor("windows-acl").denialSignatures);
-		expect(confined.runnerFailureRules).toEqual(backendFor("windows-acl").failureRules);
-	});
-
-	it("resolves the rung exactly once and never consults it a second time", () => {
-		let rungCalls = 0;
-		const confined = confine(["true"], "read-only", "C:\\work\\demo", { tempRoot: TEMP,
-			selected: { runner: "windows-acl", enforcement: "partial" },
-			hooks: {
-				// 第二次解析才失败：确认 confine 只解析一次，argv 前缀沿用首次解析的结论
-				windowsAclRung: () => {
-					rungCalls += 1;
-					return rungCalls === 1 ? { node: "C:\\node.exe", runner: "C:\\runner.js" } : undefined;
-				},
-			},
-		});
-		expect(rungCalls).toBe(1);
-		expect(confined.argv.slice(0, 2)).toEqual(["C:\\node.exe", "C:\\runner.js"]);
-	});
-
-	it("fails closed when the win32 rung cannot be resolved", () => {
-		// 全局 runner 缓存此时已选中 windows-acl，因此下面走的是 confine 自己的 fail-closed 守卫
-		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
-			hooks: { platform: "win32", windowsAclRung: () => undefined },
-		})).toThrowError(/SANDBOX_UNAVAILABLE/);
-		// 显式注入 selected：不依赖缓存与 selectRunner 路径，确定性地锁定错误类型与 detail
-		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
-			selected: { runner: "windows-acl", enforcement: "partial" },
-			hooks: { windowsAclRung: () => undefined },
-		})).toThrowError(SandboxUnavailableError);
-		expect(() => confine(["pwsh.exe", "-Command", "echo hi"], "workspace-write", "C:\\work\\demo", { tempRoot: TEMP,
-			selected: { runner: "windows-acl", enforcement: "partial" },
-			hooks: { windowsAclRung: () => undefined },
-		})).toThrowError(/win32 runner is not resolvable/);
-	});
-
-	it("documents the bash refusal without a defaultTools snippet", () => {
-		// win32 工具接线：`defaultTools` 去不掉扩展注册的工具，也不再需要配置——文案只给有效指引：
-		// 用 powershell、bash 保持 fail-closed、danger-full-access 是唯一显式逃生门。
-		const error = new UnsupportedWindowsShellError("bash");
-		expect(error.message).toContain('[sandbox: bash is not supported on Windows]');
-		expect(error.message).toContain("the command was NOT executed");
-		expect(error.message).toContain("powershell tool only");
-		expect(error.message).toContain("fail-closed");
-		expect(error.message).toContain(
-			"pi-sandbox confines Windows commands through the powershell tool only; use the powershell tool instead of bash — the command was NOT executed.",
-		);
-		expect(error.message).toContain("danger-full-access");
-		expect(error.message).not.toContain("-bash");
-		expect(error.message).not.toContain("defaultTools");
-	});
-
-	it("refuses bash on win32 confined modes and nothing else", () => {
-		expect(() => assertShellAllowed("bash", hostFor("win32"), "workspace-write")).toThrowError(UnsupportedWindowsShellError);
-		expect(() => assertShellAllowed("bash", hostFor("win32"), "read-only")).toThrowError(UnsupportedWindowsShellError);
-		expect(() => assertShellAllowed("bash", hostFor("win32"), "danger-full-access")).not.toThrow();
-		expect(() => assertShellAllowed("bash", hostFor("linux"), "workspace-write")).not.toThrow();
-		expect(() => assertShellAllowed("powershell", hostFor("win32"), "read-only")).not.toThrow();
-	});
-});
+;
 
 describe("classifyDenial", () => {
 	it("case-insensitive substring match on nonzero exit", () => {

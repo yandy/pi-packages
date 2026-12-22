@@ -23,7 +23,7 @@ English | [中文](./README.zh.md)
 
 ### pi-sandbox — a process-level sandbox
 
-Model-issued `bash` / `write` / `edit` get process-level limits, with the runner chosen per platform: bwrap on Linux with a landlock fallback, the built-in seatbelt on macOS, a restricted token plus Low integrity label on Windows. The default mode, `workspace-write`, keeps the workspace, `/tmp` and any directories you explicitly grant writable and everything else on the host read-only; where no runner is available it **refuses to run** rather than silently falling back to an unrestricted shell.
+Model-issued `bash` / `write` / `edit` get process-level limits: bwrap on Linux with a landlock fallback and the built-in seatbelt on macOS. Windows is unsupported and blocked from installation through npm's `os` field; older 2.x releases stay inactive with a warning. The default mode, `workspace-write`, keeps the workspace, the session temp dir and any directories you explicitly grant writable and everything else on the host read-only; where no runner is available it **refuses to run** rather than silently falling back to an unrestricted shell.
 
 Paths stay transparent — no change to your project or your toolchain commands, and none of the container overhead (path mapping, image maintenance, startup latency). Escalation is denial-first: the model cannot pre-emptively attach escalation fields, approval only pops after a real denial of the same kind in this session, and `Deny` accepts an optional reason that is passed back so the model learns why instead of rephrasing and retrying. `/permission` switches between three modes for the whole process, parent and every sub-agent together.
 

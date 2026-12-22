@@ -19,7 +19,7 @@ export type SpawnFn = (program: string, args: readonly string[], options: SpawnO
 export interface ShellOpsOptions extends ConfineOptions {
 	mode: SandboxMode;
 	workspaceRoot: string;
-	/** 把原始命令翻译成 shell 的 argv（bash: `["bash","-c",command]`；pwsh 见 powershell-ops）。 */
+	/** 把原始命令翻译成 shell 的 argv（bash: `["bash","-c",command]`）。 */
 	shell: (command: string) => readonly string[];
 	/** 宿主适配器注入点（缺省 detectHost()）：决定 kill 策略与 spawn 选项（detached）。 */
 	host?: Host;
@@ -27,25 +27,15 @@ export interface ShellOpsOptions extends ConfineOptions {
 	spawnFn?: SpawnFn;
 	/** 沙箱拒绝（classifyDenial 命中）时的记账回调：denial-first 门禁据此放行一次提权重试。 */
 	onDenial?: () => void;
-	/**
-	 * 受限模式（非 danger-full-access）的前置守卫（同步）：抛错即 reject 且不 spawn。
-	 * 在 danger-full-access 早退之后、confine 之前调用；该模式不经过 guard。
-	 */
-	guard?: (mode: SandboxMode) => void;
-	/**
-	 * cwd 不存在时报错的第二行；缺省保持 bash 文案逐字不变（bash-ops 的既有断言依赖它），
-	 * pwsh 经 powershell-ops 传入 PowerShell 文案。
-	 */
-	cwdErrorMessage?: string;
 }
 
 /** stderr 分类窗口：只保留尾部 8KB（拒绝/失败信息总在末尾附近）。 */
 const STDERR_TAIL_BYTES = 8192;
 
 /**
- * 受限 shell 的公共执行路径（spec §2）：shell 翻译 argv → guard（受限模式）→ confine →
- * 本地 spawn，路径透明（cwd 用宿主路径原样）；流式输出并分类 runner failure / denial，
- * 守住 timeout/abort 契约。timeout 单位为秒（pi 约定）。bash 与 pwsh 共用本工厂。
+ * bash 的公共执行路径（spec §2）：shell 翻译 argv → confine → 本地 spawn，路径透明
+ * （cwd 用宿主路径原样）；流式输出并分类 runner failure / denial，守住 timeout/abort 契约。
+ * timeout 单位为秒（pi 约定）。
  *
  * 子进程 env 在三档模式下都把 TMPDIR / TMP / TEMP 指向会话 temp 根（spec 2026-12-02 §5）：
  * 受限命令的临时文件落到每会话一个的私有目录而不是宿主 temp；`danger-full-access`（含提权重试）
@@ -59,9 +49,7 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 			try {
 				await fsAccess(cwd, constants.F_OK);
 			} catch {
-				throw new Error(
-					`Working directory does not exist: ${cwd}\n${opts.cwdErrorMessage ?? "Cannot execute bash commands."}`,
-				);
+				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`);
 			}
 			return new Promise<{ exitCode: number | null }>((resolve, reject) => {
 				if (execOpts.signal?.aborted) {
@@ -84,14 +72,11 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 					if (opts.mode === "danger-full-access") {
 						argv = rawArgv;
 					} else {
-						// win32 bash 拒绝（Ruling 2）等前置守卫：必须在 danger-full-access 早退之后，
-						// 抛错即 fail-closed（不 spawn）。
-						opts.guard?.(opts.mode);
 						confined = confine(rawArgv, opts.mode as ConfinedSandboxMode, opts.workspaceRoot, opts);
 						argv = confined.argv;
 					}
 				} catch (err) {
-					reject(err); // SandboxUnavailableError / UnsupportedWindowsShellError：fail-closed，未 spawn
+					reject(err); // SandboxUnavailableError：fail-closed，未 spawn
 					return;
 				}
 
@@ -100,8 +85,7 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 					cwd,
 					env,
 					stdio: ["ignore", "pipe", "pipe"],
-					detached: host.spawnDetached, // I3：独立进程组，使 killTree 能连带孙进程一起杀；win32 无进程组
-					windowsHide: true, // win32：不弹控制台窗口
+					detached: host.spawnDetached, // I3：独立进程组，使 killTree 能连带孙进程一起杀
 				});
 
 				let stderrTail = "";

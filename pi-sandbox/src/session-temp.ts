@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 // 本模块会被 node:worker_threads 以 Node 原生类型剥离直接加载（tests/unit/session-temp.test.ts 的并发用例），
-// 纯 Node 的 ESM 解析不做扩展名推断：相对导入必须带扩展名，与 src/win32/*.js 的约束相同。
+// 纯 Node 的 ESM 解析不做扩展名推断：相对导入必须带扩展名。
 import { detectHost, hostFor } from "./host.ts";
 
 /**
@@ -26,7 +26,6 @@ import { detectHost, hostFor } from "./host.ts";
  *
  * 布局（spec §3）：
  *   <os.tmpdir()>/pi-sandbox-<uid>/<key>/   POSIX（/tmp 多用户共享，固定名会被首个用户独占或被抢占）
- *   <os.tmpdir()>/pi-sandbox/<key>/         win32（%TEMP% 已是每用户目录）
  *   <基目录>/.<key>.pid                     存活标记，位于会话目录**之外**——会话目录对受限命令可写，
  *                                            标记放在里面会被 `find $TMPDIR -delete` 一类命令删掉。
  */

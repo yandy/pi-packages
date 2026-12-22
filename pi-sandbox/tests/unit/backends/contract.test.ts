@@ -31,7 +31,7 @@ const isSingleLine = (text: string) => text.length > 0 && !/[\r\n]/u.test(text);
 describe.each(BACKEND_CASES)("backend contract: %s", (_name, backend) => {
 	it("confine composes the backend prefix, '--' and the command, and carries its dialect and failure rules", () => {
 		// 经真实的 confine 编排断言，而不是自己拼接 '--'：编排回归（漏拼、错序、读错字段）必须在这里变红。
-		const hooks: BackendHooks = { discoverGpuDevices: () => [], windowsAclRung: () => ({ node: "node", runner: "runner.js" }) };
+		const hooks: BackendHooks = { discoverGpuDevices: () => [] };
 		const opts =
 			backend === CUSTOM
 				? { tempRoot: TEMP, runnerCommand: ["myrunner"], runnerFailureSignatures: ["myrunner: "], hooks }

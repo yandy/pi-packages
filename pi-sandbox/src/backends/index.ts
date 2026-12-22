@@ -3,13 +3,12 @@ import { bwrapBackend } from "./bwrap";
 import { landlockBackend } from "./landlock";
 import { seatbeltBackend } from "./seatbelt";
 import type { BackendHooks, PlatformBackend, RunnerKind, SandboxBackend, SelectedRunner } from "./types";
-import { windowsAclBackend } from "./windows-acl";
 
 export * from "./types";
 export { customRunnerBackend, type CustomRunnerConfig } from "./custom";
 
 /** 全部后端，顺序即平台链上的探测顺序。 */
-export const BACKENDS: readonly PlatformBackend[] = [bwrapBackend, landlockBackend, seatbeltBackend, windowsAclBackend];
+export const BACKENDS: readonly PlatformBackend[] = [bwrapBackend, landlockBackend, seatbeltBackend];
 
 /** 某个平台的候选链；没有任何后端声明的平台得到空链，选型结果为 unavailable。 */
 export function chainFor(platform: NodeJS.Platform): readonly PlatformBackend[] {

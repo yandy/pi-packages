@@ -16,24 +16,22 @@ import { resetRunnerCache, skillPathsFor } from "../../src/backends";
 import { type Host, hostFor } from "../../src/host";
 import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
 
-/**
- * 注册面：win32 上本包额外覆盖注册受限的 powershell（判据是宿主适配器的 registerPowerShellTool，
- * 见 src/tools.ts 与 index.ts 的 `tools.powershell !== undefined`），其余平台只有三个基础工具。
- * 默认导出按运行中的宿主装配，所以期望值同样按运行中的宿主推导。
- * 名字已按字母序排好，可直接与 tools.sort() 做精确清单比对。
- */
+// 通用扩展用例默认使用 Linux host；真实文件系统用例通过 activeHost() 切到当前 OS 的路径语义。
+// 不改写 process.platform：路径语义与平台策略都来自 host 适配器。
+const hostMockState = vi.hoisted(() => ({ platform: "linux" as NodeJS.Platform }));
+vi.mock("../../src/host", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../src/host")>();
+	return { ...actual, detectHost: () => actual.hostFor(hostMockState.platform) };
+});
+
+/** 注册面：bash / edit / write 三个基础工具，名字按字母序排列。 */
 function registeredToolNames(): string[] {
-	return process.platform === "win32"
-		? ["bash", "edit", "powershell", "write"]
-		: ["bash", "edit", "write"];
+	return ["bash", "edit", "write"];
 }
 
-/**
- * 命令注册面：win32 上多一条 `/sandbox-release`（由 windows-acl 后端定义的 contribute 注册）。
- * 与 `registeredToolNames()` 同理按运行中的宿主推导；注册顺序固定为 /permission 在前。
- */
+/** 命令注册面：注册顺序固定为 /permission 在前。 */
 function registeredCommandNames(): string[] {
-	return process.platform === "win32" ? ["permission", "sandbox-release"] : ["permission"];
+	return ["permission"];
 }
 
 let dir: string;
@@ -58,6 +56,7 @@ function patchSandboxSettings(patch: Record<string, unknown>) {
 }
 
 beforeEach(() => {
+	hostMockState.platform = "linux";
 	dir = mkdtempSync(join(tmpdir(), "idx-"));
 	sandboxSettings = {};
 	mkdirSync(join(dir, "agent"), { recursive: true });
@@ -146,6 +145,12 @@ function makeFakePi() {
 	return { fakePi, tools, definitions, commands, commandHandlers, hooks, channels };
 }
 
+/** 真实文件系统用例：使用当前 OS 的路径语义，并绕过仅针对 win32 空实现的 gate。 */
+function activeHost(): Host {
+	hostMockState.platform = process.platform;
+	return { ...hostFor(process.platform), supported: true };
+}
+
 async function readPermissionStatus(
 	cwd: string,
 	sessionManager?: { getSessionId(): string },
@@ -153,6 +158,9 @@ async function readPermissionStatus(
 	projectTrusted?: boolean,
 ): Promise<string> {
 	const { fakePi, commandHandlers } = makeFakePi();
+	// 某些用例在 vi.resetModules() 之后运行：静态导入的 resetSandboxConfigCache 可能属于旧模块实例。
+	// 在当前模块 generation 里再重置一次，保证状态行读到本用例刚写入的 settings。
+	(await import("../../src/config")).resetSandboxConfigCache();
 	const activate = (await import("../../index")).createSandboxExtension;
 	activate(fakePi as never, host === undefined ? {} : { host });
 	const notify = vi.fn();
@@ -170,7 +178,7 @@ function parentCtx(sessionId: string, hasUI = true) {
 }
 
 describe("extension activate", () => {
-	it("registers the sandboxed bash/write/edit tools (plus win32-only powershell), the /permission command and the lifecycle hooks, no flags", async () => {
+	it("registers the sandboxed bash/write/edit tools, the /permission command and the lifecycle hooks, no flags", async () => {
 		const { fakePi, tools, commands, hooks, channels } = makeFakePi();
 		const activate = (await import("../../index")).default;
 		activate(fakePi as never);
@@ -275,16 +283,16 @@ describe("extension activate", () => {
 	});
 
 	it("/permission names the unsupported runner and does not claim shell protection", async () => {
-		const project = join(dir, "windows-project");
+		const project = join(dir, "unsupported-project");
 		mkdirSync(join(project, CONFIG_DIR_NAME), { recursive: true });
 		writeFileSync(
 			join(project, CONFIG_DIR_NAME, "settings.json"),
 			JSON.stringify({ extensionSettings: { "pi-sandbox": { mode: "danger-full-access" } } }),
 		);
 
-		const status = await readPermissionStatus(project, undefined, hostFor("win32"), true);
+		const status = await readPermissionStatus(project, undefined, hostFor("freebsd"), true);
 
-		expect(status).toMatch(/project config: ignored \((windows-acl|unavailable) cannot protect/u);
+		expect(status).toMatch(/project config: ignored \(unavailable cannot protect/u);
 		expect(status).toContain("NOT enforced by confined shell");
 		expect(status).toContain("write/edit: denied");
 	});
@@ -312,6 +320,84 @@ describe("extension activate", () => {
 	});
 });
 
+describe("unsupported Windows host", () => {
+	it("stays inactive and warns through UI without registering tools, commands, or child-event subscriptions", async () => {
+		vi.resetModules();
+		const { fakePi, tools, commands, hooks, channels } = makeFakePi();
+		const create = (await import("../../index")).createSandboxExtension;
+		create(fakePi as never, { host: hostFor("win32") });
+
+		expect(tools).toEqual([]);
+		expect(commands).toEqual([]);
+		expect(channels).toEqual({});
+		expect(Object.keys(hooks)).toEqual(["session_start"]);
+
+		const notify = vi.fn();
+		hooks.session_start({}, { hasUI: true, mode: "tui", ui: { notify } });
+		hooks.session_start({}, { hasUI: true, mode: "tui", ui: { notify } });
+		expect(notify).toHaveBeenCalledTimes(1);
+		expect(notify.mock.calls[0]?.[1]).toBe("warning");
+		expect(String(notify.mock.calls[0]?.[0])).toContain("pi-sandbox is inactive on Windows");
+		expect(String(notify.mock.calls[0]?.[0])).toContain("NOT confined");
+	});
+
+	it("falls back to stderr for print/json once, stays silent for later no-UI sessions, and survives a stale ctx", async () => {
+		vi.resetModules();
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const { fakePi, hooks } = makeFakePi();
+			const create = (await import("../../index")).createSandboxExtension;
+			create(fakePi as never, { host: hostFor("win32") });
+
+			hooks.session_start({}, { hasUI: false, mode: "print" });
+			hooks.session_start({}, { hasUI: false, mode: "print" });
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(String(warn.mock.calls[0]?.[0])).toContain("pi-sandbox is inactive on Windows");
+
+			const stale = {
+				get hasUI(): boolean {
+					throw new Error("stale ctx");
+				},
+				get mode(): string {
+					throw new Error("stale ctx");
+				},
+			};
+			expect(() => hooks.session_start({}, stale)).not.toThrow();
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it("does not consume the warning on silent child sessions or a stale ctx", async () => {
+		vi.resetModules();
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const { fakePi, hooks } = makeFakePi();
+			const create = (await import("../../index")).createSandboxExtension;
+			create(fakePi as never, { host: hostFor("win32") });
+
+			hooks.session_start({}, { hasUI: false, mode: "rpc" });
+			expect(warn).not.toHaveBeenCalled();
+
+			const stale = {
+				get hasUI(): boolean {
+					throw new Error("stale ctx");
+				},
+				get mode(): string {
+					throw new Error("stale ctx");
+				},
+			};
+			expect(() => hooks.session_start({}, stale)).not.toThrow();
+
+			const notify = vi.fn();
+			hooks.session_start({}, { hasUI: true, mode: "tui", ui: { notify } });
+			expect(notify).toHaveBeenCalledTimes(1);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+});
+
 describe("tool storage status", () => {
 	let project: string;
 	let home: string;
@@ -333,7 +419,7 @@ describe("tool storage status", () => {
 		writeFileSync(join(bin, "uv"), "");
 		chmodSync(join(bin, "uv"), 0o755);
 		vi.stubEnv("PATH", bin);
-		const status = await readPermissionStatus(project);
+		const status = await readPermissionStatus(project, undefined, activeHost());
 		expect(status).toContain("tool storage: auto (uv)");
 		expect(existsSync(join(home, ".cache", "uv"))).toBe(false);
 		expect(existsSync(join(home, ".local", "share", "uv", "python"))).toBe(false);
@@ -352,7 +438,7 @@ describe("tool storage status", () => {
 		writeFileSync(join(bin, "uv"), "");
 		chmodSync(join(bin, "uv"), 0o755);
 		vi.stubEnv("PATH", bin);
-		const status = await readPermissionStatus(project);
+		const status = await readPermissionStatus(project, undefined, activeHost());
 		expect(status).toContain("tool storage: off");
 		expect(status).not.toContain("auto (uv)");
 		expect(existsSync(join(home, ".cache", "uv"))).toBe(false);
@@ -364,44 +450,12 @@ describe("tool storage status", () => {
 			runnerCommand: ["runner"],
 			runnerFailureSignatures: ["runner: "],
 		});
-		expect(await readPermissionStatus(project)).toContain("tool storage: auto (none detected) (inactive: read-only)");
+		expect(await readPermissionStatus(project, undefined, activeHost())).toContain(
+			"tool storage: auto (none detected) (inactive: read-only)",
+		);
 	});
 
-	it("win32 without a custom runner: tool storage is reported as not granted and nothing is detected", async () => {
-		writeSandboxSettings({ toolStorage: true });
-		writeFileSync(join(bin, "uv"), "");
-		chmodSync(join(bin, "uv"), 0o755);
-		vi.stubEnv("PATH", bin);
-		const { fakePi, commandHandlers } = makeFakePi();
-		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never, { host: hostFor("win32") });
-		const notify = vi.fn();
-		await commandHandlers.permission.handler("", { ui: { notify }, cwd: project });
-		expect(String(notify.mock.calls[0]?.[0])).toContain("tool storage: not granted on Windows (inactive: danger-full-access)");
-		expect(String(notify.mock.calls[0]?.[0])).not.toContain("auto (uv)");
-	});
-
-	it("win32 without a custom runner: extra writable dirs are file-tools-only in workspace-write", async () => {
-		const extra = mkdtempSync(join(tmpdir(), "permission-extra-"));
-		try {
-			writeSandboxSettings({ mode: "workspace-write", extraWritableDirs: [extra] });
-			vi.resetModules();
-			const { fakePi, commandHandlers } = makeFakePi();
-			(await import("../../index")).createSandboxExtension(fakePi as never, { host: hostFor("win32") });
-			const notify = vi.fn();
-			await commandHandlers.permission.handler("", { ui: { notify }, cwd: project });
-			const text = String(notify.mock.calls[0]?.[0]);
-			expect(text).toContain(
-				`extra writable: ${realpathSync.native(extra)} (file tools only on Windows — confined commands are denied)`,
-			);
-			expect(text).toContain("tool storage: not granted on Windows");
-			expect(text).not.toContain("(inactive");
-		} finally {
-			rmSync(extra, { recursive: true, force: true });
-		}
-	});
-
-	it("win32 with a custom runner keeps the auto line", async () => {
+	it("a custom runner keeps the auto line", async () => {
 		vi.resetModules();
 		writeSandboxSettings({
 			toolStorage: true,
@@ -411,11 +465,9 @@ describe("tool storage status", () => {
 		writeFileSync(join(bin, "uv"), "");
 		chmodSync(join(bin, "uv"), 0o755);
 		vi.stubEnv("PATH", bin);
-		// 只钉分支：自定义 runner 走 `auto (…)` 而不是 `not granted on Windows`。
-		// 不断言 profile 名：内置工具存储的探测按运行中的宿主解析真实文件，注入的宿主只决定后端归属。
-		const text = await readPermissionStatus(project, undefined, hostFor("win32"));
+		// 自定义 runner 走通用的 `auto (…)` 状态行。
+		const text = await readPermissionStatus(project, undefined, hostFor("linux"));
 		expect(text).toContain("tool storage: auto (");
-		expect(text).not.toContain("tool storage: not granted on Windows");
 	});
 });
 
@@ -566,149 +618,7 @@ describe("escalation approval forwarding wiring (spec 2026-09-30 §4.5)", () => 
 	});
 });
 
-/** T15：技能平台门控（Ruling 9）与 /permission 的 PowerShell 状态行（Ruling 8）。 */
-describe("T15: 平台门控与 PowerShell 状态行（Ruling 8/9）", () => {
-	/** 带 getActiveTools 的假 pi；传函数可模拟取值抛错（陈旧 ctx）。 */
-	function makeFakePiWithActiveTools(active: string[] | (() => string[])) {
-		const made = makeFakePi();
-		(made.fakePi as unknown as { getActiveTools: () => string[] }).getActiveTools =
-			typeof active === "function" ? active : () => active;
-		return made;
-	}
-
-	it("contributes the ACL skill path only on win32", async () => {
-		const handlers: Record<string, Array<(event: unknown, ctx: unknown) => unknown>> = {};
-		const fakePi = { on: (name: string, handler: never) => { (handlers[name] ??= []).push(handler); return () => {}; }, registerTool: () => {}, registerCommand: () => {}, events: { on: () => () => {} } };
-		(await import("../../index")).createSandboxExtension(fakePi as never, { host: hostFor("win32") });
-		const discovery = handlers.resources_discover?.[0];
-		expect(discovery).toBeDefined();
-		await expect(Promise.resolve(discovery?.({ type: "resources_discover", cwd: process.cwd(), reason: "startup" }, {}))).resolves.toEqual({
-			skillPaths: skillPathsFor("win32"),
-		});
-		// 技能目录在装配时按宿主确定：按 linux 宿主再次装配后，新注册的发现处理器不追加任何技能目录。
-		(await import("../../index")).createSandboxExtension(fakePi as never, { host: hostFor("linux") });
-		const linuxDiscovery = handlers.resources_discover?.at(-1);
-		await expect(Promise.resolve(linuxDiscovery?.({ type: "resources_discover", cwd: process.cwd(), reason: "reload" }, {}))).resolves.toEqual({ skillPaths: [] });
-	});
-
-	it("an injected host reaches the tool wiring: win32 hides bash and registers powershell, linux does neither", async () => {
-		// 注入的宿主必须贯穿到 createSandboxTools，否则 /permission 报告的平台与实际装配的工具面不一致。
-		const windows = makeFakePi();
-		(await import("../../index")).createSandboxExtension(windows.fakePi as never, { host: hostFor("win32") });
-		expect((windows.definitions.bash as { exposure?: string }).exposure).toBe("hidden");
-		expect(windows.tools).toContain("powershell");
-		const linux = makeFakePi();
-		(await import("../../index")).createSandboxExtension(linux.fakePi as never, { host: hostFor("linux") });
-		expect(Object.prototype.hasOwnProperty.call(linux.definitions.bash, "exposure")).toBe(false);
-		expect(linux.tools).not.toContain("powershell");
-	});
-
-	it("registers the powershell tool only when createSandboxTools provides one", async () => {
-		// 这里 mock 掉 ../src/tools 的返回值，只钉 index.ts 的 `!== undefined` 门控本身，
-		// 不把 win32 builder 与平台装配耦合进这个注册门控用例。
-		// （缺省分支由本文件首个用例的 tools 精确集合覆盖：undefined 必须跳过注册而不是注册 undefined。）
-		vi.doMock("../../src/tools", () => ({
-			createSandboxTools: () => ({
-				bash: { name: "bash" },
-				write: { name: "write" },
-				edit: { name: "edit" },
-				powershell: { name: "powershell" },
-			}),
-		}));
-		vi.resetModules();
-		try {
-			const { fakePi, tools } = makeFakePi();
-			const activate = (await import("../../index")).default;
-			activate(fakePi as never);
-			expect(tools.sort()).toEqual(["bash", "edit", "powershell", "write"]);
-		} finally {
-			vi.doUnmock("../../src/tools");
-			vi.resetModules();
-		}
-	});
-
-	it("/permission 状态行在 win32 且 pwsh 未激活时标注 not activated（Ruling 8）", async () => {
-		const { fakePi, commandHandlers } = makeFakePiWithActiveTools(["bash"]);
-		// T15 修订：override 必须设在 resetModules 后重取的单例上（bypassed 分支：不触发 runner 探测）
-		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never, { host: hostFor("win32") });
-		const notify = vi.fn();
-					await commandHandlers.permission.handler("", { ui: { notify } });
-		expect(notify).toHaveBeenCalledTimes(1);
-		const text = String(notify.mock.calls[0]?.[0]);
-		expect(text).toContain("sandbox mode: danger-full-access (/permission override)"); // 隔离生效：status 确实读到本用例设的 override
-		expect(text).toContain("shell: powershell only (not activated)");
-	});
-
-	it("/permission 状态行在 win32 且 pwsh 已激活时只注明 shell 方言", async () => {
-		const { fakePi, commandHandlers } = makeFakePiWithActiveTools(["bash", "powershell"]);
-		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never, { host: hostFor("win32") });
-		const notify = vi.fn();
-					await commandHandlers.permission.handler("", { ui: { notify } });
-		expect(notify).toHaveBeenCalledTimes(1);
-		const text = String(notify.mock.calls[0]?.[0]);
-		expect(text).toContain("sandbox mode: danger-full-access (/permission override)");
-		expect(text).toContain("shell: powershell only");
-		expect(text).not.toContain("not activated");
-	});
-
-	it("/permission 状态行在非 win32 上不含 PowerShell 行", async () => {
-		const { fakePi, commandHandlers } = makeFakePiWithActiveTools(["bash"]);
-		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never, { host: hostFor("linux") });
-		const notify = vi.fn();
-		// 平台门控：本用例断言的是**非 win32** 行为，必须钉住 platform，否则在 Windows 宿主上
-		// process.platform 会把它切到 win32 分支（状态行会带上 PowerShell 行）而假性失败。
-					await commandHandlers.permission.handler("", { ui: { notify } });
-		expect(notify).toHaveBeenCalledTimes(1);
-		const text = String(notify.mock.calls[0]?.[0]);
-		expect(text).toContain("sandbox mode: danger-full-access (/permission override)");
-		expect(text).not.toContain("shell: powershell");
-	});
-
-	it("/permission 状态行在 win32 且无法判断激活状态时标注 activation unknown（T15 修订）", async () => {
-		// 取值失败（陈旧 ctx）时无法判断激活状态，裸 "shell: powershell only" 会被读成“已启用”，
-		// 必须显式标注未知态。
-		const { fakePi, commandHandlers } = makeFakePi(); // 无 getActiveTools：读取失败，归入统一未知态
-		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never, { host: hostFor("win32") });
-		const notify = vi.fn();
-					await commandHandlers.permission.handler("", { ui: { notify } });
-		expect(notify).toHaveBeenCalledTimes(1);
-		const text = String(notify.mock.calls[0]?.[0]);
-		expect(text).toContain("sandbox mode: danger-full-access (/permission override)");
-		expect(text).toContain("shell: powershell only (activation unknown)");
-		expect(text).not.toContain("(not activated)");
-	});
-
-	it("registers /sandbox-release only on win32", async () => {
-		const made: [string, string[]][] = [];
-		for (const platform of ["win32", "linux"] as const) {
-			vi.resetModules();
-			const fake = makeFakePi();
-			(await import("../../index")).createSandboxExtension(fake.fakePi as never, { host: hostFor(platform) });
-			made.push([platform, fake.commands]);
-		}
-		expect(made).toEqual([
-			["win32", ["permission", "sandbox-release"]],
-			["linux", ["permission"]],
-		]);
-	});
-
-	it("陈旧 ctx：getActiveTools 抛错 → /permission 不抛且状态行标注 activation unknown", async () => {
-		const { fakePi, commandHandlers } = makeFakePiWithActiveTools(() => {
-			throw new Error("This extension ctx is stale after session replacement or reload.");
-		});
-		const activate = await importIndexWithDangerFullAccessOverride();
-		activate(fakePi as never, { host: hostFor("win32") });
-		const notify = vi.fn();
-					await expect(commandHandlers.permission.handler("", { ui: { notify } })).resolves.toBeUndefined();
-		expect(notify).toHaveBeenCalledTimes(1);
-		const text = String(notify.mock.calls[0]?.[0]);
-		expect(text).toContain("shell: powershell only (activation unknown)");
-	});
-});
+;
 
 /**
  * 配置告警的落点（spec 2026-11-18）：配置在 factory 顶部读取，那时没有 ctx——直接 console.warn
@@ -1079,8 +989,7 @@ describe("主动轨扣款提醒（context_with_system 注入，spec 2026-12-02�
 // spec 2026-12-02 §6/§7：会话 temp 根按需创建、session_shutdown（非 reload）删除、/permission 显示其路径。
 describe("session temp lifecycle", () => {
 	const sessionId = "01a23702-55dd-7692-bf4e-2d6b54c37213";
-	const sessionTempRoot = () =>
-		join(dir, "tmp", process.platform === "win32" ? "pi-sandbox" : `pi-sandbox-${process.getuid?.() ?? "user"}`, sessionId);
+	const sessionTempRoot = () => join(activeHost().tempBaseDir(), sessionId);
 	const toolCtx = () =>
 		({
 			hasUI: false,
@@ -1090,7 +999,7 @@ describe("session temp lifecycle", () => {
 		}) as never;
 
 	it("/permission names the session temp dir and says it is created on first use — without creating it", async () => {
-		const status = await readPermissionStatus(dir, { getSessionId: () => sessionId });
+		const status = await readPermissionStatus(dir, { getSessionId: () => sessionId }, activeHost());
 		expect(status).toContain(`\nworkspace: `);
 		expect(status).toContain(`\ntemp: ${sessionTempRoot()} (created on first use)\n`);
 		expect(readdirSync(join(dir, "tmp"))).toEqual([]); // 查询不创建基目录
@@ -1098,16 +1007,16 @@ describe("session temp lifecycle", () => {
 
 	it("the first model-issued call creates it and /permission then shows the plain path", async () => {
 		const { fakePi, definitions } = makeFakePi();
-		(await import("../../index")).default(fakePi as never);
+		(await import("../../index")).createSandboxExtension(fakePi as never, { host: activeHost() });
 		await definitions.write.execute("w-session-1", { path: join(sessionTempRoot(), "notes.txt"), content: "x" }, undefined, undefined, toolCtx());
 		expect(readFileSync(join(sessionTempRoot(), "notes.txt"), "utf-8")).toBe("x");
-		const status = await readPermissionStatus(dir, { getSessionId: () => sessionId });
+		const status = await readPermissionStatus(dir, { getSessionId: () => sessionId }, activeHost());
 		expect(status).toContain(`\ntemp: ${sessionTempRoot()}\n`);
 	});
 
 	it("session_shutdown keeps it on reload and removes it otherwise", async () => {
 		const { fakePi, hooks, definitions } = makeFakePi();
-		(await import("../../index")).default(fakePi as never);
+		(await import("../../index")).createSandboxExtension(fakePi as never, { host: activeHost() });
 		await definitions.write.execute("w-session-2", { path: join(sessionTempRoot(), "a.txt"), content: "x" }, undefined, undefined, toolCtx());
 		hooks.session_shutdown?.({ type: "session_shutdown", reason: "reload" }, {} as never);
 		expect(existsSync(join(sessionTempRoot(), "a.txt"))).toBe(true);

@@ -47,11 +47,6 @@ describe("writableRoots", () => {
 			rmSync(extra, { recursive: true, force: true });
 		}
 	});
-	it("win32: workspace and the session temp root are the only roots (spelling kept, case folded for comparison)", () => {
-		const roots = writableRoots("workspace-write", "C:\\ws", "C:\\Users\\x\\AppData\\Local\\Temp\\pi-sandbox\\s");
-		expect(roots).toHaveLength(2);
-		expect(roots.map((r) => r.toLowerCase())).toContain("c:\\ws");
-	});
 });
 
 describe("canonicalRoots", () => {

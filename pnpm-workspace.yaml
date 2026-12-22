@@ -15,7 +15,7 @@ packages:
 # 未审批的构建脚本会让安装直接失败，占位条目由 pnpm 自动写入，需逐个改成布尔值。
 allowBuilds:
   "@ast-grep/cli": false # 真二进制经平台包解析（见 pi-coding-tools/src/ast-grep/binary.ts），不需要它的 postinstall
-  koffi: true # pi-sandbox 的 Win32 FFI 与 pi-sandbox-mxc 的 Windows 卷枚举都使用 koffi，必须允许安装脚本
+  koffi: true # pi-sandbox-mxc 的 Windows 卷枚举使用 koffi，必须允许安装脚本
   node-pty: false # MXC 扩展不使用 PTY
   "@google/genai": false # 仅打印/自检类安装脚本，运行时不依赖其产物
   protobufjs: false # 仅 CLI 包装，运行时不依赖其安装脚本产物
