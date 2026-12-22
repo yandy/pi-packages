@@ -105,7 +105,6 @@ describe("端到端（包内）：子会话提权 → 父会话弹窗 → 一次
 				},
 				dispose: () => {},
 			},
-			_toolStorageRoots: [],
 		};
 		const { write } = createSandboxTools(deps);
 

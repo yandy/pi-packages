@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,6 @@ import { resetProactiveEscalationLimiterForTests } from "../../src/proactive-esc
 import { processPermissionState, type PermissionState } from "../../src/permission";
 import { resetRunnerCache, skillPathsFor } from "../../src/backends";
 import { type Host, hostFor } from "../../src/host";
-import { resetToolStoragePlanCache } from "../../src/tool-storage/detect";
 
 // 通用扩展用例默认使用 Linux host；真实文件系统用例通过 activeHost() 切到当前 OS 的路径语义。
 // 不改写 process.platform：路径语义与平台策略都来自 host 适配器。
@@ -67,7 +66,6 @@ beforeEach(() => {
 	// 会话 temp 根跟随 os.tmpdir()（spec 2026-12-02 §3）：三个变量都隔离，测试不触碰真实 temp 的 pi-sandbox-* 基目录。
 	for (const name of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(name, join(dir, "tmp"));
 	mkdirSync(join(dir, "tmp")); // 既有判例在 tmpdir() 下建夹具；pi-sandbox-* 基目录由被测代码按需创建
-	resetToolStoragePlanCache();
 	resetRunnerCache();
 	resetConfigWarningStateForTests(); // 配置告警的缓冲/出口/进程级 UI 标志都是进程状态
 });
@@ -78,7 +76,6 @@ afterEach(() => {
 	resetDenialLedgerForTests();
 	resetProactiveEscalationLimiterForTests(); // 主动提权令牌桶也是进程级单例
 	resetSandboxConfigCache();
-	resetToolStoragePlanCache();
 	resetConfigWarningStateForTests();
 	vi.unstubAllEnvs();
 	rmSync(dir, { recursive: true, force: true });
@@ -398,76 +395,17 @@ describe("unsupported Windows host", () => {
 	});
 });
 
-describe("tool storage status", () => {
-	let project: string;
-	let home: string;
-	let bin: string;
-	beforeEach(() => {
-		project = join(dir, "project");
-		home = join(dir, "home");
-		bin = join(dir, "bin");
+describe("permission status", () => {
+	it("omits tool storage while keeping the session temp line", async () => {
+		const project = join(dir, "project");
 		mkdirSync(project);
-		mkdirSync(home);
-		mkdirSync(bin);
 		writeSandboxSettings({
 			runnerCommand: ["runner"],
 			runnerFailureSignatures: ["runner: "],
 		});
-	});
-
-	it("reports auto with detected profile names without creating storage", async () => {
-		writeFileSync(join(bin, "uv"), "");
-		chmodSync(join(bin, "uv"), 0o755);
-		vi.stubEnv("PATH", bin);
-		const status = await readPermissionStatus(project, undefined, activeHost());
-		expect(status).toContain("tool storage: auto (uv)");
-		expect(existsSync(join(home, ".cache", "uv"))).toBe(false);
-		expect(existsSync(join(home, ".local", "share", "uv", "python"))).toBe(false);
-	});
-
-	it("reports none detected for an empty PATH", async () => {
-		expect(await readPermissionStatus(project)).toContain("tool storage: auto (none detected)");
-	});
-
-	it("reports off without detecting or creating storage", async () => {
-		writeSandboxSettings({
-			toolStorage: false,
-			runnerCommand: ["runner"],
-			runnerFailureSignatures: ["runner: "],
-		});
-		writeFileSync(join(bin, "uv"), "");
-		chmodSync(join(bin, "uv"), 0o755);
-		vi.stubEnv("PATH", bin);
-		const status = await readPermissionStatus(project, undefined, activeHost());
-		expect(status).toContain("tool storage: off");
-		expect(status).not.toContain("auto (uv)");
-		expect(existsSync(join(home, ".cache", "uv"))).toBe(false);
-	});
-
-	it("marks detected storage inactive outside workspace-write", async () => {
-		writeSandboxSettings({
-			mode: "read-only",
-			runnerCommand: ["runner"],
-			runnerFailureSignatures: ["runner: "],
-		});
-		expect(await readPermissionStatus(project, undefined, activeHost())).toContain(
-			"tool storage: auto (none detected) (inactive: read-only)",
-		);
-	});
-
-	it("a custom runner keeps the auto line", async () => {
-		vi.resetModules();
-		writeSandboxSettings({
-			toolStorage: true,
-			runnerCommand: ["runner"],
-			runnerFailureSignatures: ["runner: "],
-		});
-		writeFileSync(join(bin, "uv"), "");
-		chmodSync(join(bin, "uv"), 0o755);
-		vi.stubEnv("PATH", bin);
-		// 自定义 runner 走通用的 `auto (…)` 状态行。
-		const text = await readPermissionStatus(project, undefined, hostFor("linux"));
-		expect(text).toContain("tool storage: auto (");
+		const status = await readPermissionStatus(project);
+		expect(status).not.toContain("tool storage");
+		expect(status).toContain("temp:");
 	});
 });
 
@@ -1001,7 +939,7 @@ describe("session temp lifecycle", () => {
 	it("/permission names the session temp dir and says it is created on first use — without creating it", async () => {
 		const status = await readPermissionStatus(dir, { getSessionId: () => sessionId }, activeHost());
 		expect(status).toContain(`\nworkspace: `);
-		expect(status).toContain(`\ntemp: ${sessionTempRoot()} (created on first use)\n`);
+		expect(status).toContain(`\ntemp: ${sessionTempRoot()} (created on first use)`);
 		expect(readdirSync(join(dir, "tmp"))).toEqual([]); // 查询不创建基目录
 	});
 
@@ -1011,7 +949,7 @@ describe("session temp lifecycle", () => {
 		await definitions.write.execute("w-session-1", { path: join(sessionTempRoot(), "notes.txt"), content: "x" }, undefined, undefined, toolCtx());
 		expect(readFileSync(join(sessionTempRoot(), "notes.txt"), "utf-8")).toBe("x");
 		const status = await readPermissionStatus(dir, { getSessionId: () => sessionId }, activeHost());
-		expect(status).toContain(`\ntemp: ${sessionTempRoot()}\n`);
+		expect(status).toContain(`\ntemp: ${sessionTempRoot()}`);
 	});
 
 	it("session_shutdown keeps it on reload and removes it otherwise", async () => {

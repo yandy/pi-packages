@@ -8,7 +8,6 @@ function deps(): SandboxToolDeps {
 		cwd: "/tmp",
 		permission: { override: undefined } as never,
 		host: hostFor("linux"),
-		_toolStorageRoots: [],
 		// 只装配不执行：注入一个不触碰文件系统的 SessionTemp。
 		sessionTemp: { path: () => "/unused", ensure: () => "/unused", dispose: () => {} },
 	};

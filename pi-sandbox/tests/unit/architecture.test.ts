@@ -23,7 +23,6 @@ describe("host/backend boundary", () => {
 				"pi-sandbox/index.ts",
 				"pi-sandbox/src/tools.ts",
 				"pi-sandbox/src/confine.ts",
-				"pi-sandbox/src/tool-storage/catalog.ts",
 			]),
 		);
 		expect(sources).not.toContain("pi-sandbox/src/host.ts");

@@ -47,7 +47,6 @@ import {
 	selectRunner,
 } from "./backends";
 import type { SessionTemp } from "./session-temp";
-import { toolStorageRoots } from "./tool-storage/index";
 import { readProjectTrusted, resolveWorkspaceConfig } from "./workspace-config";
 
 export interface ToolConfigContext {
@@ -77,8 +76,6 @@ export interface SandboxToolDeps {
 	sessionTemp: SessionTemp;
 	/** 测试注入：替换配置的 extraWritableDirs（额外可写根）；生产缺省用配置值。 */
 	_extraRoots?: readonly string[];
-	/** Test-only replacement for detected/materialized built-in storage roots; [] disables production detection. */
-	_toolStorageRoots?: readonly string[];
 	/**
 	 * 主动轨令牌扣除成功的同步通知（spec 2026-12-02 §5.1）：在 `await` 审批之前调用，
 	 * 所以审批无论怎么结算，登记都已发生。缺省不通知；生产由 index.ts 传入以驱动扣款提醒。
@@ -121,26 +118,17 @@ function configForCall(deps: SandboxToolDeps, ctx?: ToolCtxLike): SandboxConfig 
  * 能力表行（`capability`，按 runner 种类声明一次）。非 workspace-write 仍返回手工目录——
  * 围栏与其他模式不读 extraRoots，行为不变。
  *
- * workspace-write 下：内置工具存储只在 `capability.toolStorage` 为真时解析；
- * 配置目录只在 `capability.configuredDirs` 为真时出现。
+ * workspace-write 下，配置目录只在 `capability.configuredDirs` 为真时出现。
  */
 function extraRootsForCall(
 	deps: SandboxToolDeps,
-	workspaceRoot: string,
 	config: SandboxConfig,
 	mode: SandboxMode,
 	capability: ExtraRootCapability,
 ): readonly string[] {
 	const manual = deps._extraRoots ?? config.extraWritableDirs;
 	if (mode !== "workspace-write") return manual;
-	const builtin = !capability.toolStorage
-		? []
-		: deps._toolStorageRoots !== undefined
-			? deps._toolStorageRoots
-			: config.toolStorage
-				? toolStorageRoots(workspaceRoot)
-				: [];
-	return [...(capability.configuredDirs ? manual : []), ...builtin];
+	return capability.configuredDirs ? manual : [];
 }
 
 /** 提权参数对（三个工具共用）。
@@ -495,7 +483,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			deps.getConfig?.(configContext) ??
 			resolveWorkspaceConfig({
 				...configContext,
-				globalConfig: getSandboxConfig({ platform: host.platform }),
+				globalConfig: getSandboxConfig(),
 			}).config;
 		const resolved = await resolveCall(params as EscalationParams, ctx, deps, subject, summary, signal, config);
 		const tempRoot = deps.sessionTemp.ensure(sessionId);
@@ -533,7 +521,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			mode: prepared.mode,
 			workspaceRoot: prepared.workspaceRoot,
 			tempRoot: prepared.tempRoot,
-			extraRoots: extraRootsForCall(deps, prepared.workspaceRoot, prepared.config, prepared.mode, capability),
+			extraRoots: extraRootsForCall(deps, prepared.config, prepared.mode, capability),
 			selected,
 			host,
 			runnerCommand: prepared.config.runnerCommand,
@@ -553,7 +541,6 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		tempRoot: prepared.tempRoot,
 		extraRoots: extraRootsForCall(
 			deps,
-			prepared.workspaceRoot,
 			prepared.config,
 			prepared.mode,
 			// 围栏侧只读平台链首位，不选型、不探测：首次 write/edit 不得触发 runner 探测。

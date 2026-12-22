@@ -1,6 +1,6 @@
 # pi-sandbox
 
-pi coding-agent extension: process-level sandbox (bwrap / landlock / seatbelt) — workspace and detected tool storage writable, everything else readable, fail-closed.
+pi coding-agent extension: process-level sandbox (bwrap / landlock / seatbelt) — workspace, session temp and explicitly configured extra roots writable, everything else readable, fail-closed.
 
 ## Install
 
@@ -37,16 +37,16 @@ Older 2.x releases without the `os` restriction remain installable on Windows an
 
 #### Cleaning up an older Windows installation
 
-Older releases wrote persistent capability ACEs, delete-deny ACEs, and Low/Medium integrity labels to workspaces, the session temp dir, and some tool-storage roots. Upgrading does not remove them, and the new version no longer ships `/sandbox-release` or the diagnosis skill.
+Older releases wrote persistent capability ACEs, delete-deny ACEs, and Low/Medium integrity labels to workspaces, the session temp dir, and some other writable roots. Upgrading does not remove them, and the new version no longer ships `/sandbox-release` or the diagnosis skill.
 
-Before upgrading, run `/sandbox-release` from the old version on each affected workspace and old storage root. If you already upgraded, temporarily install a 2.x release, run `/sandbox-release`, then return to the current version. Do not treat Windows' own Low-integrity directories (`%TEMP%\Low`, `AppData\LocalLow`, `AppData\Local\Packages\*\AC`, and similar system directories) as package residue. Files moved out of a labeled tree while labeled can retain their label; inspect those entries separately instead of recursively resetting unrelated system directories.
+Before upgrading, run `/sandbox-release` from the old version on each affected workspace and old writable root. If you already upgraded, temporarily install a 2.x release, run `/sandbox-release`, then return to the current version. Do not treat Windows' own Low-integrity directories (`%TEMP%\Low`, `AppData\LocalLow`, `AppData\Local\Packages\*\AC`, and similar system directories) as package residue. Files moved out of a labeled tree while labeled can retain their label; inspect those entries separately instead of recursively resetting unrelated system directories.
 
 ## Three permission modes
 
 | Mode | File effects |
 |---|---|
 | `read-only` | only `/dev/null` writable |
-| `workspace-write` (default) | working directory + the session temp dir (`$TMPDIR`) + detected built-in tool storage + the extra roots listed in `extraWritableDirs` writable, everything else read-only |
+| `workspace-write` (default) | working directory + the session temp dir (`$TMPDIR`) + the extra roots listed in `extraWritableDirs` writable, everything else read-only |
 | `danger-full-access` | sandbox bypassed entirely (explicit escape hatch) |
 
 Network is always allowed (no network isolation).
@@ -67,7 +67,7 @@ Every session gets one private temp directory, and it is the only temp location 
 
 ## /permission command
 
-- `/permission` — show the current status (mode/source, runner, workspace, the session temp dir as `temp:`, detected tool storage, and custom `extra writable:` roots with an `(inactive: <mode>)` suffix when applicable)
+- `/permission` — show the current status (mode/source, runner, workspace, the session temp dir as `temp:`, and custom `extra writable:` roots with an `(inactive: <mode>)` suffix when applicable)
 - `/permission <read-only|workspace-write|danger-full-access>` — switch mode, **process-wide**: the next tool call in the parent session and in every subagent child session adopts it immediately
 
 ## Escalation approval (model-initiated, dual-track)
@@ -106,7 +106,6 @@ Settings are read under `extensionSettings.pi-sandbox` from both the global `<ag
       "runnerCommand": null,
       "runnerFailureSignatures": null,
       "probeTimeoutMs": 5000,
-      "toolStorage": true,
       "extraWritableDirs": []
     }
   }
@@ -119,7 +118,6 @@ Settings are read under `extensionSettings.pi-sandbox` from both the global `<ag
 | `runnerCommand` | `null` | custom bwrap-compatible runner argv (must be paired with the next field) |
 | `runnerFailureSignatures` | `null` | fatal diagnostic signatures for the custom runner (non-empty single lines) |
 | `probeTimeoutMs` | `5000` | runner capability probe timeout (positive) |
-| `toolStorage` | `true` | detect and grant built-in tool storage; `false` disables all profiles, invalid values warn and use the default |
 | `extraWritableDirs` | `[]` | additional writable directory paths; a non-array or an array containing non-strings is warned about and ignored as a whole |
 
 Add custom roots directly to the same array:
@@ -156,39 +154,14 @@ For a missing project directory, bwrap mounts a read-only tmpfs at that path. Th
 
 Config warnings never go straight to the terminal: the config is read before any UI context exists, so warnings are buffered and then delivered by the first session with a UI — in the TUI they show up in the chat as a `Warning: …` line (rather than being painted over by the interface), while `-p` / JSON mode writes them to stderr.
 
-### Built-in tool storage
+### Custom cache and store directories
 
-On Linux and macOS, `workspace-write` detects and grants persistent storage for common tools by default, so ordinary `uv sync`, `uv pip install`, `pnpm install`, and similar commands need neither environment relocation nor escalation. Detection inspects PATH entries (`playwright` or `playwright-cli`) and fixed project entry points: `mvnw` / `gradlew`, `node_modules/.bin/playwright` / `playwright-cli`, and a project-local virtualenv's `playwright` script (`.venv` or `venv`, `bin/`). It never runs the tools, parses shell commands, or reads dependency manifests. Python Playwright writes the same browser storage as the Node package, so one profile covers both; the venv entries cover `python -m playwright install` without an activated venv, while pipx, `uv tool`, and `pip --user` installs are covered by the PATH entry. A Corepack entry activates the Corepack, pnpm, and Yarn profiles. Generic launchers such as `npx` do not activate Playwright unless a PATH or fixed local Playwright entry exists.
-
-| Profile | Storage included | Main path overrides |
-|---|---|---|
-| pip | HTTP and wheel cache | `PIP_CACHE_DIR`, `XDG_CACHE_HOME` |
-| uv | dependency cache + managed Python `python/` | `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`, XDG |
-| npm | cache, logs, and npx content | `npm_config_cache` / `NPM_CONFIG_CACHE` |
-| Corepack | package-manager downloads and cache | `COREPACK_HOME` |
-| pnpm | **store + cache + state + named lock directories** | `PNPM_HOME`, XDG cache/data/state |
-| Yarn | Classic cache + Berry global cache/metadata | `YARN_CACHE_FOLDER`, `YARN_GLOBAL_FOLDER` |
-| Bun | global package cache (including optional links store) | `BUN_INSTALL_CACHE_DIR` |
-| Go | module cache + build cache | `GOMODCACHE`, `GOCACHE`, `GOPATH` |
-| Maven | local repository + Wrapper distributions | `MAVEN_USER_HOME` affects the wrapper only |
-| Gradle | `caches/`, `daemon/`, `jdks/`, `wrapper/dists/` | `GRADLE_USER_HOME` |
-| vcpkg | binary/registries caches + manifest `downloads/`, `buildtrees/`, `packages/` | `VCPKG_DEFAULT_BINARY_CACHE`, `X_VCPKG_REGISTRIES_CACHE`, `VCPKG_DOWNLOADS`, `VCPKG_ROOT`, XDG cache |
-| Playwright | downloaded browser binaries | `PLAYWRIGHT_BROWSERS_PATH`, `INIT_CWD`, XDG cache on Linux |
-
-Paths follow Linux and macOS conventions plus the parent process's environment. Examples on Linux: uv cache is `~/.cache/uv` and the pnpm store is `~/.local/share/pnpm/store`. On macOS, pip uses `~/Library/Caches/pip` and the pnpm store uses `~/Library/pnpm/store`. pnpm locks grant only named UID-qualified children under the validated XDG runtime root, never the shared base itself.
-
-vcpkg caches use `$XDG_CACHE_HOME/vcpkg` or `~/.cache/vcpkg` on Linux and the system cache convention on macOS; setting `VCPKG_ROOT` adds only its `downloads/`, `buildtrees/`, and `packages/` children. Playwright uses `~/Library/Caches/ms-playwright` on macOS and `$XDG_CACHE_HOME/ms-playwright` or `~/.cache/ms-playwright` on Linux. A relative `PLAYWRIGHT_BROWSERS_PATH` resolves from `INIT_CWD`, falling back to the workspace.
-
-Missing built-in storage roots are created before an actual `workspace-write` call. Read-only, danger-full-access, and `/permission` queries create nothing. Every call revalidates the roots, so a deleted directory can be recreated on the next call. A root that cannot be created or validated is warned about and omitted without disabling confinement for unrelated commands. PATH, environment, and tool installation state are cached per process; restart pi after changing them.
-
-**Global installs stay blocked.** `uv tool install`, `uv pip install --system`, `pnpm add -g`, global self-updates, PATH bin/shim directories, user configuration, and credentials gain no automatic write access. Creating global executable entries with an explicit `uv python install` is outside the storage grant. A pnpm store selected on another volume, and custom paths set through config files or CLI flags, still require explicit user authorization. vcpkg's classic `installed/` tree and Playwright's system Chrome/Edge install locations are not granted. `PLAYWRIGHT_BROWSERS_PATH=0` selects package-local `.local-browsers`: workspace-local packages are already covered, while package locations outside the workspace require explicit authorization.
-
-Use the global `extraWritableDirs` array for those custom paths and tools without a built-in profile. Unlike built-in roots, manual entries **must already exist**; the extension does not create them. Cargo has no first-version profile: its `CARGO_HOME/.package-cache` lives at the root, so granting the whole directory with the current directory-only pipeline would also grant `bin/`. Add it manually only if you accept that trade-off. Normal CMake builds need no global dependency cache; projects explicitly using the user package registry can grant POSIX `~/.cmake/packages` manually.
+No package-manager cache or store, browser download directory, or managed runtime directory is detected, created, or granted automatically. Add each required existing directory to `extraWritableDirs`; manual entries are not created automatically. Global installs, PATH bin/shim directories, user configuration, and credentials remain outside the writable roots unless separately authorized. Keep grants narrow: for example, granting all of `CARGO_HOME` can also expose its `bin/` directory.
 
 ## Security notes
 
 - Confined processes can **read** everything you can read on the host (including `~/.ssh` and the like) — that is this sandbox's design semantics (same as the deepseek harness); root-only files stay protected by file permissions
-- Built-in stores/caches/managed runtimes are part of the same-user trust domain: content written by a confined process may be reused by later unconfined tools. pnpm store integrity checks do not make an untrusted writer safe. Set `toolStorage:false` to disable all built-in grants
+- Manually granted stores/caches/managed runtimes are part of the same-user trust domain: content written by a confined process may be reused by later unconfined tools. pnpm store integrity checks do not make an untrusted writer safe. Grant only directories you trust and actually need
 - **Do not** put your home directory, `~/.pi`, or any ancestor of pi's agent dir into `extraWritableDirs`: the confined model could then rewrite the global `settings.json`, `AGENTS.md`, or extensions — which run unconfined on the next start; such entries are warned about at load time, but still kept (warn-only)
 - The host's own temp dir is read-only in confined modes: confined commands cannot write the `/tmp` / `$TMPDIR` the pi process itself uses — inside a command those variables already point at the [session temp dir](#session-temp-dir). A command that hard-codes `/tmp/...` is denied and gets a hint naming the session temp dir
 - Temp files do not outlive the session: the session temp dir is deleted on session shutdown, so a background process that keeps running after it loses its temp dir, and a session idle for more than 7 days may have its temp dir swept by another pi process (it gets an empty one on the next call). Crash leftovers are swept the same way

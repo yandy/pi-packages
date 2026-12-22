@@ -1,6 +1,6 @@
 # pi-sandbox
 
-pi coding-agent 扩展：**进程级沙箱**（bwrap / landlock / seatbelt）——默认**工作目录与检测到的工具存储可写、其余宿主文件可读**，fail-closed。
+pi coding-agent 扩展：**进程级沙箱**（bwrap / landlock / seatbelt）——默认**工作目录、会话 temp 与显式配置的额外根可写、其余宿主文件可读**，fail-closed。
 
 ## 安装
 
@@ -37,16 +37,16 @@ Windows 不是受支持平台。本包声明 `os: ["!win32"]`，在 Windows 上�
 
 #### 清理旧版 Windows 安装
 
-旧版本曾向工作区、会话 temp 目录和部分工具存储根写入常驻能力 ACE、拒绝 ACE 与 Low/Medium 完整性标签。升级不会移除它们，而新版本不再提供 `/sandbox-release` 与诊断技能。
+旧版本曾向工作区、会话 temp 目录和部分其他可写根写入常驻能力 ACE、拒绝 ACE 与 Low/Medium 完整性标签。升级不会移除它们，而新版本不再提供 `/sandbox-release` 与诊断技能。
 
-升级前，请先在旧版中对每个受影响的工作区和旧存储根运行 `/sandbox-release`。如果已经升级，可临时安装 2.x 版本执行 `/sandbox-release`，再回到当前版本。不要把 Windows 自带的 Low 完整性目录（`%TEMP%\Low`、`AppData\LocalLow`、`AppData\Local\Packages\*\AC` 等系统目录）当作包残留。被移出打标目录树时仍带标签的文件可能保留标签；请单独检查这些条目，不要递归重置无关的系统目录。
+升级前，请先在旧版中对每个受影响的工作区和旧可写根运行 `/sandbox-release`。如果已经升级，可临时安装 2.x 版本执行 `/sandbox-release`，再回到当前版本。不要把 Windows 自带的 Low 完整性目录（`%TEMP%\Low`、`AppData\LocalLow`、`AppData\Local\Packages\*\AC` 等系统目录）当作包残留。被移出打标目录树时仍带标签的文件可能保留标签；请单独检查这些条目，不要递归重置无关的系统目录。
 
 ## 三档权限模式
 
 | 模式 | 文件效果 |
 |---|---|
 | `read-only` | 仅 `/dev/null` 可写 |
-| `workspace-write`（默认） | 工作目录 + 会话 temp 目录（`$TMPDIR`）+ 检测到的内置工具存储 + `extraWritableDirs` 里的额外根可写，其余只读 |
+| `workspace-write`（默认） | 工作目录 + 会话 temp 目录（`$TMPDIR`）+ `extraWritableDirs` 里的额外根可写，其余只读 |
 | `danger-full-access` | 完全绕过沙箱（显式逃生门） |
 
 网络始终放行（不做网络隔离）。
@@ -67,7 +67,7 @@ Windows 不是受支持平台。本包声明 `os: ["!win32"]`，在 Windows 上�
 
 ## /permission 命令
 
-- `/permission` —— 显示当前状态（模式及来源、runner、工作区、会话 temp 目录的 `temp:` 行、检测到的工具存储，以及自定义额外根 `extra writable:`；当前模式不适用时额外根带 `(inactive: <模式>)` 后缀）
+- `/permission` —— 显示当前状态（模式及来源、runner、工作区、会话 temp 目录的 `temp:` 行，以及自定义额外根 `extra writable:`；当前模式不适用时额外根带 `(inactive: <模式>)` 后缀）
 - `/permission <read-only|workspace-write|danger-full-access>` —— 切换模式，**进程级**生效：父会话与所有 subagent 子会话的下一次工具调用立即采用
 
 ## 提权审批（模型发起，双轨准入）
@@ -106,7 +106,6 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
       "runnerCommand": null,
       "runnerFailureSignatures": null,
       "probeTimeoutMs": 5000,
-      "toolStorage": true,
       "extraWritableDirs": []
     }
   }
@@ -119,7 +118,6 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 | `runnerCommand` | `null` | 自定义 bwrap 兼容 runner argv（须与下一项成对） |
 | `runnerFailureSignatures` | `null` | 自定义 runner 的失败诊断签名（非空单行） |
 | `probeTimeoutMs` | `5000` | runner 功能探测超时（正数） |
-| `toolStorage` | `true` | 是否检测并开放内置工具存储；`false` 全部关闭，非法值告警并回落默认 |
 | `extraWritableDirs` | `[]` | 额外可写目录路径；不是数组或数组含非字符串元素时整份告警并忽略 |
 
 直接把自定义根加入同一个数组：
@@ -156,39 +154,14 @@ shell 侧强制能力取决于**实际选中的 runner**：
 
 配置告警不会直接写终端：配置在任何 UI 上下文出现之前就被读取，所以告警先入缓冲，由第一个带 UI 的会话送出——TUI 里它作为 `Warning: …` 行出现在对话区（而不是被界面盖掉），`-p` / JSON 模式则写到 stderr。
 
-### 内置工具存储
+### 自定义缓存与 store 目录
 
-在 Linux 与 macOS 上，`workspace-write` 默认检测并开放常用工具的持久化存储，普通的 `uv sync`、`uv pip install`、`pnpm install` 等无需修改环境变量或提权。检测只看 PATH 入口（`playwright` 或 `playwright-cli`）和固定项目入口：`mvnw` / `gradlew`、`node_modules/.bin/playwright` / `playwright-cli`，以及项目内虚拟环境的 `playwright` 脚本（`.venv` 或 `venv` 下的 `bin/`）；不执行工具、不解析 shell 命令或依赖清单。Python 版 Playwright 与 Node 版写同一份浏览器存储，因此共用一个档案；venv 入口覆盖未激活环境时的 `python -m playwright install`，pipx、`uv tool` 与 `pip --user` 安装则由 PATH 入口覆盖。Corepack 入口会同时启用 Corepack、pnpm、Yarn 档案。`npx` 等通用启动器本身不会激活 Playwright，必须另有 PATH 或固定本地 Playwright 入口。
-
-| 档案 | 纳入的存储 | 主要路径覆盖变量 |
-|---|---|---|
-| pip | HTTP/wheel cache | `PIP_CACHE_DIR`、`XDG_CACHE_HOME` |
-| uv | 依赖 cache + managed Python 的 `python/` | `UV_CACHE_DIR`、`UV_PYTHON_INSTALL_DIR`、XDG |
-| npm | cache、日志与 npx 内容 | `npm_config_cache` / `NPM_CONFIG_CACHE` |
-| Corepack | 包管理器下载与 cache | `COREPACK_HOME` |
-| pnpm | **store + cache + state + 具名锁目录** | `PNPM_HOME`、XDG cache/data/state |
-| Yarn | Classic cache + Berry 全局 cache/metadata | `YARN_CACHE_FOLDER`、`YARN_GLOBAL_FOLDER` |
-| Bun | 全局包 cache（含可选 links store） | `BUN_INSTALL_CACHE_DIR` |
-| Go | module cache + build cache | `GOMODCACHE`、`GOCACHE`、`GOPATH` |
-| Maven | local repository + Wrapper distributions | `MAVEN_USER_HOME` 只影响 wrapper |
-| Gradle | `caches/`、`daemon/`、`jdks/`、`wrapper/dists/` | `GRADLE_USER_HOME` |
-| vcpkg | binary/registries cache + manifest 的 `downloads/`、`buildtrees/`、`packages/` | `VCPKG_DEFAULT_BINARY_CACHE`、`X_VCPKG_REGISTRIES_CACHE`、`VCPKG_DOWNLOADS`、`VCPKG_ROOT`、XDG cache |
-| Playwright | 下载的浏览器二进制 | `PLAYWRIGHT_BROWSERS_PATH`、`INIT_CWD`、Linux XDG cache |
-
-路径按 Linux、macOS 的平台约定和父进程环境变量解析。例如 Linux 的 uv cache 是 `~/.cache/uv`、pnpm store 是 `~/.local/share/pnpm/store`；macOS 的 pip 是 `~/Library/Caches/pip`、pnpm store 是 `~/Library/pnpm/store`。pnpm 锁只开放经过准入校验的 XDG runtime 根下按 uid 分片的具名子目录，不开放共享根目录。
-
-vcpkg cache 在 Linux 使用 `$XDG_CACHE_HOME/vcpkg` 或 `~/.cache/vcpkg`，在 macOS 使用系统缓存约定；设置 `VCPKG_ROOT` 时只额外开放其 `downloads/`、`buildtrees/`、`packages/` 子目录。Playwright 在 macOS 使用 `~/Library/Caches/ms-playwright`，Linux 使用 `$XDG_CACHE_HOME/ms-playwright` 或 `~/.cache/ms-playwright`。相对 `PLAYWRIGHT_BROWSERS_PATH` 以 `INIT_CWD` 为基准，未设置时以 workspace 为基准。
-
-缺失的内置存储根会在实际 `workspace-write` 调用前自动创建；read-only、danger-full-access 和 `/permission` 查询不会创建。每次调用都会复检，目录被删除后可在下次调用重建。单根创建或校验失败会告警并跳过该根，不让无关命令失去沙箱。PATH、环境变量与工具安装状态在进程内缓存，改动后重启 pi 生效。
-
-**全局安装仍会被拦截。** `uv tool install`、`uv pip install --system`、`pnpm add -g`、全局自更新、PATH 上的 bin/shim、用户配置与凭据均不因存储档案自动开放。显式 `uv python install` 创建全局可执行入口也不属于存储授权。pnpm 因项目位于其它卷宗而选择的 store，以及配置文件或 CLI 参数指定的自定义路径，仍需用户显式授权。vcpkg classic 的 `installed/` 和 Playwright 的系统 Chrome/Edge 安装目录不在自动授权内。`PLAYWRIGHT_BROWSERS_PATH=0` 选择包内 `.local-browsers`：workspace 内的包已被覆盖，workspace 外的包位置仍需显式授权。
-
-这些自定义路径和尚未内置的工具请使用全局 `extraWritableDirs` 数组。与内置档案不同，手工条目**必须是已存在目录**，扩展不会自动创建它们。Cargo 首版没有内置档案：其 `CARGO_HOME/.package-cache` 位于根目录，现有目录级管线若开放整个 `CARGO_HOME` 会连带开放 `bin/`；只有接受这一代价时才手工授予。CMake 常规构建不需要全局依赖 cache；显式启用用户 package registry 时可手工授权 POSIX `~/.cmake/packages`。
+扩展不再自动检测、创建或授予任何包管理器 cache/store、浏览器下载目录或 managed runtime。需要时，请把对应的已存在目录加入 `extraWritableDirs`；手工条目不会被自动创建。全局安装、PATH 上的 bin/shim、用户配置与凭据仍不在可写根内，除非另行显式授权。请尽量缩小授权范围，例如直接开放整个 `CARGO_HOME` 会连带开放其 `bin/` 目录。
 
 ## 安全说明
 
 - 受约束进程可**读取**宿主上你有权读的一切（包括 `~/.ssh` 等）——这是本沙箱的设计语义（与 deepseek harness 一致）；root 专属文件受文件权限保护
-- 内置 store/cache/managed runtime 属于同用户信任域：受限进程写入的内容可能被后续非受限工具复用；pnpm store 的完整性检查不能让不可信写者变安全。设置 `toolStorage:false` 可关闭全部内置授权
+- 手工授予的 store/cache/managed runtime 属于同用户信任域：受限进程写入的内容可能被后续非受限工具复用；pnpm store 的完整性检查不能让不可信写者变安全。只授予你信任且确实需要的目录
 - **不要**把家目录、`~/.pi` 或 pi agent 目录的任何祖先目录放进 `extraWritableDirs`：否则受限模型可改写全局 `settings.json`、`AGENTS.md` 或扩展——它们会在下次启动时不受限运行；此类条目会在加载时告警，但仍会保留（warn-only）
 - 宿主自己的 temp 目录在受限模式下只读：受限命令不能写 pi 进程自身使用的 `/tmp` / `$TMPDIR`——在命令内部，这些变量已经指向[会话 temp 目录](#会话-temp-目录)。写死 `/tmp/...` 的命令被拒，并收到点名该目录的提示
 - 临时文件不比会话活得久：会话 temp 目录在会话结束时删除，其后仍在运行的后台进程会失去它；空闲超过 7 天的会话，其 temp 目录可能被另一个 pi 进程清扫（下次调用时得到一个空的）。崩溃残留以同样方式清扫

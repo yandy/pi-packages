@@ -19,7 +19,6 @@ import { projectConfigDir } from "./src/protected";
 import { readProjectTrusted, resolveWorkspaceConfig } from "./src/workspace-config";
 import { chainFor, fenceBackendFor, resolveGovernance, selectRunner, skillPathsFor } from "./src/backends";
 import { createSessionTemp } from "./src/session-temp";
-import { detectedToolStorageProfiles } from "./src/tool-storage/index";
 import { type Host, detectHost } from "./src/host";
 import { createSandboxTools } from "./src/tools";
 
@@ -130,7 +129,7 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 	const cwd = process.cwd();
 	// I2 fail-safe：坏配置在此 warn 并回落 DEFAULT（仍是受约束的 workspace-write），
 	// 绝不 throw——throw 会让 pi 把整个扩展置 null，三个基础工具随即无沙箱裸跑（fail-open）。
-	getSandboxConfig({ platform: host.platform });
+	getSandboxConfig();
 
 	// C1：/permission 覆盖用进程级模块单例（spec §9）——pi 对每个会话（含 subagent 子会话）
 	// 重新调用本 factory，activate 闭包不跨会话共享；模块单例才能覆盖父/子全部会话。
@@ -189,7 +188,7 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 			// 会话 id 只用来显示路径：/permission 查询不创建会话 temp 目录（spec 2026-12-02 §6）。
 			describeStatus: (statusCwd, sessionId, statusCtx) => {
 				const effectiveCwd = statusCwd || cwd;
-				const globalConfig = getSandboxConfig({ platform: host.platform });
+				const globalConfig = getSandboxConfig();
 				const resolution = resolveWorkspaceConfig({
 					cwd: effectiveCwd,
 					projectTrusted: readProjectTrusted(statusCtx ?? {}),
@@ -258,14 +257,6 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 					const suffixNote = fenceBackend.extraWritableStatusSuffix;
 					const annotation = suffixNote !== undefined && effective === "workspace-write" ? suffixNote : "";
 					lines.push(`extra writable: ${cfg.extraWritableDirs.join(", ")}${annotation}${suffix}`);
-				}
-				if (!cfg.toolStorage) {
-					lines.push("tool storage: off");
-				} else if (fenceBackend.toolStorageStatusLine !== undefined) {
-					lines.push(`${fenceBackend.toolStorageStatusLine}${suffix}`);
-				} else {
-					const profiles = detectedToolStorageProfiles(canonicalWorkspace);
-					lines.push(`tool storage: auto (${profiles.length > 0 ? profiles.join(", ") : "none detected"})${suffix}`);
 				}
 				return lines.join("\n");
 			},

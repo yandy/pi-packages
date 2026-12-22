@@ -92,7 +92,7 @@ export default defineConfig({
 
 反例：平台专属的独立入口不能被跨平台测试文件直接 import 或 spawn；否则另一平台 CI 会在模块解析、进程启动或输出解析阶段失败。这类用例应放进对应平台目录，跨平台文件只测试通用逻辑与注入后的适配器行为。
 
-覆盖另一平台的分支靠**注入适配器**，不靠改写 `process.platform`：向入口注入宿主适配器（`host: hostFor("win32")`、`createSandboxExtension(pi, { host })`、`loadSandboxConfig({ platform })`），后端链用 `hooks.platform` 覆盖。注入决定的是后端归属与词法路径语义，不改变宿主的真实文件系统：需要另一平台的分支或词法语义的用例放 `tests/`，依赖真实系统行为（ACL、大小写不敏感的文件系统、junction、权限位）的用例放 `tests/win32/`、`tests/posix/`。
+覆盖另一平台的分支靠**注入适配器**，不靠改写 `process.platform`：向入口注入宿主适配器（`host: hostFor("win32")`、`createSandboxExtension(pi, { host })`），后端链用 `hooks.platform` 覆盖。注入决定的是后端归属与词法路径语义，不改变宿主的真实文件系统：需要另一平台的分支或词法语义的用例放 `tests/`，依赖真实系统行为（ACL、大小写不敏感的文件系统、junction、权限位）的用例放 `tests/win32/`、`tests/posix/`。
 
 不要改写 `process.platform`：它只改变分支，不改变宿主的路径语义，依赖探测结果的断言会在另一平台的 CI 腿上假红。各包的 `tests/architecture.test.ts`（pi-sandbox 在 `tests/unit/architecture.test.ts`）同时守住通用层不读取 `process.platform`、不与平台名或机制名比较（见 `pi-package-spec.md` 的「平台相关代码的落点」）。
 

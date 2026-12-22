@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { asRecord, asStringArray, settingsSection } from "@yandy0725/pi-shared/settings";
-import { fenceBackendFor } from "./backends";
 import { detectHost } from "./host";
 import { reportConfigWarning } from "./config-warnings";
 import { canonicalPath, isSandboxMode, type SandboxMode } from "./policy";
@@ -17,8 +16,6 @@ export interface SandboxConfig {
 	runnerFailureSignatures: string[] | null;
 	/** 每个功能探测的超时；必须为正有限数（0 对 Node 意味着无超时）。 */
 	probeTimeoutMs: number;
-	/** Whether built-in storage profiles are enabled for detected tools in workspace-write mode. */
-	toolStorage: boolean;
 	/** workspace-write 下额外可写目录；来自同一命名空间的 `extraWritableDirs`（已 ~ 展开 + realpath 规范化 + 去重）。 */
 	extraWritableDirs: string[];
 }
@@ -28,7 +25,6 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 	runnerCommand: null,
 	runnerFailureSignatures: null,
 	probeTimeoutMs: 5000,
-	toolStorage: true,
 	extraWritableDirs: [],
 };
 
@@ -73,21 +69,11 @@ export function validateSandboxConfig(raw: Record<string, unknown>, source: stri
 		throw new Error(`sandbox: ${source}: probeTimeoutMs must be a positive finite number`);
 	}
 
-	let toolStorage = DEFAULT_SANDBOX_CONFIG.toolStorage;
-	if (raw.toolStorage !== undefined) {
-		if (typeof raw.toolStorage === "boolean") toolStorage = raw.toolStorage;
-		else
-			reportConfigWarning(
-				`sandbox: invalid toolStorage ${JSON.stringify(raw.toolStorage)} in ${source}, falling back to ${DEFAULT_SANDBOX_CONFIG.toolStorage}`,
-			);
-	}
-
 	return {
 		mode,
 		runnerCommand: parsedRunnerCommand,
 		runnerFailureSignatures: parsedFailureSignatures,
 		probeTimeoutMs,
-		toolStorage,
 		// 该字段由 loadWritableDirs() 单独解析并在 load/getSandboxConfig 里合并。
 		extraWritableDirs: [],
 	};
@@ -174,8 +160,6 @@ export function loadWritableDirs(raw: unknown, source: string): string[] {
 export interface LoadSandboxConfigDeps {
 	/** SettingsManager 的路径上下文；项目层只有在 cwd、信任与能力同时具备时才加载。 */
 	cwd?: string;
-	/** 平台链所在的平台（注入点）；缺省为运行中的宿主。加载配置不探测 runner。 */
-	platform?: NodeJS.Platform;
 	/** Whether pi's project trust gate accepted this cwd. Defaults to false. */
 	projectTrusted?: boolean;
 	/** Whether the selected process backend can protect the project config directory. Defaults to false. */
@@ -245,14 +229,6 @@ export function hasProjectSandboxConfig(deps: { cwd: string; projectTrusted?: bo
 	return present;
 }
 
-function loadCoreConfig(raw: Record<string, unknown>, source: string, platform: NodeJS.Platform): SandboxConfig {
-	const validated = validateSandboxConfig(raw, source);
-	// 按 JSON 里的字面 true 判定：缺省或 false 都本就没有授权意图，不算被忽略。
-	const ignoredWarning = fenceBackendFor(platform, validated.runnerCommand).toolStorageIgnoredWarning;
-	if (raw.toolStorage === true && ignoredWarning !== undefined) reportConfigWarning(ignoredWarning);
-	return validated;
-}
-
 export type SandboxConfigParts =
 	| { ok: true; core: SandboxConfig; extraWritableDirs: string[] }
 	| { ok: false; error: unknown; extraWritableDirs: string[] };
@@ -266,7 +242,7 @@ export function loadSandboxConfigParts(deps: LoadSandboxConfigDeps = {}): Sandbo
 	try {
 		const { raw, coreSource, writableSource } = readSandboxSettings(deps);
 		extraWritableDirs = loadWritableDirs(raw.extraWritableDirs, writableSource);
-		const core = loadCoreConfig(raw, coreSource, deps.platform ?? detectHost().platform);
+		const core = validateSandboxConfig(raw, coreSource);
 		return { ok: true, core, extraWritableDirs };
 	} catch (error) {
 		return { ok: false, error, extraWritableDirs };
