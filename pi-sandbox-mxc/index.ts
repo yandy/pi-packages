@@ -131,6 +131,7 @@ export function createSandboxMxcExtension(pi: ExtensionAPI, deps: SandboxMxcExte
 
 	const broker = getEscalationBroker();
 	const unsubscribeChildren = subscribeEscalationBroker(pi.events);
+	let currentSessionId: string | null = null;
 	let registeredSessionId: string | null = null;
 	pi.on("session_start", (_event, ctx) => {
 		try {
@@ -151,10 +152,16 @@ export function createSandboxMxcExtension(pi: ExtensionAPI, deps: SandboxMxcExte
 				// Adoption is best-effort; the next real tool call still performs full temp validation.
 			}
 		}
-		if (!readHasUI(ctx) || sessionId === null) return;
-		if (registeredSessionId !== null && registeredSessionId !== sessionId) {
-			broker.unregisterParent(registeredSessionId);
+		if (currentSessionId !== null && currentSessionId !== sessionId) {
+			getDenialLedger().forget(currentSessionId);
 		}
+		currentSessionId = sessionId;
+		const hasUI = readHasUI(ctx);
+		if (registeredSessionId !== null && (registeredSessionId !== sessionId || !hasUI)) {
+			broker.unregisterParent(registeredSessionId);
+			registeredSessionId = null;
+		}
+		if (!hasUI || sessionId === null) return;
 		registeredSessionId = sessionId;
 		broker.registerParent({
 			sessionId,
@@ -177,10 +184,14 @@ export function createSandboxMxcExtension(pi: ExtensionAPI, deps: SandboxMxcExte
 		if (reason === "reload") sessionTemp.retain?.();
 		else sessionTemp.dispose();
 		unsubscribeChildren();
-		if (registeredSessionId === null) return;
-		broker.unregisterParent(registeredSessionId);
-		getDenialLedger().forget(registeredSessionId);
-		registeredSessionId = null;
+		if (registeredSessionId !== null) {
+			broker.unregisterParent(registeredSessionId);
+			registeredSessionId = null;
+		}
+		if (currentSessionId !== null) {
+			getDenialLedger().forget(currentSessionId);
+			currentSessionId = null;
+		}
 	});
 }
 

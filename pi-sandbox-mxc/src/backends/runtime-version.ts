@@ -16,10 +16,12 @@ export interface MxcHelperRuntime {
 	readonly probe: string;
 }
 
-/** Parse with the existing stable-version surface; suffix handling is unchanged. */
+/** Accept stable semantic releases only, with optional `v` and legal build metadata. */
 function nodeMajorMinor(versions: MxcNodeRuntimeVersionFacts): { major: number; minor: number } | undefined {
 	if (versions.bun !== undefined || versions.node === undefined) return undefined;
-	const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/u.exec(versions.node);
+	const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.exec(
+		versions.node,
+	);
 	if (match === null) return undefined;
 	return { major: Number(match[1]), minor: Number(match[2]) };
 }

@@ -10,7 +10,7 @@ import {
 	resetConfigWarningStateForTests,
 	takeConfigWarnings,
 } from "../../src/config-warnings";
-import { resetDenialLedgerForTests } from "../../src/denial-ledger";
+import { getDenialLedger, resetDenialLedgerForTests } from "../../src/denial-ledger";
 import { getEscalationBroker, resetEscalationBrokerForTests } from "../../src/escalation-broker";
 import { hostFor } from "../../src/host";
 import { processPermissionState } from "../../src/permission";
@@ -68,6 +68,7 @@ function parentCtx(sessionId = "parent-1", choice = "Allow once") {
 }
 
 beforeEach(() => {
+	resetConfigWarningStateForTests();
 	dir = mkdtempSync(join(tmpdir(), "sandbox-mxc-index-"));
 	mkdirSync(join(dir, "agent"), { recursive: true });
 	mkdirSync(join(dir, "tmp"), { recursive: true });
@@ -257,7 +258,78 @@ describe("approval links, reminders and configuration warnings", () => {
 	});
 });
 
+describe("config warning relay matrix", () => {
+	function bufferWarning(label: string): ReturnType<typeof makeFakePi> {
+		writeFileSync(
+			join(dir, "agent", "settings.json"),
+			JSON.stringify({ extensionSettings: { "pi-sandbox": { extraWritableDirs: [join(dir, label)] } } }),
+		);
+		const made = makeFakePi();
+		createSandboxMxcExtension(made.fakePi as never, { host: hostFor("linux") });
+		return made;
+	}
+
+	it("uses notify when hasUI exposes a live notify method", () => {
+		const made = bufferWarning("notify-missing");
+		const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const ctx = parentCtx("warning-ui");
+		made.hooks.session_start({ type: "session_start" }, ctx);
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("notify-missing"), "warning");
+		expect(consoleWarn).not.toHaveBeenCalled();
+		expect(processHasUI()).toBe(true);
+	});
+
+	it.each(["print", "json"] as const)("writes buffered warnings to stderr in no-UI %s mode", (mode) => {
+		const made = bufferWarning(`${mode}-missing`);
+		const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const ctx = { ...parentCtx(`warning-${mode}`), hasUI: false, mode, ui: { notify: vi.fn() } };
+		made.hooks.session_start({ type: "session_start" }, ctx);
+		expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining(`${mode}-missing`));
+		expect(ctx.ui.notify).not.toHaveBeenCalled();
+		expect(takeConfigWarnings()).toEqual([]);
+		expect(processHasUI()).toBe(false);
+	});
+
+	it("keeps no-UI RPC warnings buffered without stderr or notify", () => {
+		const made = bufferWarning("rpc-missing");
+		const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const ctx = { ...parentCtx("warning-rpc"), hasUI: false, mode: "rpc", ui: { notify: vi.fn() } };
+		made.hooks.session_start({ type: "session_start" }, ctx);
+		expect(consoleWarn).not.toHaveBeenCalled();
+		expect(ctx.ui.notify).not.toHaveBeenCalled();
+		expect(takeConfigWarnings().join("\n")).toContain("rpc-missing");
+		expect(processHasUI()).toBe(false);
+	});
+});
+
 describe("session shutdown", () => {
+	it("clears the current no-UI session's denial ledger on shutdown", () => {
+		const made = makeFakePi();
+		createSandboxMxcExtension(made.fakePi as never, { host: hostFor("linux") });
+		const ctx = { ...parentCtx("headless-shutdown"), hasUI: false, mode: "json" };
+		made.hooks.session_start({ type: "session_start" }, ctx);
+		getDenialLedger().record("headless-shutdown", "command");
+		made.hooks.session_shutdown({ type: "session_shutdown", reason: "quit" }, {});
+		expect(getDenialLedger().consume("headless-shutdown", "command")).toBe(false);
+	});
+
+	it("forgets a replaced no-UI session ledger and still clears its replacement", () => {
+		const made = makeFakePi();
+		createSandboxMxcExtension(made.fakePi as never, { host: hostFor("linux") });
+		made.hooks.session_start(
+			{ type: "session_start" },
+			{ ...parentCtx("headless-old"), hasUI: false, mode: "rpc" },
+		);
+		getDenialLedger().record("headless-old", "operation");
+		made.hooks.session_start(
+			{ type: "session_start" },
+			{ ...parentCtx("headless-new"), hasUI: false, mode: "rpc" },
+		);
+		expect(getDenialLedger().consume("headless-old", "operation")).toBe(false);
+		getDenialLedger().record("headless-new", "command");
+		made.hooks.session_shutdown({ type: "session_shutdown", reason: "quit" }, {});
+		expect(getDenialLedger().consume("headless-new", "command")).toBe(false);
+	});
 	it("hands real temp ownership to a second factory and deletes it on final shutdown without another ensure", () => {
 		const base = join(dir, "session-temp");
 		const firstTemp = createSessionTemp({ _baseDir: base, _uid: null });

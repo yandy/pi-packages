@@ -82,11 +82,30 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 					windowsHide: true,
 				});
 
-				let stderrTail = "";
+				const stderrTailChunks: Buffer[] = [];
+				let stderrTailBytes = 0;
 				child.stdout?.on("data", (chunk: Buffer) => execOpts.onData(chunk));
-				child.stderr?.on("data", (chunk: Buffer) => {
-					execOpts.onData(chunk);
-					stderrTail = (stderrTail + chunk.toString("utf-8")).slice(-STDERR_TAIL_BYTES);
+				child.stderr?.on("data", (chunk: Buffer | string) => {
+					const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+					execOpts.onData(bytes);
+					if (bytes.length === 0) return;
+					stderrTailChunks.push(bytes);
+					stderrTailBytes += bytes.length;
+					let overflow = stderrTailBytes - STDERR_TAIL_BYTES;
+					while (overflow > 0) {
+						const first = stderrTailChunks[0];
+						if (first === undefined) break;
+						if (first.length <= overflow) {
+							stderrTailChunks.shift();
+							stderrTailBytes -= first.length;
+							overflow -= first.length;
+						} else {
+							// Copy a partial remainder so a large original Buffer is not retained.
+							stderrTailChunks[0] = Buffer.from(first.subarray(overflow));
+							stderrTailBytes -= overflow;
+							overflow = 0;
+						}
+					}
 				});
 
 				const terminate = (signal: NodeJS.Signals) => {
@@ -124,6 +143,7 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 						return;
 					}
 					if (confined && typeof code === "number" && code !== 0) {
+						const stderrTail = Buffer.concat(stderrTailChunks, stderrTailBytes).toString("utf8");
 						const fatal = classifyRunnerFailure(code, stderrTail, confined.runnerFailureRules);
 						if (fatal !== undefined) {
 							reject(

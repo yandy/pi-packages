@@ -295,3 +295,122 @@ describe("file fences and per-call workspace spelling", () => {
 		expect(existsSync(join(workspace, "no.txt"))).toBe(false);
 	});
 });
+
+describe("one runner verdict per tool call", () => {
+	function writeSettings(root: string, section: Record<string, unknown>): void {
+		mkdirSync(root, { recursive: true });
+		writeFileSync(join(root, "settings.json"), JSON.stringify({ extensionSettings: { "pi-sandbox": section } }));
+	}
+
+	it("reuses workspace governance's global-first selection when project config enables confinement", async () => {
+		writeSettings(join(dir, "agent"), { mode: "danger-full-access", probeTimeoutMs: 1234 });
+		writeSettings(join(workspace, CONFIG_DIR_NAME), { mode: "workspace-write", probeTimeoutMs: 1 });
+		const probe = vi.fn(() => ({ usable: true }));
+		const { deps, child, spawnFn } = makeDeps({ getConfig: undefined, selected: undefined });
+		deps.hooks = { ...deps.hooks, platform: "linux", runtimeVersions: { node: "26.8.0" }, probe };
+		const { bash } = createSandboxTools(deps);
+		const pending = bash.execute(
+			"b-one-probe",
+			{ command: "printf governed" },
+			undefined,
+			undefined,
+			toolCtx({ isProjectTrusted: () => true }),
+		);
+		await vi.waitFor(() => expect(spawnFn).toHaveBeenCalledOnce());
+		child.emit("close", 0);
+		await pending;
+		expect(probe).toHaveBeenCalledTimes(1);
+		expect(probe).toHaveBeenCalledExactlyOnceWith("bubblewrap", 1234);
+	});
+
+	it("keeps an unavailable governed backend fail-closed with one probe and no spawn", async () => {
+		writeSettings(join(dir, "agent"), { mode: "read-only", probeTimeoutMs: 1234 });
+		writeSettings(join(workspace, CONFIG_DIR_NAME), { mode: "workspace-write" });
+		const probe = vi.fn(() => ({ usable: false }));
+		const { deps, spawnFn } = makeDeps({ getConfig: undefined, selected: undefined });
+		deps.hooks = { ...deps.hooks, platform: "linux", runtimeVersions: { node: "26.8.0" }, probe };
+		const { bash } = createSandboxTools(deps);
+		await expect(
+			bash.execute(
+				"b-unavailable-once",
+				{ command: "printf no" },
+				undefined,
+				undefined,
+				toolCtx({ isProjectTrusted: () => true }),
+			),
+		).rejects.toThrow(/SANDBOX_UNAVAILABLE/u);
+		expect(probe).toHaveBeenCalledExactlyOnceWith("bubblewrap", 1234);
+		expect(spawnFn).not.toHaveBeenCalled();
+	});
+});
+
+describe("decorated tool assembly", () => {
+	it("adds nullable escalation schemas to bash, write, edit and PowerShell", () => {
+		const tools = createSandboxTools(
+			makeDeps({
+				host: hostFor("win32"),
+				selected: { runner: "processcontainer", enforcement: "partial" },
+				_hostCreatePowerShellToolDefinition: fakePowerShellBuilder,
+			}).deps,
+		);
+		for (const tool of [tools.bash, tools.write, tools.edit, tools.powershell]) {
+			expect(tool).toBeDefined();
+			expect(tool?.parameters).toMatchObject({
+				properties: {
+					sandbox_permissions: {
+						anyOf: [
+							{ type: "string", const: "workspace-write" },
+							{ type: "string", const: "danger-full-access" },
+							{ type: "null" },
+						],
+					},
+					justification: { anyOf: [{ type: "string" }, { type: "null" }] },
+				},
+			});
+		}
+	});
+
+	it("chains base prepareArguments before stripping string null and blank placeholders", () => {
+		const basePrepareArguments = vi.fn((args: Record<string, unknown>) => ({
+			...args,
+			command: `base:${String(args.command)}`,
+		}));
+		const tools = createSandboxTools(
+			makeDeps({
+				host: hostFor("win32"),
+				selected: { runner: "processcontainer", enforcement: "partial" },
+				_hostCreatePowerShellToolDefinition: ((cwd: string, opts?: unknown) => ({
+					...fakePowerShellBuilder(cwd, opts),
+					prepareArguments: basePrepareArguments,
+				})) as never,
+			}).deps,
+		);
+		const prepare = (tool: { prepareArguments?: (args: unknown) => unknown }, args: Record<string, unknown>) => {
+			expect(tool.prepareArguments).toBeTypeOf("function");
+			return tool.prepareArguments?.(args);
+		};
+		expect(prepare(tools.bash, { command: "echo ok", sandbox_permissions: "null", justification: " " })).toEqual({
+			command: "echo ok",
+		});
+		expect(
+			prepare(tools.write, { path: "note.txt", content: "body", sandbox_permissions: " NULL ", justification: "\t" }),
+		).toEqual({ path: "note.txt", content: "body" });
+		expect(
+			prepare(tools.edit, {
+				path: "note.txt",
+				oldText: "before",
+				newText: "after",
+				sandbox_permissions: "null",
+				justification: "",
+			}),
+		).toEqual({ path: "note.txt", edits: [{ oldText: "before", newText: "after" }] });
+		expect(prepare(tools.powershell ?? {}, { command: "echo ok", sandbox_permissions: "null", justification: " " })).toEqual({
+			command: "base:echo ok",
+		});
+		expect(basePrepareArguments).toHaveBeenCalledExactlyOnceWith({
+			command: "echo ok",
+			sandbox_permissions: "null",
+			justification: " ",
+		});
+	});
+});

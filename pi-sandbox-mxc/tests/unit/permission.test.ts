@@ -238,7 +238,7 @@ describe("createPermissionStatusDescriber", () => {
 		expect(text).toContain("tool storage: off");
 		expect(text).toContain(`temp: ${join(dir, "session-temp")}`);
 		expect(text).not.toContain("created on first use");
-		expect(text).toContain("shell: NOT enforced by confined shell (unavailable); write/edit still denied");
+		expect(text).toContain("shell: confined shell calls refused (unavailable); write/edit still denied");
 	});
 
 	it("shows no detected POSIX storage and Windows activation unknown/not activated", () => {

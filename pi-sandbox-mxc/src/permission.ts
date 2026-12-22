@@ -167,7 +167,9 @@ export function createPermissionStatusDescriber(
 					? "inactive (read-only denies all writes)"
 					: shellSupported
 						? `read-only in confined shell (${selected.runner})`
-						: `NOT enforced by confined shell (${selected.runner}); write/edit still denied`;
+						: selected.runner === "unavailable"
+							? "confined shell calls refused (unavailable); write/edit still denied"
+							: `NOT enforced by confined shell (${selected.runner}); write/edit still denied`;
 		const lines = [
 			`sandbox mode: ${effective} (${source})`,
 			`MXC backend: ${backendText}`,

@@ -99,8 +99,8 @@ describe("standalone MXC probe", () => {
 		expect(result.output).not.toContain("PRIVATE_VALUE");
 	});
 
-	it("never serializes native error details or the request environment", async () => {
-		const error = Object.assign(new Error("native request probe failed"), {
+	it("sanitizes diagnostic controls without serializing native details or the request environment", async () => {
+		const error = Object.assign(new Error("native\u0000 \u001b[31mrequest\u001b[0m\u009f probe\n failed"), {
 			details: { native: "native-detail-secret" },
 		});
 		const sdk = { probe: () => { throw error; } };
@@ -109,7 +109,11 @@ describe("standalone MXC probe", () => {
 			sdk,
 			JSON.stringify({ environment: { PRIVATE_VALUE: "environment-secret" } }),
 		);
-		expect(JSON.parse(result.output)).toMatchObject({ available: false, detail: "native request probe failed" });
+		const verdict = JSON.parse(result.output);
+		expect(verdict).toMatchObject({ available: false, detail: "native [31mrequest [0m probe failed" });
+		expect(verdict.detail).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/u);
+		expect(result.output).not.toContain("\u001b");
+		expect(result.output).not.toContain("\u0000");
 		expect(result.output).not.toContain("native-detail-secret");
 		expect(result.output).not.toContain("environment-secret");
 	});

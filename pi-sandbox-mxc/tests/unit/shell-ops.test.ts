@@ -139,7 +139,8 @@ describe("createSandboxShellOps", () => {
 		const { child, ops, onDenial } = confinedChild();
 		const chunks: Buffer[] = [];
 		const promise = ops.exec("touch /etc/x", cwd, { onData: (chunk) => chunks.push(chunk) });
-		child.stderr.write("touch: Permission denied");
+		await vi.waitFor(() => expect(child.stderr.listenerCount("data")).toBeGreaterThan(0));
+		child.stderr.emit("data", "touch: Permission denied");
 		await settle(child, 1);
 		await expect(promise).resolves.toEqual({ exitCode: 1 });
 		expect(onDenial).toHaveBeenCalledOnce();
@@ -155,6 +156,30 @@ describe("createSandboxShellOps", () => {
 		await settle(child, 1);
 		await expect(promise).resolves.toEqual({ exitCode: 1 });
 		expect(onDenial).not.toHaveBeenCalled();
+	});
+
+	it("keeps the classification window byte-bounded for non-ASCII stderr", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const promise = ops.exec("non-ascii failure", cwd, { onData: () => {} });
+		const stderr = `Permission denied\n${"界".repeat(3000)}`;
+		expect(Buffer.byteLength(stderr)).toBeGreaterThan(8192);
+		expect(stderr.length).toBeLessThan(8192);
+		child.stderr.write(stderr);
+		await settle(child, 1);
+		await expect(promise).resolves.toEqual({ exitCode: 1 });
+		expect(onDenial).not.toHaveBeenCalled();
+	});
+
+	it("decodes multibyte runner diagnostics split across raw chunks", async () => {
+		const { child, ops } = confinedChild();
+		const promise = ops.exec("split diagnostic", cwd, { onData: () => {} });
+		const bytes = Buffer.from("sandbox-mxc-run: 拒绝", "utf8");
+		const split = bytes.indexOf(Buffer.from("拒")) + 1;
+		child.stderr.write(bytes.subarray(0, split));
+		child.stderr.write(bytes.subarray(split));
+		await settle(child, 127);
+		await expect(promise).rejects.toThrow("sandbox-mxc-run: 拒绝");
+		await expect(promise).rejects.not.toThrow("\ufffd");
 	});
 
 	it("classifies 127 before denial and reports only unconfirmed startup", async () => {

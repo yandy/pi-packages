@@ -412,20 +412,10 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			config = deps.getConfig(configContext);
 		} else {
 			const globalConfig = getSandboxConfig({ platform: host.platform });
-			// Normal confined shell calls select once and pass that same verdict to project governance.
-			// Explicit danger remains a direct path and avoids probing when no project layer needs it.
-			if (
-				subject === "command" &&
-				selected === undefined &&
-				(deps.permission.override ?? globalConfig.mode) !== "danger-full-access"
-			) {
-				selected = selectRunner(globalConfig.probeTimeoutMs, {
-					...deps.hooks,
-					platform: deps.hooks?.platform ?? host.platform,
-				});
-				configContext.selected = selected;
-			}
-			config = resolveWorkspaceConfig({ ...configContext, globalConfig }).config;
+			// Project governance selects with global values first; the shell reuses that exact verdict.
+			const resolution = resolveWorkspaceConfig({ ...configContext, globalConfig });
+			config = resolution.config;
+			selected = resolution.selected;
 		}
 		const resolved = await resolveCall(params as EscalationParams, ctx, deps, subject, summary, signal, config);
 		const tempRoot = deps.sessionTemp.ensure(sessionId);

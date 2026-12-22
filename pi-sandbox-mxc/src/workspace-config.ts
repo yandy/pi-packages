@@ -7,6 +7,8 @@ export interface WorkspaceConfigResolution {
 	config: SandboxConfig;
 	projectState: ProjectConfigState;
 	runnerKind: string;
+	/** The single global-first verdict reused by this call's shell policy. */
+	selected?: SelectedRunner;
 }
 
 /** Missing, false, stale, or throwing host trust contexts all fail closed. */
@@ -32,10 +34,20 @@ export function resolveWorkspaceConfig(input: {
 }): WorkspaceConfigResolution {
 	const { globalConfig } = input;
 	if (!input.projectTrusted) {
-		return { config: globalConfig, projectState: "untrusted", runnerKind: input.selected?.runner ?? "none" };
+		return {
+			config: globalConfig,
+			projectState: "untrusted",
+			runnerKind: input.selected?.runner ?? "none",
+			selected: input.selected,
+		};
 	}
 	if (!hasProjectSandboxConfig({ cwd: input.cwd, projectTrusted: true })) {
-		return { config: globalConfig, projectState: "absent", runnerKind: input.selected?.runner ?? "none" };
+		return {
+			config: globalConfig,
+			projectState: "absent",
+			runnerKind: input.selected?.runner ?? "none",
+			selected: input.selected,
+		};
 	}
 
 	const selected =
@@ -52,5 +64,5 @@ export function resolveWorkspaceConfig(input: {
 		runnerKind: selected.runner,
 		platform: input.platform,
 	});
-	return { config, projectState: supported ? "enabled" : "unsupported", runnerKind: selected.runner };
+	return { config, projectState: supported ? "enabled" : "unsupported", runnerKind: selected.runner, selected };
 }
