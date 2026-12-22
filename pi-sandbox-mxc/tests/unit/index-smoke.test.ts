@@ -200,7 +200,7 @@ describe("approval links, reminders and configuration warnings", () => {
 		const made = makeFakePi();
 		createSandboxMxcExtension(made.fakePi as never, {
 			host: hostFor("linux"),
-			toolDeps: { getConfig: () => DEFAULT_SANDBOX_CONFIG, _toolStorageRoots: [] },
+			toolDeps: { getConfig: () => DEFAULT_SANDBOX_CONFIG },
 		});
 		const target = join(dir, "approved.txt");
 		const ctx = {

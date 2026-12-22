@@ -1,7 +1,7 @@
 import { prepareMxcBackend, probeMxcBackend } from "./runtime-version";
 import type { PlatformBackend } from "./types";
 
-const EXTRA_ROOTS = { toolStorage: true, configuredDirs: true } as const;
+const EXTRA_ROOTS = { configuredDirs: true } as const;
 
 export const seatbeltBackend: PlatformBackend = {
 	kind: "seatbelt",

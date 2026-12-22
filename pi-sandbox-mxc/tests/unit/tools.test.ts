@@ -63,7 +63,6 @@ function makeDeps(overrides: Partial<SandboxToolDeps> = {}) {
 		},
 		spawnFn,
 		sessionTemp: fakeSessionTemp(),
-		_toolStorageRoots: [],
 		...overrides,
 	};
 	return { deps, child, spawnFn: spawnFn as ReturnType<typeof vi.fn> };

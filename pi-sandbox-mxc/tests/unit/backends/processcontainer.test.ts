@@ -27,8 +27,8 @@ describe("ProcessContainer backend", () => {
 		expect(processcontainerBackend.kind).toBe("processcontainer");
 		expect(processcontainerBackend.platforms).toEqual(["win32"]);
 		expect(processcontainerBackend.supportsProjectConfig).toBe(true);
-		expect(processcontainerBackend.processExtraRoots).toEqual({ toolStorage: false, configuredDirs: true });
-		expect(processcontainerBackend.fenceExtraRoots).toEqual({ toolStorage: false, configuredDirs: true });
+		expect(processcontainerBackend.processExtraRoots).toEqual({ configuredDirs: true });
+		expect(processcontainerBackend.fenceExtraRoots).toEqual({ configuredDirs: true });
 		expect(processcontainerBackend.failureRules).toEqual([
 			{ allowedExitCodes: [127], fatalSignatures: ["sandbox-mxc-run: "] },
 			{ allowedExitCodes: [125], fatalSignatures: ["sandbox-mxc-result-unknown: "] },

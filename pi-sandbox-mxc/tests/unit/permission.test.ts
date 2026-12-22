@@ -151,7 +151,6 @@ describe("createPermissionStatusDescriber", () => {
 			getGlobalConfig: () => config,
 			selectBackend,
 			resolveConfig,
-			detectedProfiles: () => ["npm", "pnpm"],
 			tempExists: () => false,
 			readActiveTools: () => ["powershell"],
 		});
@@ -178,11 +177,9 @@ describe("createPermissionStatusDescriber", () => {
 		expect(f.resolveConfig).toHaveBeenCalledWith(
 			expect.objectContaining({ cwd: dir, projectTrusted: true, platform, selected: f.selected }),
 		);
+		expect(text).not.toContain("tool storage");
 		if (platform === "win32") {
-			expect(text).toContain("tool storage: not granted on Windows");
 			expect(text).toContain("shell: powershell only");
-		} else {
-			expect(text).toContain("tool storage: auto (npm, pnpm)");
 		}
 	});
 
@@ -217,10 +214,9 @@ describe("createPermissionStatusDescriber", () => {
 		expect(text).toContain("shell: inactive (read-only denies all writes)");
 	});
 
-	it("reports unavailable backends, empty roots, off tool storage, and existing temp", () => {
+	it("reports unavailable backends, empty roots, and existing temp", () => {
 		const f = fixture("darwin", "seatbelt");
 		f.config.extraWritableDirs = [];
-		f.config.toolStorage = false;
 		const off = createPermissionStatusDescriber({
 			state: f.state,
 			fallbackCwd: dir,
@@ -235,27 +231,13 @@ describe("createPermissionStatusDescriber", () => {
 		expect(text).toContain("MXC backend: unavailable (fail-closed: confined commands will be refused)");
 		expect(text).toContain("project config: not present");
 		expect(text).toContain("extra writable: none");
-		expect(text).toContain("tool storage: off");
+		expect(text).not.toContain("tool storage");
 		expect(text).toContain(`temp: ${join(dir, "session-temp")}`);
 		expect(text).not.toContain("created on first use");
 		expect(text).toContain("shell: confined shell calls refused (unavailable); write/edit still denied");
 	});
 
-	it("shows no detected POSIX storage and Windows activation unknown/not activated", () => {
-		const posix = fixture("linux", "bubblewrap");
-		const noStorage = createPermissionStatusDescriber({
-			state: posix.state,
-			fallbackCwd: dir,
-			host: hostFor("linux"),
-			sessionTemp: posix.sessionTemp,
-			getGlobalConfig: () => posix.config,
-			selectBackend: () => posix.selected,
-			resolveConfig: () => ({ config: posix.config, projectState: "absent", runnerKind: "bubblewrap" }),
-			detectedProfiles: () => [],
-			tempExists: () => false,
-		});
-		expect(noStorage(dir, null)).toContain("tool storage: auto (none detected)");
-
+	it("reports Windows activation unknown/not activated", () => {
 		for (const [readActiveTools, expected] of [
 			[() => undefined, "activation unknown"],
 			[() => {
@@ -285,25 +267,5 @@ describe("createPermissionStatusDescriber", () => {
 		const text = f.describeStatus(dir, null, { isProjectTrusted: () => true });
 		expect(text).toContain("shell: unconfined (danger-full-access; confinement inactive)");
 		expect(text).not.toContain("shell: powershell only");
-	});
-
-	it("marks tool storage unavailable and inactive when the selected backend is unavailable", () => {
-		const f = fixture("linux", "bubblewrap");
-		const detectedProfiles = vi.fn(() => ["npm", "pnpm"]);
-		const describe = createPermissionStatusDescriber({
-			state: f.state,
-			fallbackCwd: dir,
-			host: hostFor("linux"),
-			sessionTemp: f.sessionTemp,
-			getGlobalConfig: () => f.config,
-			selectBackend: () => ({ runner: "unavailable" }),
-			resolveConfig: () => ({ config: f.config, projectState: "absent", runnerKind: "unavailable" }),
-			detectedProfiles,
-			tempExists: () => false,
-		});
-		const text = describe(dir, null);
-		expect(text).toContain("tool storage: unavailable (backend unavailable; inactive)");
-		expect(text).not.toContain("tool storage: auto");
-		expect(detectedProfiles).not.toHaveBeenCalled();
 	});
 });

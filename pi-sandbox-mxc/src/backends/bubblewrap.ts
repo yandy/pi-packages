@@ -1,7 +1,7 @@
 import { prepareMxcBackend, probeMxcBackend } from "./runtime-version";
 import type { PlatformBackend } from "./types";
 
-const EXTRA_ROOTS = { toolStorage: true, configuredDirs: true } as const;
+const EXTRA_ROOTS = { configuredDirs: true } as const;
 
 export const bubblewrapBackend: PlatformBackend = {
 	kind: "bubblewrap",
@@ -17,6 +17,5 @@ export const bubblewrapBackend: PlatformBackend = {
 	],
 	discoversGpuDevices: false,
 	prepare: (hooks) => prepareMxcBackend("bubblewrap", hooks, false),
-	probe: (hooks, timeoutMs) =>
-		probeMxcBackend("bubblewrap", hooks, timeoutMs, bubblewrapBackend.enforcement, false),
+	probe: (hooks, timeoutMs) => probeMxcBackend("bubblewrap", hooks, timeoutMs, bubblewrapBackend.enforcement, false),
 };

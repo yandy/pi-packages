@@ -47,11 +47,9 @@ export type SandboxEnforcement = "full" | "partial";
 
 /** A single host has exactly one MXC candidate; there is no alternate runner. */
 export type SelectedRunner =
-	| { readonly runner: Backend; readonly enforcement: SandboxEnforcement }
-	| { readonly runner: "unavailable" };
+	{ readonly runner: Backend; readonly enforcement: SandboxEnforcement } | { readonly runner: "unavailable" };
 
 export interface ExtraRootCapability {
-	readonly toolStorage: boolean;
 	readonly configuredDirs: boolean;
 }
 
@@ -99,8 +97,6 @@ export interface PlatformBackend {
 	readonly denialSignatures: readonly string[];
 	readonly failureRules: readonly RunnerFailureRule[];
 	readonly discoversGpuDevices: boolean;
-	readonly toolStorageStatusLine?: string;
-	readonly toolStorageIgnoredWarning?: string;
 	prepare(hooks: BackendHooks): BackendPreparation;
 	probe(hooks: BackendHooks, timeoutMs: number): SandboxEnforcement | "unusable";
 }

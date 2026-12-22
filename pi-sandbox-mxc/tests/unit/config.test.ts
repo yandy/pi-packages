@@ -48,7 +48,7 @@ function writeGlobal(value: Record<string, unknown>): void {
 
 function writeGlobalProbeLiteral(probeTimeoutMs: string, extraWritableDir: string): void {
 	writeSettingsRoot(
-		`{"extensionSettings":{"pi-sandbox":{"mode":"read-only","probeTimeoutMs":${probeTimeoutMs},"toolStorage":false,"extraWritableDirs":[${JSON.stringify(extraWritableDir)}]}}}`,
+		`{"extensionSettings":{"pi-sandbox":{"mode":"read-only","probeTimeoutMs":${probeTimeoutMs},"extraWritableDirs":[${JSON.stringify(extraWritableDir)}]}}}`,
 	);
 }
 
@@ -91,7 +91,6 @@ describe("shared sandbox settings", () => {
 		expect(DEFAULT_SANDBOX_CONFIG).toEqual({
 			mode: "workspace-write",
 			probeTimeoutMs: 5000,
-			toolStorage: true,
 			extraWritableDirs: [],
 		});
 	});
@@ -134,11 +133,10 @@ describe("shared sandbox settings", () => {
 		["unpaired null and value", { runnerCommand: null, runnerFailureSignatures: 42 }],
 		["objects and booleans", { runnerCommand: { exec: "ignored" }, runnerFailureSignatures: false }],
 	] as const)("does not validate or spread runner field failures: %s", (_label, runnerFields) => {
-		writeGlobal({ mode: "read-only", probeTimeoutMs: 1234, toolStorage: false, ...runnerFields });
+		writeGlobal({ mode: "read-only", probeTimeoutMs: 1234, ...runnerFields });
 		expect(loadSandboxConfig()).toEqual({
 			mode: "read-only",
 			probeTimeoutMs: 1234,
-			toolStorage: false,
 			extraWritableDirs: [],
 		});
 		expect(warnings.filter((message) => message.includes("runnerCommand"))).toHaveLength(1);
@@ -157,7 +155,6 @@ describe("shared sandbox settings", () => {
 			mode: "danger-full-access",
 			runnerCommand: ["project-runner"],
 			probeTimeoutMs: 0,
-			toolStorage: false,
 			extraWritableDirs: [projectDir],
 		});
 		const cfg = loadSandboxConfig({ cwd: projectDir, projectTrusted: false, projectLayerAllowed: true });
@@ -185,16 +182,21 @@ describe("shared sandbox settings", () => {
 });
 
 describe("field validation and fail-safe loading", () => {
-	it("warns and falls back per field for invalid mode and toolStorage", () => {
-		writeGlobal({ mode: "yolo", toolStorage: "false" });
-		expect(loadSandboxConfig()).toMatchObject({ mode: "workspace-write", toolStorage: true });
+	it("warns and falls back for invalid mode", () => {
+		writeGlobal({ mode: "yolo" });
+		expect(loadSandboxConfig()).toMatchObject({ mode: "workspace-write" });
 		expect(warned()).toMatch(/invalid mode/u);
-		expect(warned()).toMatch(/invalid toolStorage/u);
 		expect(warned()).toContain("extensionSettings.pi-sandbox");
 	});
 
+	it("legacy toolStorage is ignored as an unknown field without a config property or warning", () => {
+		const config = validateSandboxConfig({ toolStorage: "false" }, "test");
+		expect(config).not.toHaveProperty("toolStorage");
+		expect(warnings).toEqual([]);
+	});
+
 	it.each(INVALID_PROBE_TIMEOUT_JSON)(
-		"keeps global read-only and toolStorage with invalid probeTimeoutMs %s",
+		"keeps global read-only with invalid probeTimeoutMs %s",
 		(_label, probeTimeoutMs) => {
 			const extra = join(dir, "valid-extra");
 			mkdirSync(extra);
@@ -205,7 +207,6 @@ describe("field validation and fail-safe loading", () => {
 			expect(cfg).toEqual({
 				mode: "read-only",
 				probeTimeoutMs: 5000,
-				toolStorage: false,
 				extraWritableDirs: [realpathSync.native(extra)],
 			});
 			expect(warned()).toMatch(/invalid probeTimeoutMs/u);
@@ -228,10 +229,9 @@ describe("field validation and fail-safe loading", () => {
 	it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, "100"])(
 		"warns and uses 5000 for invalid probeTimeoutMs %s without discarding valid core fields",
 		(probeTimeoutMs) => {
-			expect(validateSandboxConfig({ mode: "read-only", probeTimeoutMs, toolStorage: false }, "test")).toEqual({
+			expect(validateSandboxConfig({ mode: "read-only", probeTimeoutMs }, "test")).toEqual({
 				mode: "read-only",
 				probeTimeoutMs: 5000,
-				toolStorage: false,
 				extraWritableDirs: [],
 			});
 			expect(warnings).toHaveLength(1);
@@ -240,7 +240,7 @@ describe("field validation and fail-safe loading", () => {
 	);
 
 	it.each(["missing", "null"] as const)("silently uses 5000 for a %s probeTimeoutMs", (kind) => {
-		const raw: Record<string, unknown> = { mode: "read-only", toolStorage: false };
+		const raw: Record<string, unknown> = { mode: "read-only" };
 		if (kind === "null") raw.probeTimeoutMs = null;
 		expect(validateSandboxConfig(raw, "test").probeTimeoutMs).toBe(5000);
 		expect(warnings).toEqual([]);
@@ -248,8 +248,8 @@ describe("field validation and fail-safe loading", () => {
 	});
 
 	it("caches the field-scoped probe fallback and warns only once", () => {
-		writeGlobal({ mode: "read-only", probeTimeoutMs: 0, toolStorage: false });
-		const expected = { ...DEFAULT_SANDBOX_CONFIG, mode: "read-only", toolStorage: false } as const;
+		writeGlobal({ mode: "read-only", probeTimeoutMs: 0 });
+		const expected = { ...DEFAULT_SANDBOX_CONFIG, mode: "read-only" } as const;
 		expect(getSandboxConfig()).toEqual(expected);
 		expect(getSandboxConfig()).toEqual(expected);
 		expect(warnings).toHaveLength(1);
@@ -266,18 +266,6 @@ describe("field validation and fail-safe loading", () => {
 		} finally {
 			createSpy.mockRestore();
 		}
-	});
-
-	it("warns only for an explicitly enabled but unsupported Windows toolStorage setting", () => {
-		writeGlobal({ toolStorage: true });
-		getSandboxConfig({ platform: "win32" });
-		getSandboxConfig({ platform: "win32" });
-		expect(warnings.filter((message) => message.startsWith("sandbox: toolStorage is ignored"))).toHaveLength(1);
-		resetSandboxConfigCache();
-		warnings = [];
-		writeGlobal({});
-		getSandboxConfig({ platform: "win32" });
-		expect(warnings).toEqual([]);
 	});
 });
 

@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { asRecord, asStringArray, settingsSection } from "@yandy0725/pi-shared/settings";
-import { chainFor } from "./backends";
 import { reportConfigWarning } from "./config-warnings";
 import { detectHost } from "./host";
 import { canonicalPath, isSandboxMode, type SandboxMode } from "./policy";
@@ -14,8 +13,6 @@ export interface SandboxConfig {
 	mode: SandboxMode;
 	/** Positive finite timeout for each host/request probe. */
 	probeTimeoutMs: number;
-	/** Whether detected POSIX built-in tool storage may be granted in workspace-write mode. */
-	toolStorage: boolean;
 	/** Existing absolute directories, home-expanded, canonicalized, and deduplicated. */
 	extraWritableDirs: string[];
 }
@@ -23,14 +20,12 @@ export interface SandboxConfig {
 export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 	mode: "workspace-write",
 	probeTimeoutMs: 5000,
-	toolStorage: true,
 	extraWritableDirs: [],
 };
 
 function warnAboutIgnoredRunnerFields(raw: Record<string, unknown>, source: string): void {
 	const hasRunnerCommand = Object.hasOwn(raw, "runnerCommand") && raw.runnerCommand != null;
-	const hasFailureSignatures =
-		Object.hasOwn(raw, "runnerFailureSignatures") && raw.runnerFailureSignatures != null;
+	const hasFailureSignatures = Object.hasOwn(raw, "runnerFailureSignatures") && raw.runnerFailureSignatures != null;
 	if (!hasRunnerCommand && !hasFailureSignatures) return;
 	reportConfigWarning(
 		`sandbox: ${source}: runnerCommand and runnerFailureSignatures are not supported by pi-sandbox-mxc; both fields are ignored and no custom runner is executed`,
@@ -54,11 +49,7 @@ export function validateSandboxConfig(raw: Record<string, unknown>, source: stri
 	let probeTimeoutMs = DEFAULT_SANDBOX_CONFIG.probeTimeoutMs;
 	const rawProbeTimeoutMs = raw.probeTimeoutMs;
 	if (rawProbeTimeoutMs !== undefined && rawProbeTimeoutMs !== null) {
-		if (
-			typeof rawProbeTimeoutMs === "number" &&
-			Number.isFinite(rawProbeTimeoutMs) &&
-			rawProbeTimeoutMs > 0
-		) {
+		if (typeof rawProbeTimeoutMs === "number" && Number.isFinite(rawProbeTimeoutMs) && rawProbeTimeoutMs > 0) {
 			probeTimeoutMs = rawProbeTimeoutMs;
 		} else {
 			reportConfigWarning(
@@ -67,20 +58,9 @@ export function validateSandboxConfig(raw: Record<string, unknown>, source: stri
 		}
 	}
 
-	let toolStorage = DEFAULT_SANDBOX_CONFIG.toolStorage;
-	if (raw.toolStorage !== undefined) {
-		if (typeof raw.toolStorage === "boolean") toolStorage = raw.toolStorage;
-		else {
-			reportConfigWarning(
-				`sandbox: invalid toolStorage ${JSON.stringify(raw.toolStorage)} in ${source}, falling back to ${DEFAULT_SANDBOX_CONFIG.toolStorage}`,
-			);
-		}
-	}
-
 	return {
 		mode,
 		probeTimeoutMs,
-		toolStorage,
 		// Writable roots are resolved separately so core validation cannot discard valid roots.
 		extraWritableDirs: [],
 	};
@@ -153,8 +133,6 @@ export function loadWritableDirs(raw: unknown, source: string): string[] {
 
 export interface LoadSandboxConfigDeps {
 	cwd?: string;
-	/** Selects host mechanism facts without probing; defaults to the running host. */
-	platform?: NodeJS.Platform;
 	/** Host trust verdict for this project; missing or false disables its settings layer. */
 	projectTrusted?: boolean;
 	/** Whether the selected backend can protect the project configuration root. */
@@ -223,14 +201,6 @@ export function hasProjectSandboxConfig(deps: { cwd: string; projectTrusted?: bo
 	return present;
 }
 
-function loadCoreConfig(raw: Record<string, unknown>, source: string, platform: NodeJS.Platform): SandboxConfig {
-	const validated = validateSandboxConfig(raw, source);
-	// Literal true expresses an authorization intent that a backend may be unable to honor.
-	const ignoredWarning = chainFor(platform)[0]?.toolStorageIgnoredWarning;
-	if (raw.toolStorage === true && ignoredWarning !== undefined) reportConfigWarning(ignoredWarning);
-	return validated;
-}
-
 export type SandboxConfigParts =
 	| { ok: true; core: SandboxConfig; extraWritableDirs: string[] }
 	| { ok: false; error: unknown; extraWritableDirs: string[] };
@@ -241,7 +211,7 @@ export function loadSandboxConfigParts(deps: LoadSandboxConfigDeps = {}): Sandbo
 	try {
 		const { raw, coreSource, writableSource } = readSandboxSettings(deps);
 		extraWritableDirs = loadWritableDirs(raw.extraWritableDirs, writableSource);
-		const core = loadCoreConfig(raw, coreSource, deps.platform ?? detectHost().platform);
+		const core = validateSandboxConfig(raw, coreSource);
 		return { ok: true, core, extraWritableDirs };
 	} catch (error) {
 		return { ok: false, error, extraWritableDirs };
@@ -285,15 +255,10 @@ export function getWorkspaceSandboxConfig(deps: WorkspaceSandboxConfigDeps): San
 	return config;
 }
 
-export interface GlobalSandboxConfigDeps {
-	/** Selects host mechanism facts without probing; defaults to the running host. */
-	platform?: NodeJS.Platform;
-}
-
 /** Safe global-only entry point; project selectors are neither accepted nor forwarded. */
-export function getSandboxConfig(deps: GlobalSandboxConfigDeps = {}): SandboxConfig {
+export function getSandboxConfig(): SandboxConfig {
 	if (cachedConfig === undefined) {
-		const parts = loadSandboxConfigParts({ platform: deps.platform, projectTrusted: false });
+		const parts = loadSandboxConfigParts({ projectTrusted: false });
 		cachedConfig = parts.ok
 			? { ...parts.core, extraWritableDirs: parts.extraWritableDirs }
 			: failSafeWorkspaceConfig(parts);
