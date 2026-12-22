@@ -3,9 +3,10 @@
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { discoverBubblewrapReadonlyRoots } from "./bubblewrap-roots.js";
+import { RESULT_UNKNOWN_EXIT, STARTUP_FAILURE_EXIT, safeDetail, writeLine } from "./cli.js";
 import { buildContainerRequest } from "./mxc-policy.js";
 import { runMxcRequestProbe } from "./mxc-probe.js";
-import { RESULT_UNKNOWN_EXIT, safeDetail, STARTUP_FAILURE_EXIT, writeLine } from "./cli.js";
 
 /**
  * @typedef {import("../backends/types.js").Backend} Backend
@@ -31,6 +32,7 @@ import { RESULT_UNKNOWN_EXIT, safeDetail, STARTUP_FAILURE_EXIT, writeLine } from
  * @property {string} [cwd]
  * @property {Record<string, string | undefined>} [environment]
  * @property {(label: string, path: string) => void} [validateDirectory]
+ * @property {(writeRoots: readonly string[]) => readonly string[]} [discoverBubblewrapReadonlyRoots]
  * @property {(root: ProtectedProjectRoot) => ProtectedProjectRoot} [prepareProtectedRoot]
  * @property {(environment: Readonly<Record<string, string | undefined>>) => readonly string[] | Promise<readonly string[]>} [listVolumeRoots]
  * @property {() => Promise<MxcSdk>} [importSdk]
@@ -200,6 +202,12 @@ export async function mxcRunnerMain(rawArgs, deps = {}) {
 		validate("--workspace", parsed.workspace);
 		validate("--temp", parsed.temp);
 		for (const root of parsed.writables) validate("--writable", root);
+		const writeRoots = parsed.mode === "workspace-write"
+			? [parsed.workspace, parsed.temp, ...parsed.writables]
+			: [];
+		const bubblewrapReadonlyRoots = parsed.backend === "bubblewrap"
+			? (deps.discoverBubblewrapReadonlyRoots ?? discoverBubblewrapReadonlyRoots)(writeRoots)
+			: undefined;
 		const prepareProtected = deps.prepareProtectedRoot ?? ((root) => prepareProtectedRoot(root, undefined, parsed.backend));
 		const protectedProjectRoot = parsed.protectedRoot === undefined ? undefined : prepareProtected(parsed.protectedRoot);
 		const environment = deps.environment ?? process.env;
@@ -218,6 +226,7 @@ export async function mxcRunnerMain(rawArgs, deps = {}) {
 			workingDirectory: deps.cwd ?? process.cwd(),
 			environment,
 			volumeRoots,
+			bubblewrapReadonlyRoots,
 		});
 		sdk = await (deps.importSdk ?? (async () => await import("@microsoft/mxc-sdk/v1")))();
 		if (parsed.backend === "processcontainer") {

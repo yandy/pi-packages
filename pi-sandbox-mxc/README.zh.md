@@ -20,6 +20,7 @@ pi install .
 - pi >= 1.5.0。pi 安装扩展时不会检查这个 peer 下限；更老的宿主可能加载失败，pi 随后会回落到**未受限**的内建 `bash`、`write`、`edit`（Windows 还有 `powershell`）。安装后运行 `/permission`，确认它报告了 MXC 后端。
 - 所有后端的独立 MXC helper 与 `@microsoft/mxc-sdk@1.2.0` 都需要 Node.js 24+，不接受 Bun。Windows 的 inherited stdio 另要求 Node 24.21+、26.8+ 或更新且受支持的主线；Windows 执行路径不接受 Node 25。helper 使用 pi 进程的 Node 可执行文件启动，不依赖 TypeScript 类型剥离。
 - 下文列出的各平台 MXC 能力。SDK 与窄用途 Windows 卷枚举依赖（`koffi`）都是普通 dependencies，无需另行安装 SDK。
+- Linux 开放 egress 还需要 `slirp4netns`、iproute2（`ip`）、util-linux（支持 `--map-current-user` / `--keep-caps` 的 `unshare`，以及 `nsenter`）、使用 nft 后端的 `iptables` / `ip6tables` 及其 restore 命令、POSIX `sh`、`sleep` 和 `nf_conntrack` 内核模块。这些是 npm 包之外的宿主工具；缺少必需网络工具链时，后端探针会报告不可用。
 
 ## 工具、模式与命令
 
@@ -37,7 +38,7 @@ pi install .
 
 | 模式 | shell | write / edit |
 |---|---|---|
-| `read-only` | 没有普通可写根。POSIX 仍请求 `/` 只读；Windows 请求各卷根只读。 | 所有普通文件写入拒绝。 |
+| `read-only` | 没有普通可写根。POSIX 仍请求宿主只读根：macOS 为 `/`，Linux 为排除 `/dev`、`/proc` 后发现的顶层条目；Windows 请求各卷根只读。 | 所有普通文件写入拒绝。 |
 | `workspace-write`（默认） | 工作区 + 会话 temp + 配置的 extra roots + 支持的 POSIX tool storage。项目配置目录受保护。 | 同一组 canonical 根；即使 extra root 指向项目配置目录或其祖先，该目录仍被拒绝。 |
 | `danger-full-access` | 绕过 MXC，执行原始 shell argv。`TMPDIR` / `TMP` / `TEMP` 仍指向会话 temp。 | 直接写入，只受宿主工具自身约束。 |
 
@@ -52,7 +53,7 @@ pi install .
 | 宿主 | MXC 后端 | 要求与验收范围 | 文件系统 / 网络 / UI 差异 |
 |---|---|---|---|
 | Windows | ProcessContainer（`base-container`） | 需要受 MXC 支持且具备原生 PSEC 的 Windows 版本；同步 request probe 必须返回 `base-container`、确认 `baseContainerSupportsDenyPaths`，并满足 Node stdio 版本下限。0.1.0 的包测试、打包安装探针与真实 ProcessContainer workload 验收已在 Windows 11 build 26300、Node 26.14.0 上通过。真实套件覆盖授权根写入、根外读取与写拒绝、existing/missing/junction `.pi` 保护、nested RW 过滤、Node/PowerShell pipe 与退出码，以及 helper 终止后的 workload 进程树清理。 | 受限模式仅 `powershell`。固定/可移动卷根、`SystemDrive` 以及策略路径所在盘符/UNC 根为只读；只给具体目录写授权。网络 egress、ingress、host loopback 全部允许。UI 启用但禁用剪贴板与输入注入；desktop isolation、`registryRead`、关闭桌面系统控制、系统设置为 none、关闭 IME。不自动授予内置 tool storage。`extraWritableDirs` 同时适用于受限 shell 与 write/edit。 |
-| Linux | Bubblewrap | SDK 目标支持 x86-64/AArch64、bwrap >= 0.5 及 SDK 要求的 deny mount 能力；开放 outbound egress 还需要 Bubblewrap 网络工具链与受支持的 proxy enforcement。**0.1.0 未在真实 Linux 主机验收。** | `readonlyPaths: ["/"]` 保留“宿主其余位置可读”的语义；若该只读根或其它必需策略被拒绝，后端不可用，绝不静默退成 MXC 最小文件系统。**网络不是完整放行：允许 egress，拒绝 inbound ingress 与 host loopback。** 这是明确的后端限制；所需网络姿态无法满足时 fail-closed。Bubblewrap 禁止嵌套 user namespace，部分容器/浏览器 sandbox 工具需要自行调整。不声明额外 UI 能力。 |
+| Linux | Bubblewrap | SDK 目标支持 x86-64/AArch64、bwrap >= 0.5 及 SDK 要求的 deny mount 能力；开放 outbound egress 还需要上文列出的网络工具链与受支持的 proxy enforcement。0.1.0 的包测试与真实 Bubblewrap 验收已在 CachyOS（内核 7.3.9、bwrap 0.13.1、slirp4netns 1.3.8、Node 26.13.1、`@microsoft/mxc-sdk` 1.2.0）通过。真实套件覆盖授权根写入、外部读取/写入拒绝、现存/缺失 `.pi` 保护、Node 管道与退出码、egress 与 host loopback/入站拒绝，以及 helper 终止和工作负载树清理。 | 除 `/dev`、`/proc` 外，默认可读基线由可访问的根目录顶层条目组成；真实路径已被写授权覆盖的条目也会剔除，同时保留 MXC 私有设备/进程挂载。默认 temp 布局下，宿主 `/tmp` 除会话 temp 子树等显式授权外保持只读。`/`、`/dev`、`/proc` 拒绝作为写根。**网络不是完整放行：允许 egress，拒绝 inbound ingress 与 host loopback。** 这是明确的后端限制；所需网络姿态无法满足时 fail-closed。Bubblewrap 禁止嵌套 user namespace，部分容器/浏览器 sandbox 工具需要自行调整。不声明额外 UI 能力。 |
 | macOS | Seatbelt | 需要 macOS 15+ 与 SDK 原生 Seatbelt 可执行资产，以 `getPlatformSupport()` 为准。**0.1.0 未在真实 macOS 主机验收。** | `readonlyPaths: ["/"]`，可写根模型与 Linux 相同。egress、ingress、host loopback 全部允许。进程树清理是 **best effort**。UI 可用但禁用剪贴板与输入注入；启用 `nestedPty`，关闭 Keychain 访问。 |
 
 以下限制同样不得理解为更强保证：
@@ -88,6 +89,8 @@ pi install .
 | `extraWritableDirs` | `[]` | 已存在的绝对目录。`~`、`~/` 与 Windows `~\` 会展开到用户主目录；条目经 canonical 化和去重。缺失、相对或非目录条目逐项告警并忽略；非数组或含非字符串的数组整体忽略。 |
 
 `workspace-write` 下，手动 extra roots 对受限 shell 与 `write` / `edit` **都**生效，Windows 也是如此。它们永远不能覆盖项目配置目录保护。若某个根包含 pi 的 agent 目录，或位于 agent 目录之内，会发出告警，因为受限模型可能借此改写全局设置或扩展；该根仍保留，不会被静默删除。
+
+Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析到这些路径的 symlink 别名同样拒绝：`/` 会移除只读基线边界，`/dev` 与 `/proc` 会替换 MXC 私有的设备/进程挂载；包含这些路径的请求会在工作负载启动前失败。需要时改用 `/dev/shm` 等更窄的目录。
 
 ### `runnerCommand` 与 `runnerFailureSignatures`
 
@@ -160,7 +163,7 @@ Linux/macOS 上，`workspace-write` 可自动检测并创建常见工具的存�
 
 仓库单元与集成套件覆盖三端 MXC request 策略、路径保护、配置、提权和 helper 生命周期。平台相关测试与按能力门禁的真实后端 e2e 入口位于 `tests/win32/` 与 `tests/posix/`。POSIX timeout/abort 用例以唯一 nonce 标记和启动时间识别 helper、workload 父进程与孙进程。Bubblewrap 断言这棵已识别进程树被回收。Seatbelt 断言 helper 终止并观察后代；任何原进程仍存活都会产生带可见原因的显式 skipped/inconclusive 结果，绝不计为强清理通过。跨平台 request 快照、对另一平台测试做类型检查以及能力门禁 skip 都不是真机证据，被 skip 的测试也不算通过。
 
-**0.1.0** 的真机执行验收范围是 **Windows 11 build 26300、Node 26.14.0**：ProcessContainer 能力探针、真实 workload 验收、包测试与真实 tarball 安装/加载探针均通过。**Linux 与 macOS 尚未真机验收。** Bubblewrap 与 Seatbelt 的 e2e 入口已经提供，但在各自受支持的宿主上仍保持能力门禁且未执行。审批行为只有单元/集成验证，不声称完成真实模型驱动的交互审批会话。
+**0.1.0** 的真机执行验收范围是 **Windows 11 build 26300、Node 26.14.0** 与 **CachyOS 内核 7.3.9、Node 26.13.1、bwrap 0.13.1、slirp4netns 1.3.8**。Windows 上 ProcessContainer 能力探针、真实 workload 验收、包测试与真实 tarball 安装/加载探针均通过。Linux 上真实 Bubblewrap 套件通过，覆盖授权根与 read-only 模式、根外写入拒绝、`.pi` 保护、`/dev/null` 与 ignored-stdio spawn、egress/loopback/ingress 策略，以及 helper 终止和进程树清理。**macOS 尚未真机验收**；Seatbelt e2e 入口仍受能力门禁，未在受支持硬件上执行。审批行为只有单元/集成验证，不声称完成真实模型驱动的交互审批会话。
 
 ## 开发
 

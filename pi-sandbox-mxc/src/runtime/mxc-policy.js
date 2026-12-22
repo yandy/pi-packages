@@ -63,6 +63,12 @@ function normalizePosixPath(label, value) {
 	return raw;
 }
 
+/** Canonical spelling for comparing policy roots without changing the emitted path. @param {string} value */
+function comparablePosixRoot(value) {
+	const normalized = path.posix.normalize(value).replace(/^\/+/u, "/");
+	return normalized.length > 1 ? normalized.replace(/\/+$/u, "") : normalized;
+}
+
 /** @param {readonly string[]} values */
 function dedupePosix(values) {
 	return [...new Set(values)];
@@ -101,14 +107,26 @@ function assertConfinedMode(mode) {
 /**
  * @param {ContainerRequestInput} input
  * @param {(root: ProtectedProjectRoot) => string[]} selectDeniedPaths
+ * @param {readonly string[]} readonlyRoots
  * @returns {NonNullable<ContainerRequest["filesystem"]>}
  */
-function buildPosixFilesystemPolicy(input, selectDeniedPaths) {
+function buildPosixFilesystemPolicy(input, selectDeniedPaths, readonlyRoots) {
 	assertConfinedMode(input.mode);
 	const workspace = normalizePosixPath("workspaceRoot", input.workspaceRoot);
 	const temp = normalizePosixPath("tempRoot", input.tempRoot);
 	const cwd = normalizePosixPath("workingDirectory", input.workingDirectory);
 	const extras = input.extraRoots.map((value) => normalizePosixPath("extra root", value));
+	if (input.backend === "bubblewrap" && input.mode === "workspace-write") {
+		for (const root of [workspace, temp, ...extras]) {
+			const normalized = comparablePosixRoot(root);
+			if (normalized === "/") {
+				throw policyError(`Bubblewrap write root must not be the filesystem root: ${root}`);
+			}
+			if (normalized === "/dev" || normalized === "/proc") {
+				throw policyError(`Bubblewrap write root must not replace the backend-managed /dev or /proc mount: ${root}`);
+			}
+		}
+	}
 	/** @type {ProtectedProjectRoot | undefined} */
 	let protectedRoot;
 	if (input.protectedProjectRoot !== undefined) {
@@ -128,10 +146,14 @@ function buildPosixFilesystemPolicy(input, selectDeniedPaths) {
 			(candidate) => !protectionTrees.some((root) => isWithinPosix(candidate, root)),
 		)
 		: [];
-	// cwd participates in validation just like every other policy path. POSIX
-	// read access is rooted at `/`, so no additional cwd grant is necessary.
+	// cwd participates in validation just like every other policy path. It is
+	// normally inside a write grant or a discovered top-level read-only root,
+	// so it is not added as a separate mount.
 	void cwd;
-	return { readonlyPaths: ["/"], readwritePaths, deniedPaths };
+	if (input.backend === "bubblewrap" && readonlyRoots.length === 0) {
+		throw policyError("bubblewrapReadonlyRoots must be a non-empty discovered host-root list");
+	}
+	return { readonlyPaths: dedupePosix(readonlyRoots), readwritePaths, deniedPaths };
 }
 
 /** @param {Environment} environment @param {string} required */
@@ -299,7 +321,13 @@ const BACKEND_DEFINITIONS = {
 	},
 	bubblewrap: {
 		commandLineStyle: "posix",
-		filesystem: (input) => buildPosixFilesystemPolicy(input, (root) => [root.canonicalPath]),
+		filesystem: (input) => {
+			const roots = input.bubblewrapReadonlyRoots;
+			if (!Array.isArray(roots)) {
+				throw policyError("bubblewrapReadonlyRoots must be a discovered host-root list");
+			}
+			return buildPosixFilesystemPolicy(input, (root) => [root.canonicalPath], roots);
+		},
 		environment: explicitEnvironment,
 		normalizePath: normalizePosixPath,
 		network: bubblewrapNetwork,
@@ -308,7 +336,7 @@ const BACKEND_DEFINITIONS = {
 	},
 	seatbelt: {
 		commandLineStyle: "posix",
-		filesystem: (input) => buildPosixFilesystemPolicy(input, (root) => [root.lexicalPath]),
+		filesystem: (input) => buildPosixFilesystemPolicy(input, (root) => [root.lexicalPath], ["/"]),
 		environment: explicitEnvironment,
 		normalizePath: normalizePosixPath,
 		network: allAllowNetwork,
