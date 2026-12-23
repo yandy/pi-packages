@@ -28,9 +28,9 @@ pi install .
 |---|---|
 | `bash` | Linux/macOS 上是受限 shell。Windows 上以 `exposure: "hidden"` 注册：模型看不到它，每次受限调用都在 spawn 前拒绝；只有显式 `danger-full-access` 才执行原始 Windows `bash` argv。 |
 | `powershell` | 仅 Windows 注册并覆盖；受限命令经 MXC 执行。若宿主 PowerShell 定义无法初始化，会注册一个 hidden 的 fail-closed 占位工具占住名字，绝不执行命令。POSIX 上本包不注册 PowerShell 覆盖。 |
-| `write` / `edit` | 包装宿主工具定义，使用同一套 canonical 写围栏。`workspace-write` 下只允许工作区、会话 temp 和允许的 extra roots；项目配置目录始终拒绝。`danger-full-access` 直接放行。 |
-| `read` | 不覆盖。本包不提供一般读取隔离：只要你的用户能读，受限命令通常也能读；后端 `deniedPaths` 额外拒绝的路径除外。 |
-| `/permission` | 无参数时显示生效模式及来源、所选 MXC 后端与 enforcement、工作区、项目配置/保护状态、会话 temp、extra roots 和 Windows shell 激活状态。传入 `read-only`、`workspace-write` 或 `danger-full-access` 可切换进程级覆盖，父会话和所有子代理会话下一次工具调用立即采用。 |
+| `write` / `edit` | 包装宿主工具定义，使用同一套 canonical 写围栏。`workspace-write` 下只允许工作区、会话 temp 和允许的 extra roots；write/edit 拒绝写入项目配置目录。`danger-full-access` 直接放行。 |
+| `read` | 不覆盖，也不受限。本包不提供一般读取隔离：只要你的用户能读，受限命令通常也能读；后端 `deniedPaths` 会阻止受限 shell 访问部分路径。`read` 工具本身仍可检查受保护项目配置目录下的单个文件。 |
+| `/permission` | 无参数时显示生效模式及来源、所选 MXC 后端与 enforcement、可用时有界的 `MXC detail:` / `MXC warnings:` 诊断、工作区、项目配置/保护状态、会话 temp、extra roots、项目目录 shell 保护和 Windows shell 激活状态。传入 `read-only`、`workspace-write` 或 `danger-full-access` 可切换进程级覆盖，父会话和所有子代理会话下一次工具调用立即采用。 |
 
 本包没有 `/sandbox-release`，也没有 ACL/DACL/完整性标签机制，不会执行 `pi-sandbox` ACL 后端那些常驻 Windows 安全描述符变更。
 
@@ -58,7 +58,7 @@ pi install .
 
 以下限制同样不得理解为更强保证：
 
-- `deniedPaths` 不是“只禁写”过滤器。在把它实现为路径拒绝的后端上，受保护的项目配置目录对受限 shell 可能同时**不可读**。write/edit 围栏只拒绝写，一般不阻止读。
+- `deniedPaths` 不是“只禁写”过滤器。`workspace-write` 下，受保护的项目配置目录会被受限 shell 阻止访问或隐藏，具体形态取决于后端；不保证它仍是一个可读的只读目录。`read-only` 下没有单独的 `.pi` 拒绝规则，但所有普通写入仍被拒绝。两种受限模式下，受限 shell 与 `write` / `edit` 对该目录的写入都会被拒绝，extra roots 不能覆盖 `write` / `edit` 围栏；`danger-full-access` 绕过这些写入限制。未受限的 `read` 工具仍可检查 `.pi` 下的单个文件，因此 shell 隐藏并不是针对该工具的机密性边界。
 - 路径授权不是文件对象级隔离。NTFS/POSIX 硬链接别名、宿主 bind alias、部分 UNC/网络共享布局、可移动介质和不同 OS build 都不在本次已验证保证内；经由别名进行的写入可能无法被词法路径策略阻止。
 - Windows 要求策略路径是绝对盘符或 UNC 路径；卷枚举或共享根无法确定时可能 fail-closed。不要假定所有映射盘、subst 盘或网络盘都与本地固定卷行为一致。
 - 本地化拒绝消息可能无法匹配用于标注和 denial 快速通道的英文签名。强制拒绝与消息分类无关；缺少 `[sandbox: …]` 标记只是分类缺口，不代表围栏失效。
@@ -74,6 +74,9 @@ pi install .
     "pi-sandbox": {
       "mode": "workspace-write",
       "probeTimeoutMs": 5000,
+      "mxc": {
+        "probeTimeoutMs": 10000
+      },
       "extraWritableDirs": []
     }
   }
@@ -83,8 +86,12 @@ pi install .
 | 字段 | 默认值 | 语义 |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`、`workspace-write` 或 `danger-full-access`。非法值告警并回落默认值。 |
-| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限。字段缺省或 JSON `null` 会静默采用 `5000`；其它非数字、非有限数或非正数值发出配置告警并仅把该字段改为 `5000`，保留有效的 `mode` 以及同一命名空间中有效的 extra roots。 |
+| `probeTimeoutMs` | `5000` | host/request probe 的共享回退超时，`pi-sandbox` 也会读取。当生效的 `mxc` 对象没有自己的 `probeTimeoutMs` 时，MXC 使用该值。读取该根值时，字段缺省或 JSON `null` 静默采用 `5000`；其它非数字、非有限数或非正数值发出告警并回退到 `5000`。有效的 `mode` 与 extra roots 会保留。 |
+| `mxc` | 未设置 | MXC 专属设置对象。`null` 或缺省表示不覆盖；非普通对象的 JSON 值（包括数组、字符串、数字和布尔值）会告警并被整体忽略，根 timeout 继续生效。未知键为未来的 MXC 专属项保留，当前忽略且不告警。 |
+| `mxc.probeTimeoutMs` | 未设置；继承 `probeTimeoutMs` | MXC 专属的正数有限毫秒上限。当生效的 `mxc` 对象拥有该 own key 时，它替代 MXC 的根值。显式 JSON `null` 静默采用 `5000`，而不是继承根值；其它非数字、非有限数或非正数值告警并采用 `5000`。只有 timeout 字段受影响。 |
 | `extraWritableDirs` | `[]` | 已存在的绝对目录。`~`、`~/` 与 Windows `~\` 会展开到用户主目录；条目经 canonical 化和去重。缺失、相对或非目录条目逐项告警并忽略；非数组或含非字符串的数组整体忽略。 |
+
+示例中的嵌套 `mxc.probeTimeoutMs: 10000` 仅对 MXC 覆盖共享根值；删除它即可继承根值。因此 timeout 解析顺序为：有效的嵌套值；嵌套键缺失时的生效根值；显式嵌套 `null` 或非法嵌套值对应的固定 `5000` 默认值。非对象 `mxc` 不会丢弃 `mode`、`extraWritableDirs` 或根 timeout。运行时配置仍是扁平结构，`mxc` 不会作为策略对象暴露。
 
 `workspace-write` 下，手动 extra roots 对受限 shell 与 `write` / `edit` **都**生效，Windows 也是如此。它们永远不能覆盖项目配置目录保护。若某个根包含 pi 的 agent 目录，或位于 agent 目录之内，会发出告警，因为受限模型可能借此改写全局设置或扩展；该根仍保留，不会被静默删除。
 
@@ -100,11 +107,15 @@ Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析
 
 全局配置按扩展实例缓存；项目配置按 canonical cwd、信任状态和后端保护能力缓存。重启 pi 是确保设置变更生效的可靠方式，`/reload` 不保证重建这些缓存。本包不读取旧 `sandbox.json` / `sandbox-writable.json`，也从不写 `settings.json`。
 
-probe timeout 的字段级回落同时适用于全局配置和已接受的项目层，非法 timeout 不会把 `read-only` 放宽为 `workspace-write`。任何剩余的核心配置加载/校验异常都 fail-closed 到 `read-only`，而不是普通的 `workspace-write` 默认值。有效 extra roots 仍作为配置值保留，但在 `read-only` 下不授予写权限。
+对于已接受的可信项目层，`mxc` 遵循宿主 SettingsManager 与全局设置的常规对象合并规则。若生效的 `mxc` 对象没有自己的 `probeTimeoutMs`（例如项目 `mxc` 只添加未知键），则继承全局嵌套值。若生效的 `mxc` 对象缺省或为 `null`，则使用根回退。项目设置 `mxc: null` 会有意移除全局嵌套对象，而 `mxc: { "probeTimeoutMs": null }` 选择静默的 `5000` 默认值。不受信任或被忽略的项目层不会读取 `mxc`，也不能改变 timeout 或产生嵌套告警。
+
+项目准入固定采用全局优先：全局 `probeTimeoutMs` 约束用于决定能否接受可信项目层的 host probe。已接受的项目层加载后，若生效的 `probeTimeoutMs` 与全局值不同，扩展会以该有效值和相同的 hooks/platform 再执行一次 host selection，shell 执行与 `/permission` 使用这个最终 verdict；值相同时复用全局优先的 verdict。不支持、不受信任或缺省的项目层不会重新选型。这只是 probe，不是 workload 重试。有效值也会进入 runner policy，因此后续 Windows request probe 仍使用该值；POSIX 没有对应的 request probe。
+
+根 `probeTimeoutMs` 与 `mxc.probeTimeoutMs` 的字段级校验/回落同时适用于全局配置和已接受的项目层，非法 timeout 不会把 `read-only` 放宽为 `workspace-write`。任何剩余的核心配置加载/校验异常都 fail-closed 到 `read-only`，而不是普通的 `workspace-write` 默认值。有效 extra roots 仍作为配置值保留，但在 `read-only` 下不授予写权限。
 
 ### 项目配置目录
 
-`workspace-write` 下，`<workspace>/<CONFIG_DIR_NAME>` 对 `write` / `edit` 始终拒绝，并进入 MXC 保护策略；即使目录尚不存在，或 `extraWritableDirs` 指向它或其祖先，也不例外。受限 shell 启动前，helper 会创建缺失的受保护目录并刷新其解析路径；创建、`lstat` 或 `realpath` 失败都会在 workload 启动前中止。词法路径与解析目标同时保留，避免 symlink/别名让唯一的保护拼写丢失。如前文所述，后端 `deniedPaths` 规则还可能让受限 shell **无法读取**该目录。
+`workspace-write` 下，对 `<workspace>/<CONFIG_DIR_NAME>` 的 `write` / `edit` 写入会被拒绝，且该目录进入 MXC 保护策略；即使目录尚不存在，或 `extraWritableDirs` 指向它或其祖先，也不例外。受限 shell 启动前，helper 会创建缺失的受保护目录并刷新其解析路径；创建、`lstat` 或 `realpath` 失败都会在 workload 启动前中止。词法路径与解析目标同时保留，避免 symlink/别名让唯一的保护拼写丢失。`workspace-write` 下，受限 shell 可能被拒绝访问，或看到该目录为空/被隐藏，具体取决于后端；它不会作为可读的只读目录挂载。`read-only` 下没有单独的 `.pi` 拒绝规则，但所有普通写入都被拒绝。两种受限模式下，受限 shell 与 `write` / `edit` 对该目录的写入都会被拒绝，extra roots 不能覆盖 `write` / `edit` 围栏；`danger-full-access` 绕过这些写入限制。未受限的内建 `read` 工具仍可检查 `.pi` 下的单个文件。
 
 配置告警会先缓冲，直到出现可用 UI。见 [UI 能力](#ui-能力)。
 
@@ -118,7 +129,11 @@ probe timeout 的字段级回落同时适用于全局配置和已接受的项目
 ```
 
 - 目录在第一次实际工具调用时创建。`/permission` 只显示路径，不创建。temp 准备失败会阻止命令或文件写入。
-- 三档模式下的每个模型 shell 命令（包括提权重试）都把 `TMPDIR`、`TMP`、`TEMP` 指向该目录。`read-only` 下目录存在但不可写。在受限模式（`read-only` 与 `workspace-write`）下，覆盖这些变量并不会把写权限授予原始宿主 temp（`/tmp`、宿主原来的 `$TMPDIR`，或 `%TEMP%` 对应的原始 Windows temp 目录）：它只是把命令重定向到会话 temp 根，并不会让原始宿主 temp 本身可写。硬编码的宿主 temp 路径若位于会话 temp 根和其它已授权可写根之外，就会被拒绝，除非 `extraWritableDirs` 条目或其它策略授权覆盖该路径；`danger-full-access` 则绕过 MXC 沙箱限制。应改用被覆盖后的值：POSIX shell 可用 `$TMPDIR` 或 `mktemp`；Windows PowerShell 必须用 `$env:TEMP` 或 `$env:TMPDIR`（`$TMPDIR` 只是普通 PowerShell 变量，`%TEMP%` 也不是 PowerShell 的环境变量展开语法）。
+- 三档模式下的每个模型 shell 命令（包括提权重试）启动时，`TMPDIR`、`TMP`、`TEMP` 都初始指向该目录。Windows 上 ProcessContainer 后端可能在每次调用时把 `TEMP` 与 `TMP` 改写为后端私有存储，也可能改写 `LOCALAPPDATA`。`$env:TMPDIR` 是 PowerShell 中跨调用稳定指向该会话 temp 根的值；POSIX 上稳定值是 `$TMPDIR`。
+- `read-only` 下该会话目录存在但没有写授权，也不存在普通的宿主持久写授权。这不表示任何位置都绝对无法写入：后端可能提供私有的临时暂存区（例如每次调用独立的 Windows AC temp 区域），它不是宿主持久写授权，也不保证跨调用稳定。`workspace-write` 下会话 temp 根是写授权，可保存后续调用仍需使用的文件。
+- 覆盖这些环境变量并不会把写权限授予原始宿主 temp（`/tmp`、宿主原来的 `$TMPDIR`，或 `%TEMP%` 对应的原始 Windows temp 目录）。`workspace-write` 下，硬编码的宿主 temp 路径若位于会话根和其它写授权之外，就会被拒绝，除非 `extraWritableDirs` 条目或其它策略授权覆盖该路径；`read-only` 下无论 extra roots 如何，普通写入都被拒绝。`danger-full-access` 绕过 MXC 沙箱限制。
+- 应使用被覆盖后的值：POSIX shell 可用 `$TMPDIR` 或 `mktemp`；Windows PowerShell 对后续调用仍需使用的文件应使用 `$env:TMPDIR`。Windows 上 `$env:TEMP` 与 `$env:TMP` 可能只在当前调用有效，不要依赖它们跨调用保存内容。`$TMPDIR` 只是普通 PowerShell 变量而不是该环境变量，`%TEMP%` 也不是 PowerShell 的环境变量展开语法。`write` / `edit` 工具不会展开 shell 变量；请使用 `/permission` 输出的 `temp:` 路径，或从 shell 命令取得路径。
+- **打包版 PowerShell 的 `LOCALAPPDATA` 兼容处理：** WindowsApps/MSIX `pwsh.exe` 在 MXC 子进程中可能出现重复的 `LOCALAPPDATA`（[microsoft/mxc#1844](https://github.com/microsoft/mxc/issues/1844)）。仅在受限模式下，当解析到的 shell 是 WindowsApps/MSIX `pwsh.exe` 路径（包括直接的 `WindowsApps\pwsh.exe` 别名与 `WindowsApps\Microsoft.PowerShell*\...\pwsh.exe` 包路径），且 pi 宿主的原始 `LOCALAPPDATA` 非空时，本包会在用户命令前注入经过单引号转义的赋值，把 `$env:LOCALAPPDATA` 恢复为宿主值。上述 WindowsApps 路径之外的普通未打包 `pwsh.exe`、Windows PowerShell `powershell.exe` 与 `danger-full-access` 保持不变。这是环境兼容 workaround，不是额外的文件系统授权或安全边界。
 - `/reload` 保留目录；普通 session shutdown 尽力删除。崩溃残留由位于可写会话目录之外的 pid 标记辅助清扫：pid 已不存在或标记超过 7 天后可被清理。
 - 不自动迁移或搬迁全局缓存。工具提示词要求模型不得通过环境变量或 flag 把缓存/数据目录搬进工作区，除非用户明确要求。
 
@@ -139,9 +154,11 @@ probe timeout 的字段级回落同时适用于全局配置和已接受的项目
 
 扩展只尝试一次 workload spawn。进入 `spawnWithExtendedOptions()` 后绝不重试、不切换后端、不回退裸跑。
 
+- 宿主选型或后端准备失败时，启动错误会在可用时包含经过清理的 probe detail。`/permission` 另行显示 `MXC detail:` 以及最多 5 条去重后的 `MXC warnings:`。每条 detail/warning 都是去除控制字符后的单行文本，最多 500 字符；只有有界字符串会穿过该诊断边界。
 - workload handle 尚未确认时，helper/SDK/probe 失败产生启动错误，退出码 `127`，带 `sandbox-mxc-run:` 签名；命令被报告为未可靠启动。
 - handle 已返回但无法取得终态时，产生不同的 result-unknown 错误，退出码 `125`，带 `sandbox-mxc-result-unknown:` 签名。命令**可能已经执行**；本包不会声称它没有运行。
 - timeout/abort 会终止 helper，workload 进程树由对应后端清理。不设置 SDK workload timeout，pi 外层 timeout/abort 仍是最终控制。日志与错误不会序列化完整环境、request 或原生 `MxcError.details`。
+- workload wait 结束后，MXC process warnings 列表中的字符串条目会以 `[sandbox-mxc-warning] ` 开头的单行诊断转发到 stderr。每条均清理为单行，前缀后的内容最多 500 字符。这些行保留在流式传给模型的输出中，但只会从用于 denial/runner-failure 分类的独立 stderr 副本中移除。它们不计为 denial，不改变 workload 退出码，也不会把本来成功的命令变成沙箱失败。无法读取 warnings 或诊断写入失败会被忽略，不改变结果处理。
 
 ## 与 pi-sandbox 互斥
 
@@ -158,6 +175,8 @@ probe timeout 的字段级回落同时适用于全局配置和已接受的项目
 ## 验收边界
 
 仓库单元与集成套件覆盖三端 MXC request 策略、路径保护、配置、提权和 helper 生命周期。平台相关测试与按能力门禁的真实后端 e2e 入口位于 `tests/win32/` 与 `tests/posix/`。POSIX timeout/abort 用例以唯一 nonce 标记和启动时间识别 helper、workload 父进程与孙进程。Bubblewrap 断言这棵已识别进程树被回收。Seatbelt 断言 helper 终止并观察后代；任何原进程仍存活都会产生带可见原因的显式 skipped/inconclusive 结果，绝不计为强清理通过。跨平台 request 快照、对另一平台测试做类型检查以及能力门禁 skip 都不是真机证据，被 skip 的测试也不算通过。
+
+有界 probe 诊断、workload warning 转发/分类以及打包版 PowerShell 环境 workaround 由包的单元/集成测试覆盖；本次修订不为这些行为声称额外的真机验收。
 
 **0.1.0** 的真机执行验收范围是 **Windows 11 build 26300、Node 26.14.0** 与 **CachyOS 内核 7.3.9、Node 26.13.1、bwrap 0.13.1、slirp4netns 1.3.8**。Windows 上 ProcessContainer 能力探针、真实 workload 验收、包测试与真实 tarball 安装/加载探针均通过。Linux 上真实 Bubblewrap 套件通过，覆盖授权根与 read-only 模式、根外写入拒绝、`.pi` 保护、`/dev/null` 与 ignored-stdio spawn、egress/loopback/ingress 策略，以及 helper 终止和进程树清理。**macOS 尚未真机验收**；Seatbelt e2e 入口仍受能力门禁，未在受支持硬件上执行。审批行为只有单元/集成验证，不声称完成真实模型驱动的交互审批会话。
 

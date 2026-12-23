@@ -323,6 +323,66 @@ describe("MXC single-attempt lifecycle", () => {
 		expect(fixture.stderr.write).not.toHaveBeenCalled();
 	});
 
+	it("forwards string workload warnings once after wait with a stable single-line prefix", async () => {
+		const fixture = makeDeps({ waitResult: { exitCode: 7, timedOut: false } });
+		let reads = 0;
+		Object.defineProperty(fixture.child, "warnings", {
+			configurable: true,
+			get: () => {
+				reads += 1;
+				fixture.calls.push("warnings");
+				return ["resolver pin failed", "bad\ncontrol", { native: "native-warning-secret" }, 42];
+			},
+		});
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(7);
+		expect(reads).toBe(1);
+		expect(fixture.calls.slice(-3)).toEqual(["wait", "warnings", "dispose"]);
+		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+		const output = fixture.stderr.write.mock.calls.map(([line]) => line).join("");
+		expect(output).toBe(
+			"\n[sandbox-mxc-warning] resolver pin failed\n" +
+				"\n[sandbox-mxc-warning] bad control\n",
+		);
+		expect(output).not.toContain("native-warning-secret");
+	});
+
+	it("scrubs and bounds each workload warning to one 500-character detail", async () => {
+		const fixture = makeDeps();
+		Object.defineProperty(fixture.child, "warnings", {
+			configurable: true,
+			value: [`${"x".repeat(600)}\u0000native-warning-secret`],
+		});
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(23);
+		const output = fixture.stderr.write.mock.calls.map(([line]) => line).join("");
+		expect(output).toBe(`\n[sandbox-mxc-warning] ${"x".repeat(500)}\n`);
+	});
+
+	it("ignores unreadable workload warnings without changing the exit code or skipping dispose", async () => {
+		const fixture = makeDeps({ waitResult: { exitCode: 9, timedOut: false } });
+		Object.defineProperty(fixture.child, "warnings", {
+			configurable: true,
+			get: () => {
+				throw new Error("warnings unavailable");
+			},
+		});
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(9);
+		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+		expect(fixture.stderr.write).not.toHaveBeenCalled();
+	});
+
+	it("ignores warning stream write failures and still disposes with the workload exit code", async () => {
+		const fixture = makeDeps({ waitResult: { exitCode: 11, timedOut: false } });
+		Object.defineProperty(fixture.child, "warnings", {
+			configurable: true,
+			value: ["resolver pin failed"],
+		});
+		fixture.stderr.write.mockImplementation(() => {
+			throw new Error("stderr closed");
+		});
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(11);
+		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+	});
+
 	it("keeps environment and native error details out of diagnostics", async () => {
 		const error = Object.assign(new Error("spawn rejected"), { details: { native: "native-detail-secret" } });
 		const fixture = makeDeps({ spawnError: error });

@@ -67,7 +67,7 @@ export interface SandboxToolDeps {
 	permission: PermissionState;
 	hooks?: BackendHooks;
 	spawnFn?: SpawnFn;
-	/** A preselected MXC backend shared by project governance and this call's shell policy. */
+	/** Optional global-first admission selection; a different effective project timeout reselects for execution. */
 	selected?: SelectedRunner;
 	host?: Host;
 	emitEvent?: EmitEvent;
@@ -229,8 +229,15 @@ function withPlaceholderStripping<T>(base: ((args: unknown) => T) | undefined): 
 	return (args: unknown): T => stripEscalationPlaceholders(base === undefined ? args : base(args)) as T;
 }
 
+export const BASH_TEMP_GUIDELINE =
+	"Temp files go under the session temp dir ($TMPDIR) — it is private to this session and stable across calls. Write access to the original /tmp is not granted by default in confined modes: read-only has no ordinary write roots, while workspace-write may allow an explicitly granted extra/policy path. A command that hard-codes /tmp may be denied; use $TMPDIR or mktemp, not escalation.";
+
+export const POWERSHELL_TEMP_GUIDELINE =
+	"Temp files go under the session temp dir ($env:TMPDIR) — in workspace-write it is private to this session and stable across calls. $env:TEMP and $env:TMP may be rewritten by the backend for each call and are not guaranteed to be stable across calls; use them only for the current call. Do not hard-code the original host temp path; put files you need in later calls under $env:TMPDIR, and do not escalate just for temp.";
+
+/** Write/edit cannot expand shell variables in path arguments, so name both ways to discover the exact root. */
 export const TEMP_GUIDELINE =
-	"Temp files go under the session temp dir ($TMPDIR; TMP and TEMP point there too) — it is private to this session and stable across calls. The OS temp dir (/tmp, %TEMP%) is read-only in confined modes: a command that hard-codes it is denied, and the fix is $TMPDIR or mktemp, not escalation.";
+	"Keep temp files under the session temp dir: use the `temp:` path from /permission, or read $TMPDIR in bash / $env:TMPDIR in PowerShell. It is private to this session and stable across calls. Write access to the original OS temp dir (/tmp or the host %TEMP%) is not granted by default in confined modes: read-only has no ordinary write roots, while workspace-write may allow an explicitly granted extra/policy path. Do not hard-code it or escalate just for temp.";
 
 export const ENV_REDIRECT_GUIDELINE =
 	"For `uv sync`, `pnpm install`, and similar commands that need to write global stores or caches, escalate rather than relocating those directories into the workspace via env vars, flags, or config files — unless the user explicitly asked for that relocation.";
@@ -239,7 +246,7 @@ export const ESCALATION_GUIDELINE =
 	"Use escalation only when the exact call is known to require a wider mode; never add it defensively. Proactive approval is rate-limited. After a sandbox denial marker, retry the exact same call once with sandbox_permissions (the narrowest wider mode that suffices) plus justification; denial retries do not consume the proactive budget. If proactive escalation is rate-limited, continue under the current mode and do not rewrite the call to bypass the sandbox. If denied or unavailable, stop and explain instead of working around it.";
 
 /** Exact-string sharing lets pi deduplicate these rules across every overridden tool. */
-export const SHARED_SANDBOX_GUIDELINES = [TEMP_GUIDELINE, ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE] as const;
+export const SHARED_SANDBOX_GUIDELINES = [ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE] as const;
 
 /** Independent of host metadata: a failed host builder must still occupy the builtin's name. */
 function createFailClosedPowerShellTool() {
@@ -248,7 +255,7 @@ function createFailClosedPowerShellTool() {
 		label: "powershell (sandboxed)",
 		description: "PowerShell is unavailable because the sandbox override could not be initialized; no command can run.",
 		promptSnippet: "PowerShell is unavailable because its sandbox override failed to initialize.",
-		promptGuidelines: [...SHARED_SANDBOX_GUIDELINES],
+		promptGuidelines: [POWERSHELL_TEMP_GUIDELINE, ...SHARED_SANDBOX_GUIDELINES],
 		parameters: Type.Object({
 			command: Type.String(),
 			timeout: Type.Optional(Type.Number()),
@@ -341,11 +348,11 @@ interface ToolMetadata {
 	prepareArguments?: (args: unknown) => unknown;
 }
 
-function decorateTool<T extends ToolMetadata>(base: T): T {
+function decorateTool<T extends ToolMetadata>(base: T, tempGuideline: string = TEMP_GUIDELINE): T {
 	return {
 		...base,
 		label: `${base.label} (sandboxed)`,
-		promptGuidelines: [...(base.promptGuidelines ?? []), ...SHARED_SANDBOX_GUIDELINES],
+		promptGuidelines: [...(base.promptGuidelines ?? []), tempGuideline, ...SHARED_SANDBOX_GUIDELINES],
 		parameters: extendParams(base.parameters),
 		prepareArguments: withPlaceholderStripping(base.prepareArguments),
 	} as T;
@@ -397,7 +404,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			config = deps.getConfig(configContext);
 		} else {
 			const globalConfig = getSandboxConfig();
-			// Project governance selects with global values first; the shell reuses that exact verdict.
+			// Admission is global-first; an accepted project with a different effective timeout reselects for the shell.
 			const resolution = resolveWorkspaceConfig({ ...configContext, globalConfig });
 			config = resolution.config;
 			selected = resolution.selected;
@@ -464,7 +471,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	};
 
 	const bash = {
-		...decorateTool(baseBash),
+		...decorateTool(baseBash, BASH_TEMP_GUIDELINE),
 		...(host.refusedShells.includes("bash") ? { exposure: "hidden" as const } : {}),
 		async execute(
 			toolCallId: string,
@@ -524,7 +531,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		try {
 			if (basePowerShell === undefined) return createFailClosedPowerShellTool();
 			return {
-				...decorateTool(basePowerShell),
+				...decorateTool(basePowerShell, POWERSHELL_TEMP_GUIDELINE),
 				async execute(
 					toolCallId: string,
 					params: Record<string, unknown>,

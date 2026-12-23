@@ -131,14 +131,41 @@ describe("confine", () => {
 		expect(message).not.toMatch(/bwrap/iu);
 	});
 
-	it("turns selected backend preparation failure into SandboxUnavailableError", () => {
-		expect(() =>
+	it("uses host wording and includes the selected probe detail when the runner is unavailable", () => {
+		let thrown: unknown;
+		try {
+			confine(["true"], "read-only", workspace, {
+				tempRoot,
+				selected: { runner: "unavailable", detail: "bubblewrap missing network tools" },
+				hooks,
+			});
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(SandboxUnavailableError);
+		const message = (thrown as Error).message;
+		expect(message).toContain("no usable MXC sandbox runner");
+		expect(message).toContain("bubblewrap missing network tools");
+		expect(message).toContain("NOT executed");
+		expect(message).not.toContain("failed before confirming workload startup");
+	});
+
+	it("turns selected backend preparation failure into a host-phase SandboxUnavailableError with detail", () => {
+		let thrown: unknown;
+		try {
 			confine(["true"], "workspace-write", workspace, {
 				tempRoot,
 				selected,
 				hooks: { ...hooks, existsSync: () => false },
-			}),
-		).toThrowError(SandboxUnavailableError);
+			});
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(SandboxUnavailableError);
+		const message = (thrown as Error).message;
+		expect(message).toContain("helper runtime is unavailable");
+		expect(message).toContain("no usable MXC sandbox runner");
+		expect(message).not.toContain("failed before confirming workload startup");
 	});
 });
 

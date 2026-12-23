@@ -90,7 +90,10 @@ describe("ProcessContainer backend", () => {
 			},
 		};
 		expect(processcontainerBackend.prepare(broken).ok).toBe(false);
-		expect(processcontainerBackend.probe(broken, 100)).toBe("unusable");
+		expect(processcontainerBackend.probe(broken, 100)).toMatchObject({
+			enforcement: "unusable",
+			detail: expect.any(String),
+		});
 		expect(
 			processcontainerBackend.probe(
 				{ ...hooks, probe: () => {
@@ -98,18 +101,35 @@ describe("ProcessContainer backend", () => {
 				} },
 				100,
 			),
-		).toBe("unusable");
+		).toEqual({ enforcement: "unusable", detail: "probe failed" });
 	});
 
 	it("rejects an invalid probe budget instead of making an unbounded call", () => {
 		const probe = vi.fn(() => ({ usable: true }));
-		expect(processcontainerBackend.probe({ ...hooks, probe }, 0)).toBe("unusable");
+		expect(processcontainerBackend.probe({ ...hooks, probe }, 0)).toMatchObject({ enforcement: "unusable" });
 		expect(probe).not.toHaveBeenCalled();
 	});
 
 	it("forwards the exact probe timeout and backend to an injected verdict", () => {
 		const probe = vi.fn(() => ({ usable: true }));
-		expect(processcontainerBackend.probe({ ...hooks, probe }, 4321)).toBe(processcontainerBackend.enforcement);
+		expect(processcontainerBackend.probe({ ...hooks, probe }, 4321)).toEqual({
+			enforcement: processcontainerBackend.enforcement,
+		});
 		expect(probe).toHaveBeenCalledExactlyOnceWith("processcontainer", 4321);
+	});
+
+	it("returns unusable with the probe detail and deduped warnings", () => {
+		const result = processcontainerBackend.probe(
+			{
+				...hooks,
+				probe: () => ({ usable: false, detail: "report error", warnings: ["one", "one", "two"] }),
+			},
+			4321,
+		);
+		expect(result).toEqual({
+			enforcement: "unusable",
+			detail: "report error",
+			warnings: ["one", "two"],
+		});
 	});
 });

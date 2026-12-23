@@ -60,7 +60,11 @@ describe("standalone MXC probe", () => {
 			probe: vi.fn(() => windowsProbe()),
 		};
 		const result = await runProbe(["--backend", "bubblewrap"], sdk);
-		expect(JSON.parse(result.output)).toMatchObject({ available: false, network: false });
+		expect(JSON.parse(result.output)).toMatchObject({
+			available: false,
+			network: false,
+			detail: expect.stringContaining("missing tools"),
+		});
 		expect(sdk.probe).not.toHaveBeenCalled();
 	});
 
@@ -72,7 +76,82 @@ describe("standalone MXC probe", () => {
 			}),
 		};
 		const result = await runProbe(["--backend", "seatbelt"], sdk);
-		expect(JSON.parse(result.output).available).toBe(false);
+		const verdict = JSON.parse(result.output);
+		expect(verdict.available).toBe(false);
+		expect(verdict.detail).toContain("native asset missing");
+	});
+
+	it("ignores non-string unavailable reasons instead of serializing native objects", async () => {
+		const sdk = {
+			getPlatformSupport: () => ({
+				...support("seatbelt"),
+				unavailableReasons: { seatbelt: { message: "native-detail-secret" } },
+			}),
+		};
+		const result = await runProbe(["--backend", "seatbelt"], sdk);
+		const verdict = JSON.parse(result.output);
+		expect(verdict.available).toBe(false);
+		expect(verdict.detail).toEqual(expect.any(String));
+		expect(verdict.detail).not.toContain("native-detail-secret");
+		expect(result.output).not.toContain("native-detail-secret");
+	});
+
+	it.each([
+		["report error", { ...windowsProbe(), error: "native probe failed" }, /native probe failed/u],
+		["tier", { ...windowsProbe(), tier: "appcontainer-dacl" }, /tier/iu],
+		[
+			"deny paths",
+			{ ...windowsProbe(), probes: { baseContainerSupportsDenyPaths: false } },
+			/deny-path/iu,
+		],
+	])("projects Windows %s into the unavailable detail", async (_name, report, expected) => {
+		const sdk = {
+			getPlatformSupport: vi.fn(() => support("processcontainer")),
+			probe: vi.fn(() => report),
+		};
+		const result = await runProbe(["--backend", "processcontainer"], sdk);
+		const verdict = JSON.parse(result.output);
+		expect(verdict.available).toBe(false);
+		expect(verdict.detail).toMatch(expected);
+	});
+
+	it("dedupes, single-lines and caps report warnings without accepting non-string values", async () => {
+		const longWarning = "x".repeat(600);
+		const sdk = {
+			getPlatformSupport: () => support("processcontainer"),
+			probe: () => ({
+				...windowsProbe(),
+				warnings: [
+					"same",
+					"same",
+					"line\nbreak",
+					`  ${longWarning}  `,
+					42,
+					{ native: "native-warning-secret" },
+					"w3",
+					"w4",
+					"w5",
+				],
+			}),
+		};
+		const result = await runProbe(["--backend", "processcontainer"], sdk);
+		const verdict = JSON.parse(result.output);
+		expect(verdict.available).toBe(true);
+		expect(verdict.warnings).toEqual(["same", "line break", longWarning.slice(0, 500), "w3", "w4"]);
+		expect(result.output).not.toContain("native-warning-secret");
+		for (const warning of verdict.warnings) {
+			expect(warning.length).toBeLessThanOrEqual(500);
+			expect(warning).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/u);
+		}
+	});
+
+	it("includes native platform isolation warnings in the host warnings", async () => {
+		const sdk = {
+			getPlatformSupport: () => ({ ...support("processcontainer"), isolationWarnings: ["isolation degraded"] }),
+			probe: () => windowsProbe(),
+		};
+		const result = await runProbe(["--backend", "processcontainer"], sdk);
+		expect(JSON.parse(result.output).warnings).toEqual(["isolation degraded"]);
 	});
 
 	it("reads the complete Windows request only from stdin", async () => {
@@ -165,6 +244,43 @@ describe("parseMxcProbeOutput", () => {
 	])("rejects %s", (_name, output) => {
 		const request = _name === "host output for request";
 		expect(parseMxcProbeOutput(output, "processcontainer", request).usable).toBe(false);
+	});
+
+	it("carries bounded failure detail and deduped warnings from one JSON line", () => {
+		const output = JSON.stringify({
+			...windows,
+			available: false,
+			detail: "missing tools",
+			warnings: ["missing tools", "missing tools", 7],
+		});
+		expect(parseMxcProbeOutput(output, "processcontainer")).toEqual({
+			usable: false,
+			detail: "missing tools",
+			warnings: ["missing tools"],
+		});
+	});
+
+	it("preserves normalized detail and warnings on a usable verdict", () => {
+		const output = JSON.stringify({
+			...windows,
+			detail: "  reduced\u0000 isolation\n detail  ",
+			warnings: [" one ", "one", "line\nbreak", 42],
+		});
+		expect(parseMxcProbeOutput(output, "processcontainer")).toEqual({
+			usable: true,
+			detail: "reduced isolation detail",
+			warnings: ["one", "line break"],
+		});
+	});
+
+	it("omits non-string successful detail instead of stringifying it", () => {
+		const output = JSON.stringify({
+			...windows,
+			detail: { message: "native-detail-secret" },
+		});
+		const verdict = parseMxcProbeOutput(output, "processcontainer");
+		expect(verdict).toEqual({ usable: true });
+		expect(JSON.stringify(verdict)).not.toContain("native-detail-secret");
 	});
 
 	it("does not reuse Windows tier and deny requirements for POSIX", () => {

@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { runMxcProbe } from "../runtime/mxc-probe.js";
+import { safeDetail } from "../runtime/cli.js";
+import { boundedProbeWarnings, runMxcProbe, safeProbeDetail } from "../runtime/mxc-probe.js";
 import type {
 	Backend,
 	BackendHooks,
 	BackendPreparation,
+	BackendProbeResult,
 	MxcNodeRuntimeVersionFacts,
 	RunnerPolicy,
 	SandboxEnforcement,
@@ -124,14 +126,31 @@ export function probeMxcBackend(
 	timeoutMs: number,
 	enforcement: SandboxEnforcement,
 	windowsRuntime: boolean,
-): SandboxEnforcement | "unusable" {
-	if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return "unusable";
+): BackendProbeResult {
+	if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+		return { enforcement: "unusable", detail: "MXC host probe timeout must be a positive finite number" };
+	}
 	try {
 		const runtime = resolveMxcHelper(hooks, windowsRuntime);
-		if (runtime === undefined) return "unusable";
+		if (runtime === undefined) {
+			return { enforcement: "unusable", detail: `${backend} MXC helper runtime is unavailable` };
+		}
 		const verdict = hooks.probe?.(backend, timeoutMs) ?? runMxcProbe(backend, runtime, timeoutMs, hooks.spawnSync);
-		return verdict.usable ? enforcement : "unusable";
-	} catch {
-		return "unusable";
+		const detail = safeProbeDetail(verdict.detail);
+		const warnings = boundedProbeWarnings(verdict.warnings);
+		const diagnostics = {
+			...(detail === undefined ? {} : { detail }),
+			...(warnings === undefined ? {} : { warnings }),
+		};
+		if (!verdict.usable) {
+			return {
+				enforcement: "unusable",
+				detail: detail ?? `${backend} MXC host probe failed`,
+				...(warnings === undefined ? {} : { warnings }),
+			};
+		}
+		return { enforcement, ...diagnostics };
+	} catch (error) {
+		return { enforcement: "unusable", detail: safeDetail(error) };
 	}
 }

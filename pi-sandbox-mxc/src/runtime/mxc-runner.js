@@ -8,6 +8,8 @@ import { RESULT_UNKNOWN_EXIT, STARTUP_FAILURE_EXIT, safeDetail, writeLine } from
 import { buildContainerRequest } from "./mxc-policy.js";
 import { runMxcRequestProbe } from "./mxc-probe.js";
 
+const WORKLOAD_WARNING_PREFIX = "[sandbox-mxc-warning] ";
+
 /**
  * @typedef {import("../backends/types.js").Backend} Backend
  * @typedef {import("../backends/types.js").ProtectedProjectRoot} ProtectedProjectRoot
@@ -260,6 +262,17 @@ export async function mxcRunnerMain(rawArgs, deps = {}) {
 		exitCode = result.exitCode;
 	} catch (error) {
 		terminalError = error;
+	}
+	try {
+		const warnings = child.warnings;
+		if (Array.isArray(warnings)) {
+			for (const warning of warnings) {
+				if (typeof warning !== "string") continue;
+				writeLine(stderr, `\n${WORKLOAD_WARNING_PREFIX}${safeDetail(warning)}\n`);
+			}
+		}
+	} catch {
+		// Warning diagnostics are best-effort and must not change the workload result.
 	}
 	try {
 		child.dispose();

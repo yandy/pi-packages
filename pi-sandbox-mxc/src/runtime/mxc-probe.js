@@ -4,12 +4,13 @@ import { spawnSync } from "node:child_process";
 import { safeDetail } from "./cli.js";
 
 const MAX_PROBE_OUTPUT = 64 * 1024;
+const MAX_PROBE_WARNINGS = 5;
 
 /**
  * @typedef {import("../backends/types.js").Backend} Backend
  * @typedef {import("@microsoft/mxc-sdk/v1").ContainerRequest} ContainerRequest
  * @typedef {typeof import("@microsoft/mxc-sdk/v1")} MxcSdk
- * @typedef {{ usable: boolean, detail?: string }} ProbeVerdict
+ * @typedef {{ usable: boolean, detail?: string, warnings?: string[] }} ProbeVerdict
  * @typedef {{ node: string, probe: string }} ProbeRuntime
  * @typedef {object} MxcProbeDeps
  * @property {() => Promise<MxcSdk>} [importSdk]
@@ -17,14 +18,80 @@ const MAX_PROBE_OUTPUT = 64 * 1024;
  * @property {string} [input]
  */
 
-/** @param {string} detail @returns {ProbeVerdict} */
-function unavailable(detail) {
-	return { usable: false, detail };
+/**
+ * SDK diagnostics cross the boundary only as non-empty strings. Native reason
+ * objects, error `details`, requests and environments are intentionally rejected.
+ * @param {unknown} value
+ * @returns {string | undefined}
+ */
+export function safeProbeDetail(value) {
+	if (typeof value !== "string" || value.trim().length === 0) return undefined;
+	const detail = safeDetail(value);
+	// safeDetail uses this fixed fallback for control-only/empty strings. Do not
+	// replace a legitimate SDK string that happens to equal the fallback.
+	if (detail === "unknown MXC helper failure" && value.trim() !== detail) return undefined;
+	return detail;
+}
+
+/**
+ * Dedupe after control stripping and bounding, and accept at most five strings.
+ * @param {unknown} values
+ * @returns {string[] | undefined}
+ */
+export function boundedProbeWarnings(values) {
+	if (!Array.isArray(values)) return undefined;
+	/** @type {Set<string>} */
+	const seen = new Set();
+	/** @type {string[]} */
+	const warnings = [];
+	for (const value of values) {
+		const warning = safeProbeDetail(value);
+		if (warning === undefined || seen.has(warning)) continue;
+		seen.add(warning);
+		warnings.push(warning);
+		if (warnings.length === MAX_PROBE_WARNINGS) break;
+	}
+	return warnings.length > 0 ? warnings : undefined;
+}
+
+/**
+ * @param {string} detail
+ * @param {string[]} [warnings]
+ * @returns {ProbeVerdict}
+ */
+function unavailable(detail, warnings) {
+	return {
+		usable: false,
+		detail: safeProbeDetail(detail) ?? "MXC probe reported unavailable",
+		...(warnings !== undefined && warnings.length > 0 ? { warnings } : {}),
+	};
 }
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
 function isRecord(value) {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Explain a negative verdict when the helper did not supply a concrete reason.
+ * @param {Record<string, unknown>} parsed
+ * @param {Backend} backend
+ * @param {boolean} request
+ * @returns {string}
+ */
+function unavailableFactDetail(parsed, backend, request) {
+	if (!request && parsed.platformSupported !== true) return "MXC platform support is unavailable";
+	if (!request && parsed.backendAvailable !== true) return `${backend} MXC backend is unavailable`;
+	if (backend === "processcontainer" && parsed.tier !== "base-container") {
+		return "ProcessContainer probe did not confirm base-container tier support";
+	}
+	if (backend === "processcontainer" && parsed.denyPaths !== true) {
+		return "ProcessContainer probe did not confirm base-container deny-path support";
+	}
+	if (!request && backend === "bubblewrap" && parsed.network !== true) {
+		return "Bubblewrap probe did not confirm its egress network toolchain";
+	}
+	return `MXC probe reported ${backend} unavailable`;
 }
 
 /**
@@ -48,24 +115,49 @@ export function parseMxcProbeOutput(stdout, backend, request = false) {
 		return unavailable("MXC probe output is not valid JSON");
 	}
 	if (!isRecord(parsed)) return unavailable("MXC probe output is not a JSON object");
-	if (parsed.available !== true) return unavailable("MXC probe reported unavailable");
-	if (parsed.backend !== backend) return unavailable("MXC probe reported a contradictory backend");
-	if (parsed.error !== undefined && parsed.error !== null) return unavailable("MXC probe reported an error");
+	const warnings = boundedProbeWarnings(parsed.warnings);
+	const reportedDetail = safeProbeDetail(parsed.detail);
+	const reportedError = safeProbeDetail(parsed.error);
+	if (parsed.available !== true) {
+		return unavailable(
+			reportedDetail ?? reportedError ?? unavailableFactDetail(parsed, backend, request),
+			warnings,
+		);
+	}
+	if (parsed.backend !== backend) {
+		return unavailable(reportedDetail ?? "MXC probe reported a contradictory backend", warnings);
+	}
+	if (parsed.error !== undefined && parsed.error !== null) {
+		return unavailable(reportedError ?? reportedDetail ?? "MXC probe reported an error", warnings);
+	}
 	if ((parsed.request === true) !== request || (parsed.request !== undefined && typeof parsed.request !== "boolean")) {
-		return unavailable("MXC probe confused host and request verdicts");
+		return unavailable("MXC probe confused host and request verdicts", warnings);
 	}
 	if (!request && (parsed.platformSupported !== true || parsed.backendAvailable !== true)) {
-		return unavailable("MXC probe did not confirm platform and backend availability");
+		return unavailable(
+			reportedDetail ?? unavailableFactDetail(parsed, backend, request),
+			warnings,
+		);
 	}
 	if (backend === "processcontainer") {
 		if (parsed.tier !== "base-container" || parsed.denyPaths !== true) {
-			return unavailable("ProcessContainer probe did not confirm base-container deny-path support");
+			return unavailable(
+				reportedDetail ?? unavailableFactDetail(parsed, backend, request),
+				warnings,
+			);
 		}
 	}
 	if (backend === "bubblewrap" && parsed.network !== true) {
-		return unavailable("Bubblewrap probe did not confirm its egress network toolchain");
+		return unavailable(
+			reportedDetail ?? "Bubblewrap probe did not confirm its egress network toolchain",
+			warnings,
+		);
 	}
-	return { usable: true };
+	return {
+		usable: true,
+		...(reportedDetail === undefined ? {} : { detail: reportedDetail }),
+		...(warnings !== undefined ? { warnings } : {}),
+	};
 }
 
 /** @param {unknown} value @returns {value is Backend} */
@@ -109,6 +201,26 @@ function safeTier(value) {
 }
 
 /**
+ * @param {{ error?: unknown }} report
+ * @param {string | undefined} tier
+ * @param {boolean} denyPaths
+ * @param {"host" | "request"} kind
+ * @returns {string | undefined}
+ */
+function processContainerUnavailableDetail(report, tier, denyPaths, kind) {
+	if (report.error != null) {
+		return safeProbeDetail(report.error) ?? `ProcessContainer ${kind} probe reported an error`;
+	}
+	if (tier !== "base-container") {
+		return tier === undefined
+			? `ProcessContainer ${kind} probe could not determine the isolation tier; base-container is required`
+			: `ProcessContainer ${kind} probe selected isolation tier ${tier}; base-container is required`;
+	}
+	if (!denyPaths) return `ProcessContainer ${kind} probe did not confirm base-container deny-path support`;
+	return undefined;
+}
+
+/**
  * Project SDK support into safe primitive facts. No native report, warning,
  * reason object, request or environment is serialized.
  * @param {Backend} backend
@@ -124,6 +236,18 @@ function hostVerdict(backend, sdk) {
 	const verdict = { backend, request: false };
 	setBoolean(verdict, "platformSupported", platformSupported);
 	setBoolean(verdict, "backendAvailable", backendAvailable);
+	/** @type {unknown[]} */
+	const warningValues = [...(Array.isArray(support.isolationWarnings) ? support.isolationWarnings : [])];
+	/** @type {string | undefined} */
+	let detail;
+	if (!platformSupported) {
+		detail = safeProbeDetail(support.reason) ?? "MXC platform support is unavailable";
+	} else if (!backendAvailable) {
+		detail =
+			safeProbeDetail(unavailableReasons[backend]) ??
+			safeProbeDetail(support.reason) ??
+			`${backend} MXC backend is unavailable`;
+	}
 	let available = platformSupported && backendAvailable;
 	if (backend === "processcontainer") {
 		const report = available ? sdk.probe() : undefined;
@@ -135,12 +259,30 @@ function hostVerdict(backend, sdk) {
 		const denyPaths = report?.probes?.baseContainerSupportsDenyPaths === true;
 		verdict.tier = tier;
 		verdict.denyPaths = denyPaths;
+		if (report !== undefined) {
+			detail = processContainerUnavailableDetail(report, tier, denyPaths, "host") ?? detail;
+			if (Array.isArray(report.warnings)) warningValues.push(...report.warnings);
+		}
 		available = available && tier === "base-container" && denyPaths && report?.error == null;
 	} else if (backend === "bubblewrap") {
-		const network = support.bubblewrapNetwork?.proxyEnforcement === "supported";
+		const networkSupport = support.bubblewrapNetwork;
+		const network = networkSupport?.proxyEnforcement === "supported";
 		verdict.network = network;
+		if (Array.isArray(networkSupport?.warnings)) warningValues.push(...networkSupport.warnings);
+		if (available && !network) {
+			const reason = (boundedProbeWarnings(networkSupport?.warnings) ?? []).join("; ");
+			detail =
+				reason.length > 0
+					? `Bubblewrap egress network toolchain is unavailable: ${reason}`
+					: "Bubblewrap egress network toolchain is unavailable";
+		}
 		available = available && network;
 	}
+	if (!available && detail === undefined) detail = `${backend} MXC backend is unavailable`;
+	const boundedDetail = detail === undefined ? undefined : safeProbeDetail(detail);
+	if (boundedDetail !== undefined) verdict.detail = boundedDetail;
+	const warnings = boundedProbeWarnings(warningValues);
+	if (warnings !== undefined) verdict.warnings = warnings;
 	verdict.available = available;
 	return verdict;
 }
@@ -150,12 +292,16 @@ function requestVerdict(sdk, request) {
 	const report = sdk.probe(request);
 	const tier = safeTier(report.tier);
 	const denyPaths = report.probes?.baseContainerSupportsDenyPaths === true;
+	const detail = processContainerUnavailableDetail(report, tier, denyPaths, "request");
+	const warnings = boundedProbeWarnings(report.warnings);
 	return {
-		available: tier === "base-container" && denyPaths && report.error == null,
+		available: detail === undefined,
 		backend: "processcontainer",
 		request: true,
 		tier,
 		denyPaths,
+		...(detail !== undefined ? { detail } : {}),
+		...(warnings !== undefined ? { warnings } : {}),
 	};
 }
 

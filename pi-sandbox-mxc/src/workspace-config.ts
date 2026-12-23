@@ -7,7 +7,7 @@ export interface WorkspaceConfigResolution {
 	config: SandboxConfig;
 	projectState: ProjectConfigState;
 	runnerKind: string;
-	/** The single global-first verdict reused by this call's shell policy. */
+	/** Global-first admission verdict, or the final effective-timeout verdict for shell/status use. */
 	selected?: SelectedRunner;
 }
 
@@ -22,7 +22,8 @@ export function readProjectTrusted(ctx: { isProjectTrusted?: () => boolean }): b
 
 /**
  * Select with global values before accepting project settings. A project layer is enabled only after
- * the host's MXC backend has been selected successfully and declares protected-root support.
+ * the host's MXC backend has been selected successfully and declares protected-root support. Once accepted,
+ * a different effective timeout causes one final host selection for shell/status use.
  */
 export function resolveWorkspaceConfig(input: {
 	cwd: string;
@@ -63,5 +64,14 @@ export function resolveWorkspaceConfig(input: {
 		projectLayerAllowed: supported,
 		runnerKind: selected.runner,
 	});
-	return { config, projectState: supported ? "enabled" : "unsupported", runnerKind: selected.runner, selected };
+	const finalSelected =
+		supported && config.probeTimeoutMs !== globalConfig.probeTimeoutMs
+			? selectRunner(config.probeTimeoutMs, { ...input.hooks, platform: input.platform })
+			: selected;
+	return {
+		config,
+		projectState: supported ? "enabled" : "unsupported",
+		runnerKind: selected.runner,
+		selected: finalSelected,
+	};
 }

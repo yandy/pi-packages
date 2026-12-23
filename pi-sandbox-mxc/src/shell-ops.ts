@@ -35,6 +35,22 @@ export interface ShellOpsOptions extends ConfineOptions {
 /** Only the final 8 KiB are retained for failure/denial classification; all output still streams. */
 const STDERR_TAIL_BYTES = 8192;
 
+const MXC_WARNING_PREFIX = "[sandbox-mxc-warning] ";
+
+/** Remove only complete runner warning lines from the classification copy, preserving line breaks. */
+function withoutMxcWarningLines(stderr: string): string {
+	return stderr
+		.split("\n")
+		.map((line) => (line.startsWith(MXC_WARNING_PREFIX) ? "" : line))
+		.join("\n");
+}
+
+/** Drop the line fragment at the start of a byte-truncated tail through its next LF. */
+function withoutLeadingPartialLine(stderr: string): string {
+	const newline = stderr.indexOf("\n");
+	return newline === -1 ? "" : stderr.slice(newline + 1);
+}
+
 /** Shared shell execution chain: one spawn, one outer timeout, streaming output and host-owned process cleanup. */
 export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 	return {
@@ -84,6 +100,7 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 
 				const stderrTailChunks: Buffer[] = [];
 				let stderrTailBytes = 0;
+				let lastDiscardedStderrByte: number | undefined;
 				child.stdout?.on("data", (chunk: Buffer) => execOpts.onData(chunk));
 				child.stderr?.on("data", (chunk: Buffer | string) => {
 					const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
@@ -96,10 +113,12 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 						const first = stderrTailChunks[0];
 						if (first === undefined) break;
 						if (first.length <= overflow) {
+							lastDiscardedStderrByte = first[first.length - 1];
 							stderrTailChunks.shift();
 							stderrTailBytes -= first.length;
 							overflow -= first.length;
 						} else {
+							lastDiscardedStderrByte = first[overflow - 1];
 							// Copy a partial remainder so a large original Buffer is not retained.
 							stderrTailChunks[0] = Buffer.from(first.subarray(overflow));
 							stderrTailBytes -= overflow;
@@ -144,7 +163,10 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 					}
 					if (confined && typeof code === "number" && code !== 0) {
 						const stderrTail = Buffer.concat(stderrTailChunks, stderrTailBytes).toString("utf8");
-						const fatal = classifyRunnerFailure(code, stderrTail, confined.runnerFailureRules);
+						const tailStartsMidLine = lastDiscardedStderrByte !== undefined && lastDiscardedStderrByte !== 0x0a;
+						const completeTail = tailStartsMidLine ? withoutLeadingPartialLine(stderrTail) : stderrTail;
+						const classificationStderr = withoutMxcWarningLines(completeTail);
+						const fatal = classifyRunnerFailure(code, classificationStderr, confined.runnerFailureRules);
 						if (fatal !== undefined) {
 							reject(
 								new SandboxUnavailableError(
@@ -155,7 +177,7 @@ export function createSandboxShellOps(opts: ShellOpsOptions): BashOperations {
 							);
 							return;
 						}
-						if (classifyDenial(code, stderrTail, confined.denialSignatures)) {
+						if (classifyDenial(code, classificationStderr, confined.denialSignatures)) {
 							opts.onDenial?.();
 							execOpts.onData(
 								Buffer.from(`\n${sandboxDenialMarker(opts.mode)}\n${escalationHintMarker("command", opts.tempRoot)}\n`),

@@ -49,12 +49,17 @@ describe.each([
 	])("rejects %s before helper preparation or probing", (_label, runtimeVersions) => {
 		expect(backend.prepare({ ...hooks, runtimeVersions }).ok).toBe(false);
 		const probe = vi.fn(() => ({ usable: true }));
-		expect(backend.probe({ ...hooks, runtimeVersions, probe }, 5000)).toBe("unusable");
+		expect(backend.probe({ ...hooks, runtimeVersions, probe }, 5000)).toMatchObject({ enforcement: "unusable" });
 		expect(probe).not.toHaveBeenCalled();
 	});
 
 	it("uses SDK platform support through the generic probe boundary", () => {
-		expect(backend.probe({ ...hooks, probe: () => ({ usable: true }) }, 5000)).toBe(backend.enforcement);
-		expect(backend.probe({ ...hooks, probe: () => ({ usable: false }) }, 5000)).toBe("unusable");
+		expect(backend.probe({ ...hooks, probe: () => ({ usable: true }) }, 5000)).toEqual({
+			enforcement: backend.enforcement,
+		});
+		expect(backend.probe({ ...hooks, probe: () => ({ usable: false, detail: "unavailable reason" }) }, 5000)).toEqual({
+			enforcement: "unusable",
+			detail: "unavailable reason",
+		});
 	});
 });

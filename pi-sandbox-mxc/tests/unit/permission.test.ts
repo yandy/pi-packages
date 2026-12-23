@@ -11,6 +11,7 @@ import {
 import { hostFor } from "../../src/host";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
 import type { Backend, SelectedRunner } from "../../src/backends";
+import type { WorkspaceConfigResolution } from "../../src/workspace-config";
 
 function makeCtx() {
 	return { ui: { notify: vi.fn() } };
@@ -142,7 +143,9 @@ describe("createPermissionStatusDescriber", () => {
 			}),
 		};
 		const selectBackend = vi.fn(() => selected);
-		const resolveConfig = vi.fn(() => ({ config, projectState: "enabled" as const, runnerKind: backend }));
+		const resolveConfig = vi.fn(
+			(): WorkspaceConfigResolution => ({ config, projectState: "enabled", runnerKind: backend }),
+		);
 		const describeStatus = createPermissionStatusDescriber({
 			state,
 			fallbackCwd: dir,
@@ -169,7 +172,8 @@ describe("createPermissionStatusDescriber", () => {
 		expect(text).toContain(`workspace: ${realpathSync.native(dir)}`);
 		expect(text).toContain("project config: enabled (");
 		expect(text).toContain("write/edit: denied");
-		expect(text).toContain(`shell: read-only in confined shell (${backend})`);
+		expect(text).toContain(`shell: blocked or hidden in confined shell (${backend})`);
+		expect(text).not.toContain("read-only in confined shell");
 		expect(text).toContain(`temp: ${join(dir, "session-temp")} (created on first use)`);
 		expect(text).toContain(`extra writable: ${join(dir, "extra")}`);
 		expect(f.sessionTemp.path).toHaveBeenCalledExactlyOnceWith("session-1");
@@ -211,7 +215,24 @@ describe("createPermissionStatusDescriber", () => {
 		f.resolveConfig.mockReturnValue({ config: { ...f.config, mode: "read-only" }, projectState: "unsupported", runnerKind: "bubblewrap" });
 		const text = f.describeStatus(dir, null, { isProjectTrusted: () => true });
 		expect(text).toContain("project config: ignored (bubblewrap cannot protect");
-		expect(text).toContain("shell: inactive (read-only denies all writes)");
+		expect(text).toContain("shell: no separate deny rule; all writes are still denied");
+		expect(text).not.toContain("read-only in confined shell");
+		expect(text).not.toContain("inactive (read-only denies all writes");
+	});
+
+	it("uses the final effective-timeout verdict for backend status and diagnostics", () => {
+		const f = fixture("linux", "bubblewrap");
+		f.resolveConfig.mockReturnValue({
+			config: f.config,
+			projectState: "enabled",
+			runnerKind: "bubblewrap",
+			selected: { runner: "unavailable", detail: "effective host probe timed out" },
+		});
+		const text = f.describeStatus(dir, null, { isProjectTrusted: () => true });
+		expect(text).toContain("MXC backend: unavailable (fail-closed: confined commands will be refused)");
+		expect(text).toContain("MXC detail: effective host probe timed out");
+		expect(text).not.toContain("MXC backend: bubblewrap");
+		expect(text).toContain("project config: enabled (");
 	});
 
 	it("reports unavailable backends, empty roots, and existing temp", () => {
@@ -235,6 +256,46 @@ describe("createPermissionStatusDescriber", () => {
 		expect(text).toContain(`temp: ${join(dir, "session-temp")}`);
 		expect(text).not.toContain("created on first use");
 		expect(text).toContain("shell: confined shell calls refused (unavailable); write/edit still denied");
+	});
+
+	it("renders unavailable host detail directly after the backend line", () => {
+		const f = fixture("linux", "bubblewrap");
+		const describe = createPermissionStatusDescriber({
+			state: f.state,
+			fallbackCwd: dir,
+			host: hostFor("linux"),
+			sessionTemp: f.sessionTemp,
+			getGlobalConfig: () => f.config,
+			selectBackend: () => ({ runner: "unavailable", detail: "bubblewrap missing network tools" }),
+			resolveConfig: () => ({ config: f.config, projectState: "absent", runnerKind: "unavailable" }),
+			tempExists: () => false,
+		});
+		const lines = describe(dir, null).split("\n");
+		const backendIndex = lines.findIndex((line) => line.startsWith("MXC backend:"));
+		expect(backendIndex).toBeGreaterThanOrEqual(0);
+		expect(lines[backendIndex + 1]).toBe("MXC detail: bubblewrap missing network tools");
+	});
+
+	it("renders deduped host warnings for a usable selected backend", () => {
+		const f = fixture("linux", "bubblewrap");
+		const describe = createPermissionStatusDescriber({
+			state: f.state,
+			fallbackCwd: dir,
+			host: hostFor("linux"),
+			sessionTemp: f.sessionTemp,
+			getGlobalConfig: () => f.config,
+			selectBackend: () => ({
+				runner: "bubblewrap" as const,
+				enforcement: "partial" as const,
+				warnings: ["first", "second"],
+			}),
+			resolveConfig: () => ({ config: f.config, projectState: "absent", runnerKind: "bubblewrap" }),
+			tempExists: () => false,
+		});
+		const text = describe(dir, null);
+		expect(text).toContain("MXC warnings: first; second");
+		expect(text).toContain("project dir: ");
+		expect(text).toContain("blocked or hidden in confined shell (bubblewrap)");
 	});
 
 	it("reports Windows activation unknown/not activated", () => {

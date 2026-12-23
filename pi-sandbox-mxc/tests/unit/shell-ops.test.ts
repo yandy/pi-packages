@@ -149,6 +149,90 @@ describe("createSandboxShellOps", () => {
 		expect(output).toContain(escalationHintMarker("command", tempRoot));
 	});
 
+	it("does not classify warning-only stderr as denial and still streams it verbatim", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const chunks: Buffer[] = [];
+		const promise = ops.exec("warning only", cwd, { onData: (chunk) => chunks.push(chunk) });
+		await vi.waitFor(() => expect(child.stderr.listenerCount("data")).toBeGreaterThan(0));
+		child.stderr.write("[sandbox-mxc-warning] permission denied");
+		await settle(child, 1);
+		await expect(promise).resolves.toEqual({ exitCode: 1 });
+		expect(onDenial).not.toHaveBeenCalled();
+		const output = chunks.map((chunk) => chunk.toString()).join("");
+		expect(output).toContain("[sandbox-mxc-warning] permission denied");
+		expect(output).not.toContain(sandboxDenialMarker("workspace-write"));
+		expect(output).not.toContain(escalationHintMarker("command", tempRoot));
+	});
+
+	it("still classifies real stderr denial when MXC warning lines are present", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const chunks: Buffer[] = [];
+		const promise = ops.exec("real denial", cwd, { onData: (chunk) => chunks.push(chunk) });
+		await vi.waitFor(() => expect(child.stderr.listenerCount("data")).toBeGreaterThan(0));
+		child.stderr.write("[sandbox-mxc-warning] permission denied\n");
+		child.stderr.write("touch: Permission denied\n");
+		await settle(child, 1);
+		await expect(promise).resolves.toEqual({ exitCode: 1 });
+		expect(onDenial).toHaveBeenCalledOnce();
+		const output = chunks.map((chunk) => chunk.toString()).join("");
+		expect(output).toContain(sandboxDenialMarker("workspace-write"));
+	});
+
+	it("does not classify an MXC warning line as a runner startup failure", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const promise = ops.exec("warning startup signature", cwd, { onData: () => {} });
+		await vi.waitFor(() => expect(child.stderr.listenerCount("data")).toBeGreaterThan(0));
+		child.stderr.write("[sandbox-mxc-warning] sandbox-mxc-run: Permission denied during admission\n");
+		await settle(child, 127);
+		await expect(promise).resolves.toEqual({ exitCode: 127 });
+		expect(onDenial).not.toHaveBeenCalled();
+	});
+
+	it("drops a truncated leading warning fragment before 127 runner-failure classification", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const chunks: Buffer[] = [];
+		const promise = ops.exec("truncated warning signature", cwd, { onData: (chunk) => chunks.push(chunk) });
+		await vi.waitFor(() => expect(child.stderr.listenerCount("data")).toBeGreaterThan(0));
+		const warningLine = "[sandbox-mxc-warning] sandbox-mxc-run: Permission denied during admission\n";
+		const discardedBytes = 10;
+		const padding = "z".repeat(8192 + discardedBytes - Buffer.byteLength(warningLine));
+		const stderr = warningLine + padding;
+		child.stderr.write(stderr);
+		await settle(child, 127);
+		await expect(promise).resolves.toEqual({ exitCode: 127 });
+		expect(onDenial).not.toHaveBeenCalled();
+		expect(chunks.map((chunk) => chunk.toString()).join("")).toBe(stderr);
+	});
+
+	it("still classifies a complete real denial after a truncated warning fragment", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const promise = ops.exec("real denial after truncated warning", cwd, { onData: () => {} });
+		await vi.waitFor(() => expect(child.stderr.listenerCount("data")).toBeGreaterThan(0));
+		const warningLine = "[sandbox-mxc-warning] sandbox-mxc-run: Permission denied during admission\n";
+		const denialLine = "touch: Permission denied\n";
+		const discardedBytes = 10;
+		const padding = "z".repeat(
+			8192 + discardedBytes - Buffer.byteLength(warningLine) - Buffer.byteLength(denialLine),
+		);
+		child.stderr.write(warningLine + denialLine + padding);
+		await settle(child, 127);
+		await expect(promise).resolves.toEqual({ exitCode: 127 });
+		expect(onDenial).toHaveBeenCalledOnce();
+	});
+
+	it("preserves a complete real first line when discarded bytes end exactly at LF", async () => {
+		const { child, ops, onDenial } = confinedChild();
+		const promise = ops.exec("lf-aligned truncation", cwd, { onData: () => {} });
+		await vi.waitFor(() => expect(child.stderr.listenerCount("data")).toBeGreaterThan(0));
+		const discarded = `${"q".repeat(99)}\n`;
+		const denialLine = "touch: Permission denied\n";
+		const padding = "z".repeat(8192 - Buffer.byteLength(denialLine));
+		child.stderr.write(discarded + denialLine + padding);
+		await settle(child, 1);
+		await expect(promise).resolves.toEqual({ exitCode: 1 });
+		expect(onDenial).toHaveBeenCalledOnce();
+	});
+
 	it("bounds classification to the final 8KiB of stderr", async () => {
 		const { child, ops, onDenial } = confinedChild();
 		const promise = ops.exec("old failure", cwd, { onData: () => {} });
