@@ -210,9 +210,9 @@ describe("extension activate", () => {
 	});
 
 	it("corrupt global config: activate does not throw, falls back to defaults, still registers everything (I2)", async () => {
-		// 违规配置（runnerCommand 无配对 signatures → validateSandboxConfig throw）写在隔离的全局配置里
+		// 违规配置（runner.bwrapCommand 无配对 failureSignatures → validateSandboxConfig throw）写在隔离的全局配置里
 		// （beforeEach 的 PI_CODING_AGENT_DIR 已把 getAgentDir() 指向临时目录）。
-		writeSandboxSettings({ runnerCommand: ["myrunner"] });
+		writeSandboxSettings({ runner: { bwrapCommand: ["myrunner"] } });
 		const { fakePi, tools, commands } = makeFakePi();
 		const activate = (await import("../../index")).default;
 		expect(() => activate(fakePi as never)).not.toThrow();
@@ -225,8 +225,7 @@ describe("extension activate", () => {
 	it("status shows bypassed before custom runner when mode is danger-full-access (Ruling 19)", async () => {
 		writeSandboxSettings({
 			mode: "danger-full-access",
-			runnerCommand: ["myrunner"],
-			runnerFailureSignatures: ["myrunner: "],
+			runner: { bwrapCommand: ["myrunner"], failureSignatures: ["myrunner: "] },
 		});
 		const proj = mkdtempSync(join(tmpdir(), "proj-"));
 		try {
@@ -252,8 +251,7 @@ describe("extension activate", () => {
 		);
 		writeSandboxSettings({
 			mode: "read-only",
-			runnerCommand: ["runner"],
-			runnerFailureSignatures: ["runner: "],
+			runner: { bwrapCommand: ["runner"], failureSignatures: ["runner: "] },
 		});
 
 		const status = await readPermissionStatus(project, undefined, undefined, true);
@@ -400,8 +398,7 @@ describe("permission status", () => {
 		const project = join(dir, "project");
 		mkdirSync(project);
 		writeSandboxSettings({
-			runnerCommand: ["runner"],
-			runnerFailureSignatures: ["runner: "],
+			runner: { bwrapCommand: ["runner"], failureSignatures: ["runner: "] },
 		});
 		const status = await readPermissionStatus(project);
 		expect(status).not.toContain("tool storage");

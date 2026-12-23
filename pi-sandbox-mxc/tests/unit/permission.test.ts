@@ -25,11 +25,8 @@ afterEach(async () => {
 });
 
 describe("MXC permission state isolation", () => {
-	it("uses only the MXC global symbol and never the pi-sandbox slot", () => {
+	it("uses the MXC-specific global symbol", () => {
 		expect((globalThis as Record<symbol, unknown>)[Symbol.for("@yandy0725/pi-sandbox-mxc:permission-state")]).toBe(
-			processPermissionState,
-		);
-		expect((globalThis as Record<symbol, unknown>)[Symbol.for("@yandy0725/pi-sandbox:permission-state")]).not.toBe(
 			processPermissionState,
 		);
 	});

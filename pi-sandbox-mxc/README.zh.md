@@ -2,7 +2,7 @@
 
 pi coding-agent 扩展：通过 MXC V1 在 Windows、Linux、macOS 上提供进程级沙箱。默认 `workspace-write` 只允许写工作区、会话 temp 和显式授权的目录；shell 由 MXC 限制，`write` / `edit` 由进程内围栏保护。唯一受支持的 MXC 后端不可用时，受限命令会被拒绝——不会回退到裸跑、ACL 或其它 runner。
 
-它是 [`@yandy0725/pi-sandbox`](https://github.com/yandy/pi-packages/tree/main/pi-sandbox) 的独立同类实现。两者共用 `extensionSettings.pi-sandbox` 配置命名空间，但运行时状态完全隔离。**不要同时启用两个扩展。** 见[与 pi-sandbox 互斥](#与-pi-sandbox-互斥)。
+本扩展独立实现配置解析、运行时状态与安全生命周期。它读取历史沿用的 `extensionSettings.pi-sandbox` 命名空间，但该命名空间只是存储位置，不代表与任何其它扩展共享行为。**不要与覆盖相同工具的其它沙箱扩展同时启用。** 见[与其它沙箱扩展互斥](#与其它沙箱扩展互斥)。
 
 ## 安装
 
@@ -32,7 +32,7 @@ pi install .
 | `read` | 不覆盖，也不受限。本包不提供一般读取隔离：只要你的用户能读，受限命令通常也能读；后端 `deniedPaths` 会阻止受限 shell 访问部分路径。`read` 工具本身仍可检查受保护项目配置目录下的单个文件。 |
 | `/permission` | 无参数时显示生效模式及来源、所选 MXC 后端与 enforcement、可用时有界的 `MXC detail:` / `MXC warnings:` 诊断、工作区、项目配置/保护状态、会话 temp、extra roots、项目目录 shell 保护和 Windows shell 激活状态。传入 `read-only`、`workspace-write` 或 `danger-full-access` 可切换进程级覆盖，父会话和所有子代理会话下一次工具调用立即采用。 |
 
-本包没有 `/sandbox-release`，也没有 ACL/DACL/完整性标签机制，不会执行 `pi-sandbox` ACL 后端那些常驻 Windows 安全描述符变更。
+本包没有 `/sandbox-release`，也没有 ACL/DACL/完整性标签机制，不会执行常驻 Windows 安全描述符变更。
 
 ### 三档权限
 
@@ -66,7 +66,7 @@ pi install .
 
 ## 配置
 
-与 `pi-sandbox` 共用命名空间：
+本包从 `extensionSettings.pi-sandbox` 读取以下配置：
 
 ```json
 {
@@ -74,7 +74,8 @@ pi install .
     "pi-sandbox": {
       "mode": "workspace-write",
       "probeTimeoutMs": 5000,
-      "extraWritableDirs": []
+      "extraWritableDirs": [],
+      "mxc": {}
     }
   }
 }
@@ -83,20 +84,19 @@ pi install .
 | 字段 | 默认值 | 语义 |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`、`workspace-write` 或 `danger-full-access`。非法值告警并回落默认值。 |
-| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限，与 `pi-sandbox` 共用。字段缺省或 JSON `null` 静默采用 `5000`；其它非数字、非有限数或非正数值发出配置告警并仅把该字段改为 `5000`，保留有效的 `mode` 与 extra roots。 |
+| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限。字段缺省或 JSON `null` 静默采用 `5000`；其它非数字、非有限数或非正数值发出配置告警并仅把该字段改为 `5000`，保留有效的 `mode` 与 extra roots。 |
 | `extraWritableDirs` | `[]` | 已存在的绝对目录。`~`、`~/` 与 Windows `~\` 会展开到用户主目录；条目经 canonical 化和去重。缺失、相对或非目录条目逐项告警并忽略；非数组或含非字符串的数组整体忽略。 |
+| `mxc` | `{}` | MXC 专属设置的保留段；目前没有受支持的字段，其内容不读取也不校验。 |
+
+本包独立读取顶层 `mode`、`probeTimeoutMs`、`extraWritableDirs`；`mxc` 是本包私有段。与另一沙箱实现共用命名空间，不代表共享校验、合并或回落逻辑。项目层只有包含这些顶层键或 `mxc` 时才视为可应用：仅含其它私有段、旧 runner 键或未知键的项目层等同于缺席，不会触发项目告警或 runner 重新选型。
 
 `workspace-write` 下，手动 extra roots 对受限 shell 与 `write` / `edit` **都**生效，Windows 也是如此。它们永远不能覆盖项目配置目录保护。若某个根包含 pi 的 agent 目录，或位于 agent 目录之内，会发出告警，因为受限模型可能借此改写全局设置或扩展；该根仍保留，不会被静默删除。
 
 Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析到这些路径的 symlink 别名同样拒绝：`/` 会移除只读基线边界，`/dev` 与 `/proc` 会替换 MXC 私有的设备/进程挂载；包含这些路径的请求会在工作负载启动前失败。需要时改用 `/dev/shm` 等更窄的目录。
 
-### `runnerCommand` 与 `runnerFailureSignatures`
-
-这两个字段属于 `pi-sandbox` 的非 MXC runner 协议。只要任一字段存在且字面值非 `null`，pi-sandbox-mxc 就发出配置告警并忽略**二者**：不校验其形状、不执行 `runnerCommand`，也不用 `runnerFailureSignatures` 替换 MXC 的启动/结果未知失败规则。`mode`、`probeTimeoutMs`、`extraWritableDirs` 等其它共享字段照常生效。切换到本包时可以保留这些自定义 runner 字段，它们没有任何作用。
-
 ### 全局与项目设置
 
-全局设置通过宿主 `SettingsManager.getGlobalSettings()` 读取，并固定 `projectTrusted: false`。可信项目的 `extensionSettings.pi-sandbox` 层只有在所选后端能保护 `<workspace>/<CONFIG_DIR_NAME>`（默认 `.pi`；`CONFIG_DIR_NAME` 来自宿主）时才接受。三个 MXC 后端定义都声明支持该保护；若后端不可用，整个项目命名空间忽略并告警。项目不受信任时同样忽略。这样项目无法通过配置把自己提升为 `danger-full-access`。
+全局设置通过宿主 `SettingsManager.getGlobalSettings()` 读取，并固定 `projectTrusted: false`。可信项目的 `extensionSettings.pi-sandbox` 层只有在所选后端能保护 `<workspace>/<CONFIG_DIR_NAME>`（默认 `.pi`；`CONFIG_DIR_NAME` 来自宿主）时才接受。三个 MXC 后端定义都声明支持该保护；若后端不可用，可应用的项目命名空间会被忽略并告警。项目不受信任时同样忽略。这样项目无法通过配置把自己提升为 `danger-full-access`。
 
 全局配置按扩展实例缓存；项目配置按 canonical cwd、信任状态和后端保护能力缓存。重启 pi 是确保设置变更生效的可靠方式，`/reload` 不保证重建这些缓存。本包不读取旧 `sandbox.json` / `sandbox-writable.json`，也从不写 `settings.json`。
 
@@ -114,7 +114,7 @@ Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析
 
 ## 会话 temp 与自定义目录
 
-每个会话使用独立 temp 根，并采用不同的 `pi-sandbox-mxc` 基名，不复用 `pi-sandbox` 的运行时状态：
+每个会话使用独立 temp 根，采用 `pi-sandbox-mxc` 基名与本包自己的运行时状态：
 
 ```text
 <os.tmpdir()>/pi-sandbox-mxc-<uid>/<session-key>/   Linux、macOS
@@ -153,17 +153,17 @@ Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析
 - timeout/abort 会终止 helper，workload 进程树由对应后端清理。不设置 SDK workload timeout，pi 外层 timeout/abort 仍是最终控制。日志与错误不会序列化完整环境、request 或原生 `MxcError.details`。
 - workload wait 结束后，MXC process warnings 列表中的字符串条目会以 `[sandbox-mxc-warning] ` 开头的单行诊断转发到 stderr。每条均清理为单行，前缀后的内容最多 500 字符；空、纯空白或仅含控制字符的条目以及非字符串会被跳过，清理后的重复文本会去重，只按顺序转发前 5 条不同内容，不输出汇总行。这些行保留在流式传给模型的输出中，但只会从用于 denial/runner-failure 分类的独立 stderr 副本中移除。它们不计为 denial，不改变 workload 退出码，也不会把本来成功的命令变成沙箱失败。无法读取 warnings 或诊断写入失败会被忽略，不改变结果处理。
 
-## 与 pi-sandbox 互斥
+## 与其它沙箱扩展互斥
 
-`pi-sandbox-mxc` 与 `@yandy0725/pi-sandbox` 都注册同名工具和 `/permission` 命令。不支持同时运行：同名扩展工具覆盖不是可组合机制，最终哪个定义生效也不是沙箱策略。本包**不会**自动检测或停用另一个扩展。
+`pi-sandbox-mxc` 注册 shell、文件工具包装和 `/permission` 命令。不支持与同样覆盖这些界面的扩展同时运行：同名扩展工具覆盖不是可组合机制，最终哪个定义生效也不是沙箱策略。本包**不会**自动检测或停用其它扩展。
 
-切换方式：
+切换实现时：
 
-1. 在 agent/package 配置中停用或卸载两个扩展之一。
-2. 启用/安装另一个并重启 pi。
+1. 在 agent/package 配置中停用或卸载冲突扩展。
+2. 启用/安装本包并重启 pi。
 3. 依赖它之前运行 `/permission`，核对后端、工作区与 shell 状态。
 
-共享的 `extensionSettings.pi-sandbox` 可以原样保留。两个运行时不共享 permission override、denial ledger、approval broker、限流器、缓存或 temp 目录。
+切换实现时，`extensionSettings.pi-sandbox` 下的配置可以原样保留。permission override、denial ledger、approval broker、限流器、缓存与 temp 目录都是运行时本地状态，不会与其它扩展共享。
 
 ## 验收边界
 

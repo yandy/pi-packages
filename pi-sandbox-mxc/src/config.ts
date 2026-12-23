@@ -8,7 +8,7 @@ import { detectHost } from "./host";
 import { canonicalPath, isSandboxMode, type SandboxMode } from "./policy";
 import { projectConfigDir } from "./protected";
 
-/** Shared fields read from `extensionSettings.pi-sandbox`; no runner protocol is part of this config. */
+/** Core fields read from `extensionSettings.pi-sandbox`; unrelated sections and unknown keys are ignored. */
 export interface SandboxConfig {
 	mode: SandboxMode;
 	/** Positive finite timeout for each host/request probe. */
@@ -23,19 +23,12 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 	extraWritableDirs: [],
 };
 
-function warnAboutIgnoredRunnerFields(raw: Record<string, unknown>, source: string): void {
-	const hasRunnerCommand = Object.hasOwn(raw, "runnerCommand") && raw.runnerCommand != null;
-	const hasFailureSignatures = Object.hasOwn(raw, "runnerFailureSignatures") && raw.runnerFailureSignatures != null;
-	if (!hasRunnerCommand && !hasFailureSignatures) return;
-	reportConfigWarning(
-		`sandbox: ${source}: runnerCommand and runnerFailureSignatures are not supported by pi-sandbox-mxc; both fields are ignored and no custom runner is executed`,
-	);
-}
+/** 本包读取的顶层键；与另一实现仅共用设置命名空间，解析和回落各自独立。 */
+const TOP_LEVEL_CONFIG_KEYS = ["mode", "probeTimeoutMs", "extraWritableDirs"] as const;
+const APPLICABLE_PROJECT_KEYS: ReadonlySet<string> = new Set([...TOP_LEVEL_CONFIG_KEYS, "mxc"]);
 
-/** Validate shared core fields. Runner fields are only inspected for presence and never shape-validated. */
+/** Validate this package's core fields. Unknown fields, including other private sections, are ignored. */
 export function validateSandboxConfig(raw: Record<string, unknown>, source: string): SandboxConfig {
-	warnAboutIgnoredRunnerFields(raw, source);
-
 	let mode: SandboxMode = DEFAULT_SANDBOX_CONFIG.mode;
 	if (raw.mode !== undefined) {
 		if (isSandboxMode(raw.mode)) mode = raw.mode;
@@ -147,12 +140,16 @@ interface ResolvedSandboxSettings {
 	writableSource: string;
 }
 
-/** Empty project namespaces neither trigger selection nor produce warnings. */
-function hasExplicitProjectNamespace(manager: SettingsManager): boolean {
+/**
+ * 项目层只由本包读取的顶层键和私有 `mxc` 段激活。仅含其它私有段、旧扁平键或未知键时，
+ * 对 pi-sandbox-mxc 而言等同于没有可应用的项目配置，不触发选型、缓存或 ignored 告警。
+ * 非对象的畸形命名空间仍视为显式存在，交由既有加载/告警路径处理。
+ */
+function hasApplicableProjectSettings(manager: SettingsManager): boolean {
 	const section = settingsSection(manager.getProjectSettings(), "pi-sandbox");
 	if (section === undefined) return false;
 	const record = asRecord(section);
-	return record === undefined || Object.keys(record).length > 0;
+	return record === undefined || Object.keys(record).some((key) => APPLICABLE_PROJECT_KEYS.has(key));
 }
 
 function readSandboxSettings(deps: LoadSandboxConfigDeps): ResolvedSandboxSettings {
@@ -163,7 +160,7 @@ function readSandboxSettings(deps: LoadSandboxConfigDeps): ResolvedSandboxSettin
 	const manager = SettingsManager.create(deps.cwd ?? process.cwd(), agentDir, { projectTrusted });
 	// Global settings always come from the host API. Project trust is false unless explicitly proven.
 	const globalRaw = asRecord(settingsSection(manager.getGlobalSettings(), "pi-sandbox")) ?? {};
-	const projectPresent = projectTrusted && hasExplicitProjectNamespace(manager);
+	const projectPresent = projectTrusted && hasApplicableProjectSettings(manager);
 	const projectAccepted = projectPresent && deps.projectLayerAllowed === true;
 	const projectSettingsSource = projectDir === null ? undefined : join(projectDir, "settings.json");
 
@@ -189,14 +186,14 @@ function readSandboxSettings(deps: LoadSandboxConfigDeps): ResolvedSandboxSettin
 
 const projectPresenceCache = new Map<string, boolean>();
 
-/** Inspect project namespace presence only; its values remain unvalidated until the layer is accepted. */
+/** Inspect only shared or mxc-private project settings; values remain unvalidated until the layer is accepted. */
 export function hasProjectSandboxConfig(deps: { cwd: string; projectTrusted?: boolean }): boolean {
 	if (deps.projectTrusted !== true || projectConfigDir(deps.cwd) === null) return false;
 	const key = canonicalPath(deps.cwd);
 	const cached = projectPresenceCache.get(key);
 	if (cached !== undefined) return cached;
 	const manager = SettingsManager.create(deps.cwd, getAgentDir(), { projectTrusted: true });
-	const present = hasExplicitProjectNamespace(manager);
+	const present = hasApplicableProjectSettings(manager);
 	projectPresenceCache.set(key, present);
 	return present;
 }

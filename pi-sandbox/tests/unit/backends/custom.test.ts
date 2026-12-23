@@ -11,7 +11,7 @@ const PI = join("/ws", CONFIG_DIR_NAME);
 const noGpuDevices = () => [] as const;
 
 describe("customRunnerBackend", () => {
-	const backend = customRunnerBackend({ runnerCommand: ["myrunner", "--flag"], runnerFailureSignatures: ["myrunner: "] });
+	const backend = customRunnerBackend({ bwrapCommand: ["myrunner", "--flag"], failureSignatures: ["myrunner: "] });
 
 	it("argv is the custom command followed by the bwrap-dialect profile", () => {
 		expect(prefixOf(backend, ro)).toEqual([
@@ -32,10 +32,9 @@ describe("customRunnerBackend", () => {
 });
 
 describe("confine with a custom runner", () => {
-	it("runnerCommand override: bwrap-dialect profile appended, custom failure signatures", () => {
+	it("bwrapCommand override: bwrap-dialect profile appended, custom failure signatures", () => {
 		const result = confine(["true"], "workspace-write", "/ws", { tempRoot: TEMP,
-			runnerCommand: ["myrunner", "--flag"],
-			runnerFailureSignatures: ["myrunner: "],
+			runner: { bwrapCommand: ["myrunner", "--flag"], failureSignatures: ["myrunner: "] },
 			hooks: { discoverGpuDevices: noGpuDevices },
 		});
 		expect(result.argv).toEqual([
@@ -51,8 +50,7 @@ describe("confine with a custom runner", () => {
 
 	it("shares discovered devices with a custom bwrap runner", () => {
 		const result = confine(["true"], "read-only", "/ws", { tempRoot: TEMP,
-			runnerCommand: ["myrunner"],
-			runnerFailureSignatures: ["myrunner: "],
+			runner: { bwrapCommand: ["myrunner"], failureSignatures: ["myrunner: "] },
 			hooks: { discoverGpuDevices: () => ["/dev/nvidia0"] },
 		});
 

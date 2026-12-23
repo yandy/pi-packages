@@ -39,15 +39,12 @@ export function resolveWorkspaceConfig(input: {
 		return { config: globalConfig, projectState: "absent", runnerKind: input.selected?.runner ?? "none" };
 	}
 
-	const customRunner = (globalConfig.runnerCommand?.length ?? 0) > 0;
+	const bwrapCommand = globalConfig.runner.bwrapCommand;
+	const customRunner = (bwrapCommand?.length ?? 0) > 0;
 	const selected =
 		input.selected ??
 		(customRunner ? undefined : selectRunner(globalConfig.probeTimeoutMs, { ...input.hooks, platform: input.platform }));
-	const governance = resolveGovernance(
-		input.platform,
-		globalConfig.runnerCommand,
-		selected ?? { runner: "unavailable" },
-	);
+	const governance = resolveGovernance(input.platform, bwrapCommand, selected ?? { runner: "unavailable" });
 	// resolveGovernance intentionally uses the platform's first backend for unavailable argv
 	// assembly; project config still has no verified enforcement and must remain disabled.
 	const supported = selected?.runner !== "unavailable" && governance.process.supportsProjectConfig;

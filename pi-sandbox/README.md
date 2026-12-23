@@ -94,7 +94,7 @@ Immediately before the initial approval selection, the visible UI's instance emi
 
 ## Configuration
 
-Settings are read under `extensionSettings.pi-sandbox` from both the global `<agentDir>/settings.json` and the project `<cwd>/<CONFIG_DIR_NAME>/settings.json`. `CONFIG_DIR_NAME` is the host's project config directory name (`.pi` by default; it can be customized by pi), so pi-sandbox does not hardcode `.pi`. The project layer is loaded **only when pi reports the project as trusted** and the selected process runner can protect that directory inside a writable workspace. The host merges `extensionSettings` recursively; scalar values and arrays from the project replace their global counterparts. Global config stays cached for the extension instance, and project config is cached per canonical cwd, trust state, and capability: restarting pi is the guaranteed way to pick up changes, and `/reload` is not guaranteed to rebuild these caches. The legacy `~/.pi/agent/sandbox.json` and `~/.pi/agent/sandbox-writable.json` files are ignored silently, with no compatibility warnings.
+Settings are read under `extensionSettings.pi-sandbox` from both the global `<agentDir>/settings.json` and the project `<cwd>/<CONFIG_DIR_NAME>/settings.json`. `CONFIG_DIR_NAME` is the host's project config directory name (`.pi` by default; it can be customized by pi), so pi-sandbox does not hardcode `.pi`. The project layer is loaded **only when pi reports the project as trusted** and the selected process runner can protect that directory inside a writable workspace. The host merges `extensionSettings` recursively; scalar values and arrays from the project replace their global counterparts. Global config stays cached for the extension instance, and project config is cached per canonical cwd, trust state, and capability: restarting pi is the guaranteed way to pick up changes, and `/reload` is not guaranteed to rebuild these caches. The legacy `~/.pi/agent/sandbox.json` and `~/.pi/agent/sandbox-writable.json` files are ignored silently, with no compatibility warnings. The former flat `runnerCommand` and `runnerFailureSignatures` keys are also unknown fields now and are ignored silently; use the nested `runner` object shown above.
 
 `~/.pi/agent/settings.json`:
 
@@ -103,8 +103,10 @@ Settings are read under `extensionSettings.pi-sandbox` from both the global `<ag
   "extensionSettings": {
     "pi-sandbox": {
       "mode": "workspace-write",
-      "runnerCommand": null,
-      "runnerFailureSignatures": null,
+      "runner": {
+        "bwrapCommand": null,
+        "failureSignatures": null
+      },
       "probeTimeoutMs": 5000,
       "extraWritableDirs": []
     }
@@ -115,10 +117,12 @@ Settings are read under `extensionSettings.pi-sandbox` from both the global `<ag
 | Field | Default | Notes |
 |---|---|---|
 | `mode` | `workspace-write` | default permission mode; invalid values fall back to the default with a warning |
-| `runnerCommand` | `null` | custom bwrap-compatible runner argv (must be paired with the next field) |
-| `runnerFailureSignatures` | `null` | fatal diagnostic signatures for the custom runner (non-empty single lines) |
+| `runner.bwrapCommand` | `null` | custom bwrap-compatible runner argv (must be paired with the next field) |
+| `runner.failureSignatures` | `null` | fatal diagnostic signatures for the custom runner (non-empty single lines) |
 | `probeTimeoutMs` | `5000` | runner capability probe timeout (positive) |
 | `extraWritableDirs` | `[]` | additional writable directory paths; a non-array or an array containing non-strings is warned about and ignored as a whole |
+
+This package reads the top-level `mode`, `probeTimeoutMs`, and `extraWritableDirs` keys; `runner` is its private group. Using the same `extensionSettings.pi-sandbox` namespace as another sandbox implementation does not imply shared parsing, validation, or fallback behavior. For project layers, only the top-level keys read by this package and `runner` make the namespace applicable: a project file containing only unrelated private sections, legacy flat runner keys, or other unknown keys is treated as absent and does not enable the layer or produce an ignored-project warning.
 
 Add custom roots directly to the same array:
 
@@ -132,7 +136,7 @@ Add custom roots directly to the same array:
 }
 ```
 
-Extra writable roots apply in `workspace-write` mode only, beyond the workspace and the session temp dir. Entries must be absolute paths; `~` / `~/` expands to your home, `~user` is unsupported. Non-absolute, missing, or non-directory entries are warned about at load and ignored one by one. An `extraWritableDirs` value that is not an array of strings is warned about and ignored as a whole, leaving no extra roots; an absent value or `[]` means no extra roots, silently. The list is independent of the core fields: it never changes `mode` or the runner settings, and valid roots still apply if invalid `runnerCommand` / `runnerFailureSignatures` or `probeTimeoutMs` make the core config fall back to defaults. If the host cannot parse the whole `settings.json`, it owns that syntax error and pi-sandbox receives no namespace, so its defaults apply.
+Extra writable roots apply in `workspace-write` mode only, beyond the workspace and the session temp dir. Entries must be absolute paths; `~` / `~/` expands to your home, `~user` is unsupported. Non-absolute, missing, or non-directory entries are warned about at load and ignored one by one. An `extraWritableDirs` value that is not an array of strings is warned about and ignored as a whole, leaving no extra roots; an absent value or `[]` means no extra roots, silently. The list is independent of the core fields: it never changes `mode` or the runner settings, and valid roots still apply if a malformed `runner` object, invalid `runner.bwrapCommand` / `runner.failureSignatures`, or invalid `probeTimeoutMs` makes the core config fall back to defaults. If the host cannot parse the whole `settings.json`, it owns that syntax error and pi-sandbox receives no namespace, so its defaults apply.
 
 ### Project config directory protection
 
@@ -148,7 +152,7 @@ Shell-side enforcement depends on the **actually selected** runner:
 | landlock | not enforceable: allow-list rules cannot subtract a child tree | ignored entirely |
 | unavailable | no verified process confinement | ignored entirely |
 
-On Linux, if bwrap is unavailable and the chain falls back to landlock, the project namespace is therefore ignored even though bwrap would have supported it. “Ignored entirely” means none of its values—including `mode`, `runnerCommand`, and `extraWritableDirs`—are validated or applied; global settings remain in effect and a non-empty project namespace produces one warning per cached workspace/key. `/permission` shows whether the project layer is enabled, untrusted, absent, or ignored for the selected runner, and reports the shell protection state.
+On Linux, if bwrap is unavailable and the chain falls back to landlock, the project namespace is therefore ignored even though bwrap would have supported it. “Ignored entirely” means none of its values—including `mode`, `runner`, and `extraWritableDirs`—are validated or applied; global settings remain in effect and an applicable project namespace (the top-level keys read by this package or `runner`) produces one warning per cached workspace/key. `/permission` shows whether the project layer is enabled, untrusted, absent, or ignored for the selected runner, and reports the shell protection state.
 
 For a missing project directory, bwrap mounts a read-only tmpfs at that path. This blocks creating it from the confined command; bwrap may leave an empty mountpoint directory in the host workspace. A symlinked project config directory fails closed before spawn. Seatbelt denies both the lexical path and its realpath. The protection is path-based: an existing hard link to a file inside the directory can still be modified through that alias, and Seatbelt's real-macOS behavior remains unverified because this repository has no macOS CI.
 

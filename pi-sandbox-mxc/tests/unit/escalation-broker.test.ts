@@ -52,7 +52,6 @@ describe("getEscalationBroker", () => {
 		const first = getEscalationBroker();
 		expect(getEscalationBroker()).toBe(first);
 		expect((globalThis as Record<symbol, unknown>)[Symbol.for("@yandy0725/pi-sandbox-mxc:escalation-broker")]).toBe(first);
-		expect((globalThis as Record<symbol, unknown>)[Symbol.for("@yandy0725/pi-sandbox:escalation-broker")]).not.toBe(first);
 		resetEscalationBrokerForTests();
 		expect(getEscalationBroker()).not.toBe(first);
 	});

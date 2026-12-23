@@ -3,9 +3,9 @@ import { ALL_EXTRA_ROOTS, type RunnerFailureRule, type SandboxBackend } from "./
 
 export interface CustomRunnerConfig {
 	/** 运维覆盖：自定义 bwrap 兼容 runner argv。 */
-	runnerCommand: readonly string[];
-	/** 与 runnerCommand 成对配置的 runner 失败签名。 */
-	runnerFailureSignatures: readonly string[];
+	bwrapCommand: readonly string[];
+	/** 与 bwrapCommand 成对配置的 runner 失败签名。 */
+	failureSignatures: readonly string[];
 }
 
 /**
@@ -13,7 +13,7 @@ export interface CustomRunnerConfig {
  * 额外根两侧都授予（授权面由配置者自己负责），拒绝方言覆盖 bwrap 与 landlock 两种。
  */
 export function customRunnerBackend(config: CustomRunnerConfig): SandboxBackend {
-	const failureRules: readonly RunnerFailureRule[] = [{ fatalSignatures: config.runnerFailureSignatures }];
+	const failureRules: readonly RunnerFailureRule[] = [{ fatalSignatures: config.failureSignatures }];
 	return {
 		enforcement: "full",
 		supportsProjectConfig: true,
@@ -22,6 +22,6 @@ export function customRunnerBackend(config: CustomRunnerConfig): SandboxBackend 
 		denialSignatures: ["read-only file system", "permission denied"],
 		failureRules,
 		discoversGpuDevices: true,
-		prepare: () => ({ ok: true, argvPrefix: (policy) => [...config.runnerCommand, ...bwrapProfileArgs(policy)] }),
+		prepare: () => ({ ok: true, argvPrefix: (policy) => [...config.bwrapCommand, ...bwrapProfileArgs(policy)] }),
 	};
 }

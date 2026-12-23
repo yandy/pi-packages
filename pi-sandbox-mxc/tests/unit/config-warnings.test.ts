@@ -80,6 +80,5 @@ describe("config warnings sink", () => {
 		markProcessHasUI();
 		expect(processHasUI()).toBe(true);
 		expect((globalThis as Record<symbol, unknown>)[Symbol.for("@yandy0725/pi-sandbox-mxc:ui-seen")]).toBe(true);
-		expect((globalThis as Record<symbol, unknown>)[Symbol.for("@yandy0725/pi-sandbox:ui-seen")]).not.toBe(true);
 	});
 });

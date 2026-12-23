@@ -134,16 +134,14 @@ describe("resolveWorkspaceConfig", () => {
 		writeGlobal({
 			mode: "read-only",
 			probeTimeoutMs: 1234,
-			runnerCommand: ["custom-runner"],
-			runnerFailureSignatures: ["custom: "],
+			runner: { bwrapCommand: ["custom-runner"], failureSignatures: ["custom: "] },
 		});
 		resetSandboxConfigCache();
 		writeProject({ mode: "workspace-write" });
 		const probeBwrap = vi.fn(() => false);
 		const customGlobal = {
 			...globalConfig,
-			runnerCommand: ["custom-runner"],
-			runnerFailureSignatures: ["custom: "],
+			runner: { bwrapCommand: ["custom-runner"], failureSignatures: ["custom: "] },
 		};
 		const result = resolve({ globalConfig: customGlobal, hooks: { probeBwrap } });
 		expect(result.projectState).toBe("enabled");

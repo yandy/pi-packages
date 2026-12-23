@@ -2,7 +2,7 @@
 
 pi coding-agent extension: MXC V1 process sandbox for Windows, Linux and macOS. The default `workspace-write` mode makes the workspace, the session temp directory and explicitly authorized roots writable; MXC confines the shell, while an in-process fence protects `write` / `edit`. If the sole supported MXC backend is unavailable, confined work is refused — there is no bare-shell, ACL or alternate-runner fallback.
 
-This is an independent companion to [`@yandy0725/pi-sandbox`](https://github.com/yandy/pi-packages/tree/main/pi-sandbox). Both use the shared `extensionSettings.pi-sandbox` configuration namespace, but their runtimes are separate. **Do not enable both at the same time.** See [Mutual exclusion with pi-sandbox](#mutual-exclusion-with-pi-sandbox).
+This is a standalone extension with its own configuration parsing, runtime state and security lifecycle. It reads settings from the historical `extensionSettings.pi-sandbox` namespace, but that namespace is only a storage location and does not imply shared behavior with any other extension. **Do not enable it alongside another sandbox extension that overrides the same tools.** See [Mutual exclusion with other sandbox extensions](#mutual-exclusion-with-other-sandbox-extensions).
 
 ## Install
 
@@ -32,7 +32,7 @@ Requirements:
 | `read` | Not overridden and not confined. There is no general read isolation: files readable by your user are generally readable by confined commands, except where a backend's `deniedPaths` blocks a path from the confined shell. The `read` tool itself can still inspect individual files under the protected project configuration directory. |
 | `/permission` | Without an argument, shows the effective mode and its source, selected MXC backend and enforcement, bounded `MXC detail:` / `MXC warnings:` diagnostics when available, workspace, project-settings/protection state, session temp path, extra roots, project-directory shell protection and Windows shell activation. With `read-only`, `workspace-write` or `danger-full-access`, switches the process-wide override for the parent and all subagent sessions. |
 
-There is no `/sandbox-release` command and no ACL/DACL/integrity-label machinery in this package. It does not perform the standing Windows security-descriptor changes made by `pi-sandbox`'s ACL backend.
+There is no `/sandbox-release` command and no ACL/DACL/integrity-label machinery in this package, and it performs no standing Windows security-descriptor changes.
 
 ### Permission modes
 
@@ -66,7 +66,7 @@ Additional limits that must not be read as stronger guarantees:
 
 ## Configuration
 
-The namespace is shared with `pi-sandbox`:
+This package reads the following configuration from `extensionSettings.pi-sandbox`:
 
 ```json
 {
@@ -74,7 +74,8 @@ The namespace is shared with `pi-sandbox`:
     "pi-sandbox": {
       "mode": "workspace-write",
       "probeTimeoutMs": 5000,
-      "extraWritableDirs": []
+      "extraWritableDirs": [],
+      "mxc": {}
     }
   }
 }
@@ -83,20 +84,19 @@ The namespace is shared with `pi-sandbox`:
 | Field | Default | Semantics |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`, `workspace-write` or `danger-full-access`. Invalid values warn and fall back to the default. |
-| `probeTimeoutMs` | `5000` | Positive finite millisecond limit for host/request probes, shared with `pi-sandbox`. A missing field or JSON `null` silently selects `5000`; every other non-number, non-finite or non-positive value emits a configuration warning and changes only this field to `5000`. The valid `mode` and extra roots are preserved. |
+| `probeTimeoutMs` | `5000` | Positive finite millisecond limit for host/request probes. A missing field or JSON `null` silently selects `5000`; every other non-number, non-finite or non-positive value emits a configuration warning and changes only this field to `5000`. The valid `mode` and extra roots are preserved. |
 | `extraWritableDirs` | `[]` | Existing absolute directories. `~`, `~/` and Windows `~\` expand to the home directory; entries are canonicalized and deduplicated. Missing, relative or non-directory entries warn and are ignored individually. A non-array or non-string array is ignored as a whole. |
+| `mxc` | `{}` | Reserved for MXC-specific settings. It currently has no supported fields, and its contents are not read or validated. |
+
+This package independently reads the top-level `mode`, `probeTimeoutMs`, and `extraWritableDirs` keys; `mxc` is its private group. Using the same namespace as another sandbox implementation does not imply shared validation, merging, or fallback behavior. For project settings, only these top-level keys and `mxc` make the namespace applicable: a project layer containing only unrelated private sections, legacy runner keys, or other unknown keys is treated as absent and does not trigger project warnings or runner reselection.
 
 In `workspace-write`, manual extra roots apply to **both** confined shell commands and `write` / `edit`, including on Windows. They never override the project configuration directory protection. A root that contains pi's agent directory, or is contained by it, produces a warning because a confined model might rewrite global settings or extensions; it is retained rather than silently removed.
 
 On Linux, `/`, `/dev` and `/proc` are refused as Bubblewrap write roots, including symlink aliases that resolve to them. The first removes the read-only baseline boundary, and the latter two replace MXC's private device/process mounts; a request containing one fails before the workload starts. Use a narrower directory such as `/dev/shm` when appropriate.
 
-### `runnerCommand` and `runnerFailureSignatures`
-
-These fields belong to `pi-sandbox`'s non-MXC runner protocol. If either field is present with a non-null literal value, pi-sandbox-mxc emits a configuration warning and ignores **both** fields. It does not validate their shape, execute `runnerCommand`, or replace the MXC startup/result-unknown failure rules with `runnerFailureSignatures`. Other shared fields such as `mode`, `probeTimeoutMs` and `extraWritableDirs` still apply. Removing the custom runner fields is optional when switching; they simply have no effect in this package.
-
 ### Global and project settings
 
-Global settings are read through the host `SettingsManager.getGlobalSettings()` with `projectTrusted: false`. A trusted project's `extensionSettings.pi-sandbox` layer is accepted only when the selected backend can protect `<workspace>/<CONFIG_DIR_NAME>` (`.pi` by default; `CONFIG_DIR_NAME` comes from the host). All three MXC backend definitions declare this protection; if the backend is unavailable, the entire project namespace is ignored and a warning explains why. An untrusted project layer is ignored. This prevents a project from setting `danger-full-access` for itself.
+Global settings are read through the host `SettingsManager.getGlobalSettings()` with `projectTrusted: false`. A trusted project's `extensionSettings.pi-sandbox` layer is accepted only when the selected backend can protect `<workspace>/<CONFIG_DIR_NAME>` (`.pi` by default; `CONFIG_DIR_NAME` comes from the host). All three MXC backend definitions declare this protection; if the backend is unavailable, an applicable project namespace is ignored and a warning explains why. An untrusted project layer is ignored. This prevents a project from setting `danger-full-access` for itself.
 
 Global configuration is cached for the extension instance; project configuration is cached by canonical cwd, trust state and backend-protection capability. Restarting pi is the guaranteed way to pick up settings changes; `/reload` is not guaranteed to rebuild these caches. The legacy `sandbox.json` / `sandbox-writable.json` files are not read, and this package never writes `settings.json`.
 
@@ -114,7 +114,7 @@ Configuration warnings are buffered until a usable UI exists. See [UI surface](#
 
 ## Session temp and custom directories
 
-Every session gets its own temp root using the distinct `pi-sandbox-mxc` base name; it does not reuse `pi-sandbox` runtime state:
+Every session gets its own temp root using the distinct `pi-sandbox-mxc` base name and package-local runtime state:
 
 ```text
 <os.tmpdir()>/pi-sandbox-mxc-<uid>/<session-key>/   Linux, macOS
@@ -153,17 +153,17 @@ The extension makes exactly one workload spawn attempt. It never retries after e
 - Timeout/abort terminates the helper; the backend is responsible for cleaning up the workload process tree. No SDK workload timeout is set; pi's outer timeout and abort remain authoritative. Logs and errors do not serialize the full environment, request or native `MxcError.details`.
 - After the workload wait settles, string entries in the MXC process warnings list are relayed on stderr as lines beginning `[sandbox-mxc-warning] `. Each is sanitized to one line and at most 500 characters after the prefix. Empty, whitespace-only or control-only entries and non-strings are skipped; duplicates are removed after sanitization, and only the first five distinct sanitized strings are forwarded in order, with no summary line. These lines remain in the output streamed to the model, but are removed only from the separate stderr copy used for denial/runner-failure classification. They do not count as denials, do not change the workload exit code, and do not turn an otherwise successful command into a sandbox failure. Unreadable warnings or failed diagnostic writes are ignored without changing result handling.
 
-## Mutual exclusion with pi-sandbox
+## Mutual exclusion with other sandbox extensions
 
-`pi-sandbox-mxc` and `@yandy0725/pi-sandbox` both register the same tool names and the `/permission` command. Running them together is unsupported: extension tools with the same name are not a composition mechanism, and which definition wins is not a sandbox policy. This package does **not** auto-detect or disable the other extension.
+`pi-sandbox-mxc` registers shell and file-tool wrappers together with the `/permission` command. Running it alongside another extension that overrides the same surfaces is unsupported: extension tools with the same name are not a composition mechanism, and which definition wins is not a sandbox policy. This package does **not** auto-detect or disable another extension.
 
-To switch:
+To switch implementations:
 
-1. Disable or uninstall one of the two extensions in the agent/package configuration.
-2. Enable/install the other and restart pi.
+1. Disable or uninstall the conflicting extension in the agent/package configuration.
+2. Enable/install this package and restart pi.
 3. Run `/permission` and verify the reported backend, workspace and shell state before relying on it.
 
-The shared `extensionSettings.pi-sandbox` values can stay in place. Permission overrides, denial ledgers, approval brokers, rate limiters, caches and temp directories are not shared between the two runtimes.
+Configuration under `extensionSettings.pi-sandbox` can remain in place when switching implementations. Permission overrides, denial ledgers, approval brokers, rate limiters, caches and temp directories are runtime-local and are not shared with other extensions.
 
 ## Verification boundary
 

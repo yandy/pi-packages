@@ -35,11 +35,16 @@ export class SandboxUnavailableError extends Error {
 	}
 }
 
+export interface ConfineRunnerOptions {
+	/** 自定义 bwrap 兼容 runner；与 failureSignatures 成对配置。 */
+	bwrapCommand?: readonly string[] | null;
+	failureSignatures?: readonly string[] | null;
+}
+
 export interface ConfineOptions {
 	/** 预解析的 runner（测试注入 / 调用方缓存）；缺省时走 selectRunner。 */
 	selected?: SelectedRunner;
-	runnerCommand?: string[] | null;
-	runnerFailureSignatures?: string[] | null;
+	runner?: ConfineRunnerOptions;
 	probeTimeoutMs?: number;
 	hooks?: BackendHooks;
 	/** workspace-write 下追加的可写根（生产来自 extraWritableDirs 配置）；此处统一 canonical 化并去重。 */
@@ -75,10 +80,11 @@ export function confine(
 	// 后端归属：配置了自定义 runner 就是它，否则是选型结果；选不出后端即 fail-closed。
 	let backend: SandboxBackend;
 	let enforcement: SandboxEnforcement;
-	if (opts.runnerCommand && opts.runnerCommand.length > 0) {
+	const bwrapCommand = opts.runner?.bwrapCommand;
+	if (bwrapCommand && bwrapCommand.length > 0) {
 		backend = customRunnerBackend({
-			runnerCommand: opts.runnerCommand,
-			runnerFailureSignatures: opts.runnerFailureSignatures ?? [],
+			bwrapCommand,
+			failureSignatures: opts.runner?.failureSignatures ?? [],
 		});
 		enforcement = backend.enforcement;
 	} else {

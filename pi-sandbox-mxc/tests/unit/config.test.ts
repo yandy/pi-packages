@@ -105,13 +105,16 @@ describe("shared sandbox settings", () => {
 		expect(loadSandboxConfig()).toMatchObject({ mode: "read-only", probeTimeoutMs: 1234 });
 	});
 
-	it("keeps shared mode and roots while warning once and ignoring both runner fields", () => {
+	it("ignores unrelated private config without validating, spreading, or warning", () => {
 		const existingDir = join(dir, "existing-dir");
 		mkdirSync(existingDir);
 		writeGlobal({
 			mode: "read-only",
-			runnerCommand: ["definitely-not-an-mxc-runner"],
-			runnerFailureSignatures: { arbitrary: "shape" },
+			unrelatedPrivate: {
+				command: ["definitely-not-an-mxc-command"],
+				signatures: { arbitrary: "shape" },
+			},
+			legacyUnknown: ["old-value"],
 			extraWritableDirs: [existingDir],
 		});
 
@@ -119,33 +122,8 @@ describe("shared sandbox settings", () => {
 
 		expect(cfg.mode).toBe("read-only");
 		expect(cfg.extraWritableDirs).toEqual([realpathSync.native(existingDir)]);
-		expect(cfg).not.toHaveProperty("runnerCommand");
-		expect(cfg).not.toHaveProperty("runnerFailureSignatures");
-		expect(warnings).toHaveLength(1);
-		expect(warned()).toContain("runnerCommand");
-		expect(warned()).toContain("runnerFailureSignatures");
-		expect(warned()).toContain("ignored");
-	});
-
-	it.each([
-		["runnerCommand only", { runnerCommand: "not-an-array" }],
-		["runnerFailureSignatures only", { runnerFailureSignatures: [""] }],
-		["unpaired null and value", { runnerCommand: null, runnerFailureSignatures: 42 }],
-		["objects and booleans", { runnerCommand: { exec: "ignored" }, runnerFailureSignatures: false }],
-	] as const)("does not validate or spread runner field failures: %s", (_label, runnerFields) => {
-		writeGlobal({ mode: "read-only", probeTimeoutMs: 1234, ...runnerFields });
-		expect(loadSandboxConfig()).toEqual({
-			mode: "read-only",
-			probeTimeoutMs: 1234,
-			extraWritableDirs: [],
-		});
-		expect(warnings.filter((message) => message.includes("runnerCommand"))).toHaveLength(1);
-		expect(warned()).not.toMatch(/falling back to defaults/u);
-	});
-
-	it("treats absent and literal null runner fields as absent", () => {
-		writeGlobal({ mode: "read-only", runnerCommand: null, runnerFailureSignatures: null });
-		expect(loadSandboxConfig().mode).toBe("read-only");
+		expect(cfg).not.toHaveProperty("unrelatedPrivate");
+		expect(cfg).not.toHaveProperty("legacyUnknown");
 		expect(warnings).toEqual([]);
 	});
 
@@ -153,7 +131,7 @@ describe("shared sandbox settings", () => {
 		writeGlobal({ mode: "read-only", probeTimeoutMs: 1000 });
 		writeProject({
 			mode: "danger-full-access",
-			runnerCommand: ["project-runner"],
+			unrelatedPrivate: { value: "project-value" },
 			probeTimeoutMs: 0,
 			extraWritableDirs: [projectDir],
 		});
@@ -269,21 +247,6 @@ describe("field validation and fail-safe loading", () => {
 	});
 });
 
-describe("top-level probeTimeoutMs", () => {
-	it("ignores mxc.probeTimeoutMs and keeps the shared top-level value", () => {
-		writeGlobal({
-			mode: "read-only",
-			probeTimeoutMs: 1000,
-			mxc: { probeTimeoutMs: 2500 },
-		});
-		expect(loadSandboxConfig()).toEqual({
-			mode: "read-only",
-			probeTimeoutMs: 1000,
-			extraWritableDirs: [],
-		});
-		expect(warnings).toEqual([]);
-	});
-});
 describe("extraWritableDirs", () => {
 	it("canonicalizes and deduplicates existing directories in order", () => {
 		const a = join(dir, "extra-a");
@@ -351,6 +314,19 @@ describe("project presence and workspace cache", () => {
 		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(true);
 		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: false })).toBe(false);
 		expect(warnings).toEqual([]);
+	});
+
+	it("ignores project keys outside this package's top-level and mxc settings", () => {
+		writeProject({
+			otherPrivate: { futureSetting: true },
+			legacyUnknown: ["old-value"],
+		});
+		resetSandboxConfigCache();
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(false);
+
+		writeProject({ mxc: {} });
+		resetSandboxConfigCache();
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(true);
 	});
 
 	it("keys workspace config by cwd, trust, and project-layer capability", () => {
