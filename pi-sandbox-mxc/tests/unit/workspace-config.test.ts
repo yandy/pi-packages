@@ -293,10 +293,16 @@ describe("resolveWorkspaceConfig", () => {
 			platform: "linux",
 		} as const;
 		const first = getWorkspaceSandboxConfig(trusted);
-		const second = getWorkspaceSandboxConfig(trusted);
 		expect(first.probeTimeoutMs).toBe(5000);
+		const globalSource = `${join(agentDir, "settings.json")}#extensionSettings.pi-sandbox`;
+		const projectSource = `${join(projectDir, CONFIG_DIR_NAME, "settings.json")}#extensionSettings.pi-sandbox`;
+		expect(takeConfigWarnings()).toEqual([
+			`sandbox: invalid probeTimeoutMs in effective merged settings from ${globalSource} and ${projectSource}.mxc.probeTimeoutMs, falling back to 5000`,
+		]);
+
+		const second = getWorkspaceSandboxConfig(trusted);
 		expect(second).toBe(first);
-		expect(takeConfigWarnings().filter((message) => message.includes("invalid probeTimeoutMs"))).toHaveLength(1);
+		expect(takeConfigWarnings()).toEqual([]);
 
 		const untrusted = getWorkspaceSandboxConfig({
 			...trusted,

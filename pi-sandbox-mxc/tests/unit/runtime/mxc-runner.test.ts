@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { safeDetail } from "../../../src/runtime/cli.js";
 import { mxcRunnerMain, parseMxcArgs, prepareProtectedRoot } from "../../../src/runtime/mxc-runner.js";
 
 const WINDOWS_ENV = {
@@ -355,6 +356,69 @@ describe("MXC single-attempt lifecycle", () => {
 		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(23);
 		const output = fixture.stderr.write.mock.calls.map(([line]) => line).join("");
 		expect(output).toBe(`\n[sandbox-mxc-warning] ${"x".repeat(500)}\n`);
+	});
+
+	it("emits nothing for empty/control-only warnings and keeps the error fallback for genuine errors", async () => {
+		const fixture = makeDeps({ waitResult: { exitCode: 8, timedOut: false } });
+		Object.defineProperty(fixture.child, "warnings", {
+			configurable: true,
+			value: ["", "   ", "\u0000\u001b\u009f"],
+		});
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(8);
+		expect(fixture.stderr.write).not.toHaveBeenCalled();
+		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+		expect(safeDetail("\u0000")).toBe("unknown MXC helper failure");
+	});
+
+	it("dedupes sanitized workload warnings and keeps only the first five distinct strings in order", async () => {
+		const fixture = makeDeps({ waitResult: { exitCode: 6, timedOut: false } });
+		Object.defineProperty(fixture.child, "warnings", {
+			configurable: true,
+			value: [
+				"",
+				"   ",
+				"\u0000\u001b\u009f",
+				{ native: "ignored" },
+				42,
+				" alpha ",
+				"alpha\u0000",
+				"beta",
+				"gamma",
+				"delta",
+				"epsilon",
+				"zeta",
+			],
+		});
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(6);
+		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+		const output = fixture.stderr.write.mock.calls.map(([line]) => line).join("");
+		expect(output.split("\n").filter((line) => line.length > 0)).toEqual([
+			"[sandbox-mxc-warning] alpha",
+			"[sandbox-mxc-warning] beta",
+			"[sandbox-mxc-warning] gamma",
+			"[sandbox-mxc-warning] delta",
+			"[sandbox-mxc-warning] epsilon",
+		]);
+		expect(output).not.toContain("zeta");
+		expect(output).not.toContain("unknown MXC helper failure");
+		expect(output).not.toContain("native");
+	});
+
+	it("preserves the original result-unknown diagnostic when wait rejects and warnings/output also fail", async () => {
+		const fixture = makeDeps({ waitError: new Error("terminal result lost") });
+		Object.defineProperty(fixture.child, "warnings", {
+			configurable: true,
+			get: () => {
+				throw new Error("warnings unavailable");
+			},
+		});
+		fixture.stderr.write.mockImplementation(() => {
+			throw new Error("stderr closed");
+		});
+		await expect(mxcRunnerMain(windowsArgs(), fixture.deps as never)).resolves.toBe(125);
+		expect(fixture.child.dispose).toHaveBeenCalledOnce();
+		expect(fixture.stderr.write).toHaveBeenCalledOnce();
+		expect(fixture.stderr.write).toHaveBeenCalledWith("sandbox-mxc-result-unknown: terminal result lost\n");
 	});
 
 	it("ignores unreadable workload warnings without changing the exit code or skipping dispose", async () => {

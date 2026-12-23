@@ -11,15 +11,21 @@ function stripDiagnosticControls(message) {
 	}).join("");
 }
 
+/** Normalize one diagnostic line and bound it without inventing fallback text. @param {string} message */
+function normalizeDiagnosticDetail(message) {
+	return stripDiagnosticControls(message).replace(/\s+/gu, " ").trim().slice(0, 500);
+}
+
 /** Only an error message crosses the diagnostic boundary; native detail objects never do. @param {unknown} value */
 export function safeDetail(value) {
 	const message = value instanceof Error ? value.message : typeof value === "string" ? value : String(value);
-	return (
-		stripDiagnosticControls(message)
-			.replace(/\s+/gu, " ")
-			.trim()
-			.slice(0, 500) || "unknown MXC helper failure"
-	);
+	return normalizeDiagnosticDetail(message) || "unknown MXC helper failure";
+}
+
+/** Informational diagnostics accept only non-empty strings; empty/control-only text is omitted. @param {unknown} value */
+export function safeInfoDetail(value) {
+	if (typeof value !== "string") return undefined;
+	return normalizeDiagnosticDetail(value) || undefined;
 }
 
 /** @param {{ write: (chunk: string) => unknown }} stream @param {string} line */

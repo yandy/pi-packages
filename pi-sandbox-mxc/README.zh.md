@@ -158,7 +158,7 @@ Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析
 - workload handle 尚未确认时，helper/SDK/probe 失败产生启动错误，退出码 `127`，带 `sandbox-mxc-run:` 签名；命令被报告为未可靠启动。
 - handle 已返回但无法取得终态时，产生不同的 result-unknown 错误，退出码 `125`，带 `sandbox-mxc-result-unknown:` 签名。命令**可能已经执行**；本包不会声称它没有运行。
 - timeout/abort 会终止 helper，workload 进程树由对应后端清理。不设置 SDK workload timeout，pi 外层 timeout/abort 仍是最终控制。日志与错误不会序列化完整环境、request 或原生 `MxcError.details`。
-- workload wait 结束后，MXC process warnings 列表中的字符串条目会以 `[sandbox-mxc-warning] ` 开头的单行诊断转发到 stderr。每条均清理为单行，前缀后的内容最多 500 字符。这些行保留在流式传给模型的输出中，但只会从用于 denial/runner-failure 分类的独立 stderr 副本中移除。它们不计为 denial，不改变 workload 退出码，也不会把本来成功的命令变成沙箱失败。无法读取 warnings 或诊断写入失败会被忽略，不改变结果处理。
+- workload wait 结束后，MXC process warnings 列表中的字符串条目会以 `[sandbox-mxc-warning] ` 开头的单行诊断转发到 stderr。每条均清理为单行，前缀后的内容最多 500 字符；空、纯空白或仅含控制字符的条目以及非字符串会被跳过，清理后的重复文本会去重，只按顺序转发前 5 条不同内容，不输出汇总行。这些行保留在流式传给模型的输出中，但只会从用于 denial/runner-failure 分类的独立 stderr 副本中移除。它们不计为 denial，不改变 workload 退出码，也不会把本来成功的命令变成沙箱失败。无法读取 warnings 或诊断写入失败会被忽略，不改变结果处理。
 
 ## 与 pi-sandbox 互斥
 

@@ -233,6 +233,40 @@ describe("createSandboxShellOps", () => {
 		expect(onDenial).toHaveBeenCalledOnce();
 	});
 
+	it.each([
+		{
+			name: "runner failure",
+			code: 127,
+			signature: "sandbox-mxc-run: Access is denied during admission",
+		},
+		{
+			name: "denial",
+			code: 1,
+			signature: "touch: Permission denied",
+		},
+	] as const)(
+		"conservatively discards a genuine $name line when the retained 8KiB tail starts mid-line",
+		async ({ name, code, signature }) => {
+			const { child, ops, onDenial } = confinedChild();
+			const chunks: Buffer[] = [];
+			const promise = ops.exec(`mid-line ${name}`, cwd, { onData: (chunk) => chunks.push(chunk) });
+			await vi.waitFor(() => expect(child.stderr.listenerCount("data")).toBeGreaterThan(0));
+			// The first 4096 bytes are discarded. The tail begins 10 bytes before the
+			// signature, still inside the same untruncated first line; the newline after
+			// the signature makes the whole partial line eligible for conservative drop.
+			const discardedBytes = 4096;
+			const leadBytes = discardedBytes + 10;
+			const paddingBytes = 8192 - 10 - Buffer.byteLength(signature) - 1;
+			const stderr = `${"q".repeat(leadBytes)}${signature}\n${"z".repeat(paddingBytes)}`;
+			expect(Buffer.byteLength(stderr)).toBe(discardedBytes + 8192);
+			child.stderr.write(stderr);
+			await settle(child, code);
+			await expect(promise).resolves.toEqual({ exitCode: code });
+			expect(onDenial).not.toHaveBeenCalled();
+			expect(Buffer.concat(chunks).toString("utf8")).toBe(stderr);
+		},
+	);
+
 	it("bounds classification to the final 8KiB of stderr", async () => {
 		const { child, ops, onDenial } = confinedChild();
 		const promise = ops.exec("old failure", cwd, { onData: () => {} });

@@ -4,7 +4,7 @@ import {
 	createPowerShellToolDefinition,
 	createWriteToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { assertPromptHygiene } from "../../../scripts/prompt-hygiene";
 import { DEFAULT_SANDBOX_CONFIG } from "../../src/config";
 import { hostFor } from "../../src/host";
@@ -88,6 +88,10 @@ describe("prompt metadata and measured hygiene budget", () => {
 		}
 		expect(TEMP_GUIDELINE).toContain("temp:");
 		expect(TEMP_GUIDELINE).toMatch(/stable across calls/u);
+		expect(TEMP_GUIDELINE).toContain(
+			"Write/edit path arguments do not expand `$TMPDIR` / `$env:TMPDIR`",
+		);
+		expect(TEMP_GUIDELINE).toContain("literal `temp:` path from `/permission`");
 
 		expect(POWERSHELL_TEMP_GUIDELINE).toContain("$env:TMPDIR");
 		expect(POWERSHELL_TEMP_GUIDELINE).toMatch(/workspace-write/u);
@@ -98,6 +102,25 @@ describe("prompt metadata and measured hygiene budget", () => {
 		expect(POWERSHELL_TEMP_GUIDELINE).toMatch(/do not hard-code the original host temp/iu);
 
 		expect(SHARED_SANDBOX_GUIDELINES).toEqual([ENV_REDIRECT_GUIDELINE, ESCALATION_GUIDELINE]);
+	});
+
+	it("keeps exactly one PowerShell temp guideline and shared guidelines on the fail-closed tool when the host builder throws", () => {
+		const throwingBuilder = vi.fn(() => {
+			throw new Error("host PowerShell metadata unavailable");
+		});
+		const tools = createSandboxTools({
+			...baseDeps(),
+			host: hostFor("win32"),
+			_hostCreatePowerShellToolDefinition: throwingBuilder,
+		});
+		const powershell = tools.powershell!;
+		expect(powershell.name).toBe("powershell");
+		const guidelines = powershell.promptGuidelines ?? [];
+		expect(guidelines.filter((guideline) => guideline === POWERSHELL_TEMP_GUIDELINE)).toHaveLength(1);
+		expect(guidelines.filter((guideline) => guideline === TEMP_GUIDELINE)).toHaveLength(0);
+		for (const guideline of SHARED_SANDBOX_GUIDELINES) {
+			expect(guidelines.filter((candidate) => candidate === guideline)).toHaveLength(1);
+		}
 	});
 
 	it("documents escalation fields on the parameters instead of repeating a note in every description", () => {
@@ -120,8 +143,8 @@ describe("prompt metadata and measured hygiene budget", () => {
 		const tools = createSandboxTools({ ...baseDeps(), host: hostFor("win32") });
 		assertPromptHygiene({
 			pkg: "pi-sandbox-mxc",
-			// Measured at 6498 chars for the four Windows overrides; rounded up to 6500.
-			budget: 6500,
+			// Measured at 6604 chars for the four Windows overrides; rounded up to 6700.
+			budget: 6700,
 			tools: [tools.bash, tools.write, tools.edit, tools.powershell!],
 			authored: [],
 		});

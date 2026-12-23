@@ -4,11 +4,12 @@ import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverBubblewrapReadonlyRoots } from "./bubblewrap-roots.js";
-import { RESULT_UNKNOWN_EXIT, STARTUP_FAILURE_EXIT, safeDetail, writeLine } from "./cli.js";
+import { RESULT_UNKNOWN_EXIT, STARTUP_FAILURE_EXIT, safeDetail, safeInfoDetail, writeLine } from "./cli.js";
 import { buildContainerRequest } from "./mxc-policy.js";
 import { runMxcRequestProbe } from "./mxc-probe.js";
+import { WORKLOAD_WARNING_PREFIX } from "./workload-warning.js";
 
-const WORKLOAD_WARNING_PREFIX = "[sandbox-mxc-warning] ";
+const MAX_WORKLOAD_WARNINGS = 5;
 
 /**
  * @typedef {import("../backends/types.js").Backend} Backend
@@ -266,9 +267,14 @@ export async function mxcRunnerMain(rawArgs, deps = {}) {
 	try {
 		const warnings = child.warnings;
 		if (Array.isArray(warnings)) {
+			/** @type {Set<string>} */
+			const seen = new Set();
 			for (const warning of warnings) {
-				if (typeof warning !== "string") continue;
-				writeLine(stderr, `\n${WORKLOAD_WARNING_PREFIX}${safeDetail(warning)}\n`);
+				const detail = safeInfoDetail(warning);
+				if (detail === undefined || seen.has(detail)) continue;
+				seen.add(detail);
+				writeLine(stderr, `\n${WORKLOAD_WARNING_PREFIX}${detail}\n`);
+				if (seen.size === MAX_WORKLOAD_WARNINGS) break;
 			}
 		}
 	} catch {

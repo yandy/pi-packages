@@ -237,7 +237,7 @@ export const POWERSHELL_TEMP_GUIDELINE =
 
 /** Write/edit cannot expand shell variables in path arguments, so name both ways to discover the exact root. */
 export const TEMP_GUIDELINE =
-	"Keep temp files under the session temp dir: use the `temp:` path from /permission, or read $TMPDIR in bash / $env:TMPDIR in PowerShell. It is private to this session and stable across calls. Write access to the original OS temp dir (/tmp or the host %TEMP%) is not granted by default in confined modes: read-only has no ordinary write roots, while workspace-write may allow an explicitly granted extra/policy path. Do not hard-code it or escalate just for temp.";
+	"Keep temp files under the session temp dir. Write/edit path arguments do not expand `$TMPDIR` / `$env:TMPDIR`; use the literal `temp:` path from `/permission` instead. Shell commands can read `$TMPDIR` in bash or `$env:TMPDIR` in PowerShell. It is private to this session and stable across calls. Write access to the original OS temp dir (/tmp or the host %TEMP%) is not granted by default in confined modes: read-only has no ordinary write roots, while workspace-write may allow an explicitly granted extra/policy path. Do not hard-code it or escalate just for temp.";
 
 export const ENV_REDIRECT_GUIDELINE =
 	"For `uv sync`, `pnpm install`, and similar commands that need to write global stores or caches, escalate rather than relocating those directories into the workspace via env vars, flags, or config files — unless the user explicitly asked for that relocation.";

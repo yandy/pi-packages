@@ -12,6 +12,7 @@ import {
 } from "./confine";
 import { escalationHintMarker, sandboxDenialMarker } from "./escalation";
 import type { ConfinedSandboxMode, SandboxMode } from "./policy";
+import { WORKLOAD_WARNING_PREFIX } from "./runtime/workload-warning.js";
 import { sessionTempEnv } from "./session-temp";
 
 export type SpawnFn = (program: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
@@ -35,13 +36,11 @@ export interface ShellOpsOptions extends ConfineOptions {
 /** Only the final 8 KiB are retained for failure/denial classification; all output still streams. */
 const STDERR_TAIL_BYTES = 8192;
 
-const MXC_WARNING_PREFIX = "[sandbox-mxc-warning] ";
-
 /** Remove only complete runner warning lines from the classification copy, preserving line breaks. */
 function withoutMxcWarningLines(stderr: string): string {
 	return stderr
 		.split("\n")
-		.map((line) => (line.startsWith(MXC_WARNING_PREFIX) ? "" : line))
+		.map((line) => (line.startsWith(WORKLOAD_WARNING_PREFIX) ? "" : line))
 		.join("\n");
 }
 
