@@ -120,13 +120,13 @@ function collectHostImports(files: string[]): string[] {
 	return [...imported].sort();
 }
 
-export async function runHostDeps(_args: string[]): Promise<number> {
+export async function runHostDeps(_args: string[], target: string): Promise<number> {
 	// Preserve root manifest validation even though workspace checks do not consume the value.
 	readJson(join(repoRoot, "package.json"));
 	const problems: string[] = [];
 	let checkedCount = 0;
 
-	for (const workspace of readWorkspaceDirs(repoRoot)) {
+	for (const workspace of readWorkspaceDirs(repoRoot, { target })) {
 		const workspaceDir = join(repoRoot, workspace);
 		if (!existsSync(workspaceDir)) continue;
 		const pkg = readJson(join(workspaceDir, "package.json"));

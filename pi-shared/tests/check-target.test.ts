@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -8,6 +10,16 @@ import { resolveCheckTarget } from "../../scripts/lib/check-target.ts";
 import { readWorkspaceDirs } from "../../scripts/lib/workspaces.ts";
 
 const tempRoots: string[] = [];
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+const checkScript = join(repoRoot, "scripts", "check.ts");
+
+function runCheck(args: string[], cwd = repoRoot) {
+	return spawnSync(process.execPath, [checkScript, ...args], {
+		cwd,
+		encoding: "utf8",
+		timeout: 30_000,
+	});
+}
 
 function makeRepo(): string {
 	const repoRoot = mkdtempSync(join(tmpdir(), "pi-check-target-"));
@@ -62,8 +74,34 @@ describe("resolveCheckTarget", () => {
 
 describe("readWorkspaceDirs target selection", () => {
 	it("does not require manifests from unselected workspaces", () => {
-		const repoRoot = makeRepo();
+		const fixture = makeRepo();
 
-		expect(readWorkspaceDirs(repoRoot, { target: "app" })).toEqual(["app"]);
+		expect(readWorkspaceDirs(fixture, { target: "app" })).toEqual(["app"]);
+	});
+});
+
+describe("check CLI target", () => {
+	it("checks only the named workspace from the repository root", () => {
+		const result = runCheck(["host-deps", "--target", "pi-shared"]);
+		const output = `${result.stdout}\n${result.stderr}\n${result.error?.message ?? ""}`;
+
+		expect(result.status, output).toBe(0);
+		expect(result.stdout).toContain("检查通过：1 个 workspace");
+	});
+
+	it("resolves a dot target from the package cwd", () => {
+		const result = runCheck(["host-deps", "--target", "."], join(repoRoot, "pi-shared"));
+		const output = `${result.stdout}\n${result.stderr}\n${result.error?.message ?? ""}`;
+
+		expect(result.status, output).toBe(0);
+		expect(result.stdout).toContain("检查通过：1 个 workspace");
+	});
+
+	it("fails for an unknown target instead of scanning every workspace", () => {
+		const result = runCheck(["host-deps", "--target", "unknown"]);
+		const output = `${result.stdout}\n${result.stderr}\n${result.error?.message ?? ""}`;
+
+		expect(result.status).not.toBe(0);
+		expect(output).toContain("未知 target");
 	});
 });

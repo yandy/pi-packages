@@ -1,11 +1,15 @@
 #!/usr/bin/env node
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { runDevDeps } from "./checks/dev-deps.ts";
 import { runHostDeps } from "./checks/host-deps.ts";
 import { runLicense } from "./checks/license.ts";
 import { runPackedShared } from "./checks/packed-shared.ts";
 import { runSharedDeps } from "./checks/shared-deps.ts";
+import { resolveCheckTarget } from "./lib/check-target.ts";
 
-type CheckRunner = (args: string[]) => Promise<number>;
+type CheckRunner = (args: string[], target: string) => Promise<number>;
 
 const runners = new Map<string, CheckRunner>([
 	["dev-deps", runDevDeps],
@@ -15,15 +19,38 @@ const runners = new Map<string, CheckRunner>([
 	["packed-shared", runPackedShared],
 ]);
 
-const USAGE = `用法：node scripts/check.ts <subcommand> [args...]
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+const USAGE = `用法：node scripts/check.ts <subcommand> [--target <workspace-dir>] [args...]
 
 subcommands:
   dev-deps                    检查共享 devDependencies 与 catalog 声明
   host-deps                   检查宿主提供包的依赖声明与 import
-  license                     检查全仓 LICENSE 约定
+  license                     检查 LICENSE 约定
   shared-deps                 检查私有共享包依赖对
-  packed-shared [package-dir...]
-                              真实打包、隔离安装并通过 RPC 验收共享包`;
+  packed-shared [package-dir] 真实打包、隔离安装并通过 RPC 验收共享包
+
+--target 省略时检查全仓；传入 "." 时相对当前工作目录解析。
+packed-shared 的 package-dir 位置参数保留给发布流程，不能与非全仓 --target 同时使用。`;
+
+interface TargetArgs {
+	args: string[];
+	rawTarget?: string;
+}
+
+function extractTargetArg(args: string[]): TargetArgs {
+	const index = args.indexOf("--target");
+	if (index === -1) return { args };
+	if (args.lastIndexOf("--target") !== index) throw new Error("--target 只能出现一次");
+	const rawTarget = args[index + 1];
+	if (rawTarget === undefined || rawTarget.startsWith("--")) {
+		throw new Error("--target 缺少 workspace 目录");
+	}
+	return {
+		args: [...args.slice(0, index), ...args.slice(index + 2)],
+		rawTarget,
+	};
+}
 
 async function main(args: string[]): Promise<number> {
 	const [subcommand, ...rest] = args;
@@ -37,7 +64,19 @@ async function main(args: string[]): Promise<number> {
 		console.error(`未知检查子命令：${subcommand}\n\n${USAGE}`);
 		return 1;
 	}
-	return runner(rest);
+
+	let target: string;
+	let runnerArgs: string[];
+	try {
+		const extracted = extractTargetArg(rest);
+		runnerArgs = extracted.args;
+		target = resolveCheckTarget(repoRoot, process.cwd(), extracted.rawTarget);
+	} catch (error) {
+		console.error(`${(error as Error).message}\n\n${USAGE}`);
+		return 1;
+	}
+
+	return runner(runnerArgs, target);
 }
 
 process.exitCode = await main(process.argv.slice(2));

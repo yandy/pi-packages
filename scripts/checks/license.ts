@@ -39,7 +39,7 @@ const readJson = (path: string): PackageManifest => {
 	}
 };
 
-export async function runLicense(_args: string[]): Promise<number> {
+export async function runLicense(_args: string[], target: string): Promise<number> {
 	const problems: string[] = [];
 	const rootPkg = readJson(join(repoRoot, "package.json"));
 	const rootLicensePath = join(repoRoot, "LICENSE");
@@ -61,7 +61,7 @@ export async function runLicense(_args: string[]): Promise<number> {
 		}
 	}
 
-	const workspaces = readWorkspaceDirs(repoRoot);
+	const workspaces = readWorkspaceDirs(repoRoot, { target });
 
 	for (const dir of workspaces) {
 		const pkgPath = join(repoRoot, dir, "package.json");
