@@ -168,7 +168,7 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 
 		it("$TMPDIR points at the session temp dir, is writable and persists across calls", async () => {
 			const first = await run("workspace-write", 'name="$(mktemp)" && echo "created=$name" && echo payload > "$name"');
-			expect(first.exitCode).toBe(0);
+			expect(first.exitCode, first.text).toBe(0);
 			const created = /created=(\S+)/.exec(first.text)?.[1];
 			expect(created, first.text).toBeDefined();
 			expect(created?.startsWith(realpathSync.native(tempRoot))).toBe(true);
