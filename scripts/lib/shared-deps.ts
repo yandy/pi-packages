@@ -47,11 +47,11 @@ function readBundleList(pkg: PackageManifest): unknown[] {
 	return Array.isArray(list) ? list : [];
 }
 
-/** 扫描 `repoRoot` 下所有 workspace，返回共享包声明问题（空数组表示全部合规）。 */
-export function checkSharedDeps(repoRoot: string): string[] {
+/** 扫描 `repoRoot` 下指定 target 的 workspace，返回共享包声明问题（空数组表示全部合规）。 */
+export function checkSharedDeps(repoRoot: string, target = "."): string[] {
 	const problems: string[] = [];
 
-	for (const workspace of readWorkspaceDirs(repoRoot, { allowMissingWorkspaces: true })) {
+	for (const workspace of readWorkspaceDirs(repoRoot, { allowMissingWorkspaces: true, target })) {
 		const workspaceDir = join(repoRoot, workspace);
 		if (!existsSync(workspaceDir)) continue;
 		let pkg: PackageManifest;
