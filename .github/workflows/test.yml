@@ -53,7 +53,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.targets != '[]' && needs.changes.outputs.targets != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    env:
+      TARGETS: ${{ needs.changes.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
       # require-lockfile 等价于 --frozen-lockfile，lockfile 缺失时直接失败。
@@ -67,6 +69,17 @@ jobs:
           pnpm run check:host-deps
           pnpm run check:license
           pnpm run check:shared-deps
+      - name: Typecheck, lint and packed shared
+        run: |
+          mapfile -t targets < <(printf '%s' "$TARGETS" | jq -r '.[]')
+          for target in "${targets[@]}"; do
+            # "." 选中根 package，其 typecheck/lint 脚本覆盖全仓。
+            pnpm --filter "$target" run typecheck
+            pnpm --filter "$target" run lint
+            args=(packed-shared)
+            if [ "$target" != "." ]; then args+=("$target"); fi
+            node scripts/check.ts "${args[@]}"
+          done
 
   test:
     needs: changes
@@ -86,17 +99,5 @@ jobs:
           runtime: node@24
           cache: true
           require-lockfile: true
-      - name: Typecheck and lint
-        if: runner.os == 'Linux'
-        run: |
-          pnpm --filter "$TARGET" run typecheck
-          pnpm --filter "$TARGET" run lint
       - name: Test
         run: pnpm --filter "$TARGET" run test
-      # workspace 链接会掩盖缺 bundleDependencies 的坏包；只在 Linux 验收。
-      - name: Check packed shared dependencies
-        if: runner.os == 'Linux'
-        run: |
-          args=(packed-shared)
-          if [ "$TARGET" != "." ]; then args+=("$TARGET"); fi
-          node scripts/check.ts "${args[@]}"

@@ -284,6 +284,8 @@ expect(v.split("/").pop()).toBe("a.ts:1");
 expect(v.split(/[/\\]/).pop()).toBe("a.ts:1");
 ```
 
+macOS 上 `/var` 是 `/private/var` 的符号链接，`require.resolve` 等 API 会返回 canonical 路径。被测函数返回 realpath 时，临时目录夹具先经 `realpathSync.native(mkdtempSync(...))`  canonical 化，不要拿 `tmpdir()` 的 symlink 拼写直接做精确相等断言。
+
 规则：**断言里的路径一律由 `join()` / `dirname()` / `relative()` 派生，不写字面量**；必须写字面量时（正则、分隔符判断）同时接受 `/` 与 `\`。
 
 本地是 POSIX 也能提前验：用 `node:path` 的 `win32` 命名空间复算一遍期望值。
@@ -306,6 +308,7 @@ node -e 'const {win32}=require("node:path"); console.log(win32.join("/g","memory
 - [ ] 异步副作用用 `waitFor` 等条件，不是猜一个 `setTimeout(0)`（见[异步等待](#异步等待)）
 - [ ] 负向断言（"没被调用"）没有套用 `waitFor`；确有固定等待处注明了原因
 - [ ] 断言里的路径由 `join()` / `dirname()` / `relative()` 派生，没有写死 POSIX 字面量（见[路径断言必须跨平台](#路径断言必须跨平台)）
+- [ ] 被测实现返回 realpath 时，临时目录期望路径已 canonical 化（macOS 的 `/var` → `/private/var`）
 - [ ] 涉及分隔符的正则同时接受 `/` 与 `\`；切分路径用 `/[/\\]/` 而不是 `"/"`
 - [ ] 共享机制的核心用例在 `pi-shared/tests/`，消费方只写策略层集成测试，没有复制平台的边界用例
 - [ ] 新增或变更的共享消费方已在 `scripts/checks/packed-shared.ts` 登记命令或工具探针，并实跑过 `pnpm run check:packed-shared`
