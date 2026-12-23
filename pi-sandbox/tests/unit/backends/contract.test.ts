@@ -20,7 +20,7 @@ const POLICIES = {
 	"read-only": { mode: "read-only" as const, workspaceRoot: WS, tempRoot: TEMP, extraRoots: EXTRA_ROOTS },
 	"workspace-write": { mode: "workspace-write" as const, workspaceRoot: WS, tempRoot: TEMP, extraRoots: EXTRA_ROOTS },
 };
-const CUSTOM = customRunnerBackend({ runnerCommand: ["myrunner"], runnerFailureSignatures: ["myrunner: "] });
+const CUSTOM = customRunnerBackend({ bwrapCommand: ["myrunner"], failureSignatures: ["myrunner: "] });
 const BACKEND_CASES: readonly (readonly [string, SandboxBackend])[] = [
 	...BACKENDS.map((backend) => [backend.kind, backend] as const),
 	["custom-runner", CUSTOM],
@@ -34,7 +34,7 @@ describe.each(BACKEND_CASES)("backend contract: %s", (_name, backend) => {
 		const hooks: BackendHooks = { discoverGpuDevices: () => [] };
 		const opts =
 			backend === CUSTOM
-				? { tempRoot: TEMP, runnerCommand: ["myrunner"], runnerFailureSignatures: ["myrunner: "], hooks }
+				? { tempRoot: TEMP, runner: { bwrapCommand: ["myrunner"], failureSignatures: ["myrunner: "] }, hooks }
 				: { tempRoot: TEMP, selected: { runner: (backend as PlatformBackend).kind, enforcement: backend.enforcement }, hooks };
 		const confined = confine(["prog", "--flag"], "read-only", WS, opts);
 		expect(confined.argv.slice(-3)).toEqual(["--", "prog", "--flag"]);

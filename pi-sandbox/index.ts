@@ -196,6 +196,7 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 					globalConfig,
 				});
 				const cfg = resolution.config;
+				const bwrapCommand = cfg.runner.bwrapCommand;
 				const effective = processPermissionState.override ?? cfg.mode;
 				const source = processPermissionState.override !== null ? "/permission override" : "config default";
 				let runnerText: string;
@@ -204,8 +205,8 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 				// runner 行必须显示 bypassed（runner 不参与该模式的执行）。
 				if (effective === "danger-full-access") {
 					runnerText = "bypassed (danger-full-access)";
-				} else if (cfg.runnerCommand !== null && cfg.runnerCommand.length > 0) {
-					runnerText = `custom command (${cfg.runnerCommand.join(" ")})`;
+				} else if (bwrapCommand !== null && bwrapCommand.length > 0) {
+					runnerText = `custom command (${bwrapCommand.join(" ")})`;
 				} else {
 					selected = selectRunner(cfg.probeTimeoutMs, { platform: host.platform });
 					runnerText =
@@ -226,20 +227,20 @@ export function createSandboxExtension(pi: ExtensionAPI, deps: SandboxExtensionD
 								? `ignored (${resolution.runnerKind} cannot protect ${configDirText})`
 								: "not present";
 				const shellSupported =
-					(cfg.runnerCommand?.length ?? 0) > 0 ||
+					(bwrapCommand?.length ?? 0) > 0 ||
 					(selected !== undefined &&
 						selected.runner !== "unavailable" &&
-						resolveGovernance(host.platform, cfg.runnerCommand, selected).process.supportsProjectConfig);
+						resolveGovernance(host.platform, bwrapCommand, selected).process.supportsProjectConfig);
 				const shellProtection =
 					effective === "danger-full-access"
 						? "inactive (danger-full-access)"
 						: effective === "read-only"
 							? "inactive (read-only denies all writes)"
 							: shellSupported
-								? `read-only in confined shell (${cfg.runnerCommand?.length ? "custom" : selected?.runner})`
+								? `read-only in confined shell (${bwrapCommand?.length ? "custom" : selected?.runner})`
 								: `NOT enforced by confined shell (${selected?.runner ?? "unavailable"}); write/edit still denied`;
 				// 授予面文案跟随围栏侧后端声明的额外根状态后缀。
-				const fenceBackend = fenceBackendFor(host.platform, cfg.runnerCommand);
+				const fenceBackend = fenceBackendFor(host.platform, bwrapCommand);
 				const lines = [
 					`sandbox mode: ${effective} (${source})`,
 					`runner: ${runnerText}`,

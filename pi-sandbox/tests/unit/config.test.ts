@@ -81,15 +81,13 @@ describe("loadSandboxConfig", () => {
 	it("reads every global field from extensionSettings.pi-sandbox", () => {
 		writeGlobal({
 			mode: "read-only",
-			runnerCommand: ["myrunner"],
-			runnerFailureSignatures: ["myrunner: "],
+			runner: { bwrapCommand: ["myrunner"], failureSignatures: ["myrunner: "] },
 			probeTimeoutMs: 1000,
 		});
 		const cfg = loadSandboxConfig();
 		expect(cfg).toMatchObject({
 			mode: "read-only",
-			runnerCommand: ["myrunner"],
-			runnerFailureSignatures: ["myrunner: "],
+			runner: { bwrapCommand: ["myrunner"], failureSignatures: ["myrunner: "] },
 			probeTimeoutMs: 1000,
 		});
 	});
@@ -98,15 +96,14 @@ describe("loadSandboxConfig", () => {
 		// 项目文件刻意写最宽松/最危险的组合：一个字段都不得参与解析，也不得告警。
 		writeProject({
 			mode: "danger-full-access",
-			runnerCommand: ["r"],
-			runnerFailureSignatures: ["r:"],
+			runner: { bwrapCommand: ["r"], failureSignatures: ["r:"] },
 			probeTimeoutMs: 0,
 			extraWritableDirs: [projectDir],
 		});
 		const cfg = loadSandboxConfig({ cwd: projectDir });
 		expect(cfg.mode).toBe("read-only"); // 项目 mode 不生效，全局值胜出
 		expect(cfg.probeTimeoutMs).toBe(1000); // 全局字段不被项目覆盖
-		expect(cfg.runnerCommand).toBeNull(); // 项目 runnerCommand 完全不进入解析
+		expect(cfg.runner.bwrapCommand).toBeNull(); // 项目 runner 完全不进入解析
 		expect(cfg.extraWritableDirs).toEqual([]); // 项目可写根同样不读
 		expect(warnings).toEqual([]);
 	});
@@ -120,7 +117,7 @@ describe("loadSandboxConfig", () => {
 		}
 	});
 	it("a project settings file alone (no global settings) leaves defaults in place", () => {
-		writeProject({ mode: "danger-full-access", probeTimeoutMs: 1000, runnerCommand: ["r"] });
+		writeProject({ mode: "danger-full-access", probeTimeoutMs: 1000, runner: { bwrapCommand: ["r"] } });
 		expect(loadSandboxConfig({ cwd: projectDir })).toEqual(DEFAULT_SANDBOX_CONFIG);
 		expect(warnings).toEqual([]);
 	});
@@ -135,6 +132,17 @@ describe("loadSandboxConfig", () => {
 	it("legacy image/runtime/host keys in the namespace are ignored silently", () => {
 		writeGlobal({ image: { name: "x" }, runtime: { engine: "docker" }, host: { commands: [] }, mode: "read-only" });
 		expect(loadSandboxConfig().mode).toBe("read-only");
+		expect(warnings).toEqual([]);
+	});
+	it("legacy flat runnerCommand/runnerFailureSignatures keys are ignored silently", () => {
+		writeGlobal({
+			mode: "read-only",
+			runnerCommand: ["old-runner"],
+			runnerFailureSignatures: ["old: "],
+		});
+		const cfg = loadSandboxConfig();
+		expect(cfg.mode).toBe("read-only");
+		expect(cfg.runner).toEqual({ bwrapCommand: null, failureSignatures: null });
 		expect(warnings).toEqual([]);
 	});
 	it("corrupt settings.json is owned by the host: extension receives defaults without a second parse or throw", () => {
@@ -177,12 +185,12 @@ describe("legacy toolStorage", () => {
 describe("getSandboxConfig (fail-safe + cache)", () => {
 	afterEach(() => { resetSandboxConfigCache(); });
 	it("pairing-violation global config falls back to DEFAULT with a warn, never throws (I2)", () => {
-		writeGlobal({ runnerCommand: ["myrunner"] }); // 缺 runnerFailureSignatures → validate throw
+		writeGlobal({ runner: { bwrapCommand: ["myrunner"] } }); // 缺 failureSignatures → validate throw
 		expect(getSandboxConfig()).toEqual(DEFAULT_SANDBOX_CONFIG);
 		expect(warned()).toMatch(/falling back to defaults/u);
 	});
 	it.each([
-		["runner pair violation", { runnerCommand: ["myrunner"] }],
+		["runner pair violation", { runner: { bwrapCommand: ["myrunner"] } }],
 		["invalid probeTimeoutMs", { probeTimeoutMs: 0 }],
 	])("core validation failure (%s) keeps valid extraWritableDirs from the same namespace", (_label, invalidCore) => {
 		const extra = join(dir, "isolated-extra");
@@ -204,7 +212,7 @@ describe("getSandboxConfig (fail-safe + cache)", () => {
 		expect(warnings).toHaveLength(1);
 	});
 	it("a project settings file never enters the fail-safe path", () => {
-		writeProject({ runnerCommand: ["myrunner"] }); // 若误读 project 层会 throw → fail-safe warn
+		writeProject({ runner: { bwrapCommand: ["myrunner"] } }); // 若误读 project 层会 throw → fail-safe warn
 		expect(getSandboxConfig({ cwd: projectDir })).toEqual(DEFAULT_SANDBOX_CONFIG);
 		expect(warnings).toEqual([]);
 	});
@@ -217,14 +225,12 @@ describe("trusted project settings layer", () => {
 		writeGlobal({
 			mode: "read-only",
 			probeTimeoutMs: 1000,
-			runnerCommand: ["global-runner"],
-			runnerFailureSignatures: ["global: "],
+			runner: { bwrapCommand: ["global-runner"], failureSignatures: ["global: "] },
 		});
 		writeProject({
 			mode: "workspace-write",
 			probeTimeoutMs: 2000,
-			runnerCommand: ["project-runner"],
-			runnerFailureSignatures: ["project: "],
+			runner: { bwrapCommand: ["project-runner"], failureSignatures: ["project: "] },
 			extraWritableDirs: [projectExtra],
 		});
 
@@ -233,8 +239,7 @@ describe("trusted project settings layer", () => {
 		expect(cfg).toMatchObject({
 			mode: "workspace-write",
 			probeTimeoutMs: 2000,
-			runnerCommand: ["project-runner"],
-			runnerFailureSignatures: ["project: "],
+			runner: { bwrapCommand: ["project-runner"], failureSignatures: ["project: "] },
 			extraWritableDirs: [realpathSync.native(projectExtra)],
 		});
 		expect(warnings).toEqual([]);
@@ -255,7 +260,7 @@ describe("trusted project settings layer", () => {
 
 	it("ignores and does not validate project fields when the selected runner is unsupported", () => {
 		writeGlobal({ mode: "read-only", probeTimeoutMs: 1234 });
-		writeProject({ mode: "danger-full-access", probeTimeoutMs: 0, runnerCommand: ["unpaired"] });
+		writeProject({ mode: "danger-full-access", probeTimeoutMs: 0, runner: { bwrapCommand: ["unpaired"] } });
 
 		const cfg = loadSandboxConfig({
 			cwd: projectDir,
@@ -266,7 +271,7 @@ describe("trusted project settings layer", () => {
 
 		expect(cfg.mode).toBe("read-only");
 		expect(cfg.probeTimeoutMs).toBe(1234);
-		expect(cfg.runnerCommand).toBeNull();
+		expect(cfg.runner.bwrapCommand).toBeNull();
 		expect(warned()).toMatch(/project extensionSettings\.pi-sandbox/u);
 		expect(warned()).toMatch(/ignored/u);
 		expect(warned()).toMatch(/landlock/u);
@@ -397,17 +402,31 @@ describe("loadSandboxConfigParts", () => {
 });
 
 describe("validateSandboxConfig", () => {
-	it("runnerCommand requires runnerFailureSignatures and vice versa", () => {
-		expect(() => validateSandboxConfig({ runnerCommand: ["myrunner"] }, "test")).toThrow(/runnerFailureSignatures/);
-		expect(() => validateSandboxConfig({ runnerFailureSignatures: ["x:"] }, "test")).toThrow(/runnerCommand/);
+	it("runner.bwrapCommand requires runner.failureSignatures and vice versa", () => {
+		expect(() => validateSandboxConfig({ runner: { bwrapCommand: ["myrunner"] } }, "test")).toThrow(/runner\.failureSignatures/u);
+		expect(() => validateSandboxConfig({ runner: { failureSignatures: ["x:"] } }, "test")).toThrow(/runner\.bwrapCommand/u);
 	});
 	it("signatures must be non-empty single-line strings", () => {
-		expect(() => validateSandboxConfig({ runnerCommand: ["r"], runnerFailureSignatures: [""] }, "t")).toThrow();
-		expect(() => validateSandboxConfig({ runnerCommand: ["r"], runnerFailureSignatures: ["a\nb"] }, "t")).toThrow();
+		expect(() => validateSandboxConfig({ runner: { bwrapCommand: ["r"], failureSignatures: [""] } }, "t")).toThrow();
+		expect(() => validateSandboxConfig({ runner: { bwrapCommand: ["r"], failureSignatures: ["a\nb"] } }, "t")).toThrow();
 	});
 	it("valid pair passes through", () => {
-		const cfg = validateSandboxConfig({ runnerCommand: ["r"], runnerFailureSignatures: ["r:"] }, "t");
-		expect(cfg.runnerCommand).toEqual(["r"]);
+		const cfg = validateSandboxConfig({ runner: { bwrapCommand: ["r"], failureSignatures: ["r:"] } }, "t");
+		expect(cfg.runner.bwrapCommand).toEqual(["r"]);
+		expect(cfg.runner.failureSignatures).toEqual(["r:"]);
+	});
+	it("accepts an absent or null runner object as no custom runner", () => {
+		expect(validateSandboxConfig({}, "t").runner).toEqual({ bwrapCommand: null, failureSignatures: null });
+		expect(validateSandboxConfig({ runner: null }, "t").runner).toEqual({ bwrapCommand: null, failureSignatures: null });
+	});
+	it.each(["runner", [], 5, true])("rejects a non-object runner value", (runner) => {
+		expect(() => validateSandboxConfig({ runner }, "t")).toThrow(/runner must be an object/u);
+	});
+	it("rejects non-array command and signature values with their nested paths", () => {
+		expect(() => validateSandboxConfig({ runner: { bwrapCommand: "r", failureSignatures: ["r:"] } }, "t"))
+			.toThrow(/runner\.bwrapCommand must be a string array/u);
+		expect(() => validateSandboxConfig({ runner: { bwrapCommand: ["r"], failureSignatures: "r:" } }, "t"))
+			.toThrow(/runner\.failureSignatures must be a string array/u);
 	});
 	it("probeTimeoutMs must be a positive finite number (0 means unbounded to Node)", () => {
 		expect(() => validateSandboxConfig({ probeTimeoutMs: 0 }, "t")).toThrow(/probeTimeoutMs/);
@@ -490,7 +509,7 @@ describe("extraWritableDirs（extensionSettings.pi-sandbox）", () => {
 		expect(cfg.extraWritableDirs).toEqual([realpathSync.native(extra)]);
 		expect(cfg.mode).toBe(DEFAULT_SANDBOX_CONFIG.mode);
 		expect(cfg.probeTimeoutMs).toBe(DEFAULT_SANDBOX_CONFIG.probeTimeoutMs);
-		expect(cfg.runnerCommand).toBeNull();
+		expect(cfg.runner.bwrapCommand).toBeNull();
 	});
 	it("空数组等价于缺省：空列表且不告警", () => {
 		writeWritable([]);

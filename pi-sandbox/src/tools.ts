@@ -497,11 +497,11 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 	};
 
 	/**
-	 * 受限命令的 runner 选型。配置了自定义 runnerCommand 时跳过链探测（自定义 runner 自担其责），
+	 * 受限命令的 runner 选型。配置了自定义 runner.bwrapCommand 时跳过链探测（自定义 runner 自担其责），
 	 * danger-full-access 也不选 runner。只有命令类工具调用它：围栏侧不选型、不探测。
 	 */
 	function runnerSelection(prepared: PreparedCall): SelectedRunner | undefined {
-		return prepared.mode === "danger-full-access" || (prepared.config.runnerCommand?.length ?? 0) > 0
+		return prepared.mode === "danger-full-access" || (prepared.config.runner.bwrapCommand?.length ?? 0) > 0
 			? undefined
 			: (deps.selected ??
 					selectRunner(prepared.config.probeTimeoutMs, { ...deps.hooks, platform: deps.hooks?.platform ?? host.platform }));
@@ -512,7 +512,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 		const selected = runnerSelection(prepared);
 		const capability = resolveGovernance(
 			host.platform,
-			prepared.config.runnerCommand,
+			prepared.config.runner.bwrapCommand,
 			selected ?? {
 				runner: "unavailable",
 			},
@@ -524,8 +524,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			extraRoots: extraRootsForCall(deps, prepared.config, prepared.mode, capability),
 			selected,
 			host,
-			runnerCommand: prepared.config.runnerCommand,
-			runnerFailureSignatures: prepared.config.runnerFailureSignatures,
+			runner: prepared.config.runner,
 			probeTimeoutMs: prepared.config.probeTimeoutMs,
 			hooks: deps.hooks,
 			spawnFn: deps.spawnFn,
@@ -544,7 +543,7 @@ export function createSandboxTools(deps: SandboxToolDeps) {
 			prepared.config,
 			prepared.mode,
 			// 围栏侧只读平台链首位，不选型、不探测：首次 write/edit 不得触发 runner 探测。
-			fenceBackendFor(host.platform, prepared.config.runnerCommand).fenceExtraRoots,
+			fenceBackendFor(host.platform, prepared.config.runner.bwrapCommand).fenceExtraRoots,
 		),
 	});
 

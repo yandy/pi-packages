@@ -90,9 +90,9 @@ In `workspace-write`, manual extra roots apply to **both** confined shell comman
 
 On Linux, `/`, `/dev` and `/proc` are refused as Bubblewrap write roots, including symlink aliases that resolve to them. The first removes the read-only baseline boundary, and the latter two replace MXC's private device/process mounts; a request containing one fails before the workload starts. Use a narrower directory such as `/dev/shm` when appropriate.
 
-### `runnerCommand` and `runnerFailureSignatures`
+### `runner.bwrapCommand` and `runner.failureSignatures`
 
-These fields belong to `pi-sandbox`'s non-MXC runner protocol. If either field is present with a non-null literal value, pi-sandbox-mxc emits a configuration warning and ignores **both** fields. It does not validate their shape, execute `runnerCommand`, or replace the MXC startup/result-unknown failure rules with `runnerFailureSignatures`. Other shared fields such as `mode`, `probeTimeoutMs` and `extraWritableDirs` still apply. Removing the custom runner fields is optional when switching; they simply have no effect in this package.
+These nested fields belong to `pi-sandbox`'s non-MXC runner protocol. If either field is present with a non-null literal value, or `runner` itself is a non-null non-object value, pi-sandbox-mxc emits one configuration warning and ignores the runner settings. It does not validate their shape, execute `bwrapCommand`, or replace the MXC startup/result-unknown failure rules with `failureSignatures`. Other shared fields such as `mode`, `probeTimeoutMs` and `extraWritableDirs` still apply. Removing the custom runner fields is optional when switching; they simply have no effect in this package. The former flat `runnerCommand` and `runnerFailureSignatures` keys are not inspected and produce no warning.
 
 ### Global and project settings
 

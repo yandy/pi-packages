@@ -110,8 +110,10 @@ describe("shared sandbox settings", () => {
 		mkdirSync(existingDir);
 		writeGlobal({
 			mode: "read-only",
-			runnerCommand: ["definitely-not-an-mxc-runner"],
-			runnerFailureSignatures: { arbitrary: "shape" },
+			runner: {
+				bwrapCommand: ["definitely-not-an-mxc-runner"],
+				failureSignatures: { arbitrary: "shape" },
+			},
 			extraWritableDirs: [existingDir],
 		});
 
@@ -119,19 +121,19 @@ describe("shared sandbox settings", () => {
 
 		expect(cfg.mode).toBe("read-only");
 		expect(cfg.extraWritableDirs).toEqual([realpathSync.native(existingDir)]);
-		expect(cfg).not.toHaveProperty("runnerCommand");
-		expect(cfg).not.toHaveProperty("runnerFailureSignatures");
+		expect(cfg).not.toHaveProperty("runner");
 		expect(warnings).toHaveLength(1);
-		expect(warned()).toContain("runnerCommand");
-		expect(warned()).toContain("runnerFailureSignatures");
+		expect(warned()).toContain("runner.bwrapCommand");
+		expect(warned()).toContain("runner.failureSignatures");
 		expect(warned()).toContain("ignored");
 	});
 
 	it.each([
-		["runnerCommand only", { runnerCommand: "not-an-array" }],
-		["runnerFailureSignatures only", { runnerFailureSignatures: [""] }],
-		["unpaired null and value", { runnerCommand: null, runnerFailureSignatures: 42 }],
-		["objects and booleans", { runnerCommand: { exec: "ignored" }, runnerFailureSignatures: false }],
+		["bwrapCommand only", { runner: { bwrapCommand: "not-an-array" } }],
+		["failureSignatures only", { runner: { failureSignatures: [""] } }],
+		["unpaired null and value", { runner: { bwrapCommand: null, failureSignatures: 42 } }],
+		["objects and booleans", { runner: { bwrapCommand: { exec: "ignored" }, failureSignatures: false } }],
+		["non-object runner", { runner: "not-an-object" }],
 	] as const)("does not validate or spread runner field failures: %s", (_label, runnerFields) => {
 		writeGlobal({ mode: "read-only", probeTimeoutMs: 1234, ...runnerFields });
 		expect(loadSandboxConfig()).toEqual({
@@ -139,12 +141,24 @@ describe("shared sandbox settings", () => {
 			probeTimeoutMs: 1234,
 			extraWritableDirs: [],
 		});
-		expect(warnings.filter((message) => message.includes("runnerCommand"))).toHaveLength(1);
+		expect(warnings.filter((message) => message.includes("runner.bwrapCommand"))).toHaveLength(1);
 		expect(warned()).not.toMatch(/falling back to defaults/u);
 	});
 
-	it("treats absent and literal null runner fields as absent", () => {
-		writeGlobal({ mode: "read-only", runnerCommand: null, runnerFailureSignatures: null });
+	it("treats null runner objects and literal null runner fields as absent", () => {
+		writeGlobal({ mode: "read-only", runner: null });
+		expect(loadSandboxConfig().mode).toBe("read-only");
+		writeGlobal({ mode: "read-only", runner: { bwrapCommand: null, failureSignatures: null } });
+		expect(loadSandboxConfig().mode).toBe("read-only");
+		expect(warnings).toEqual([]);
+	});
+
+	it("silently ignores legacy flat runnerCommand/runnerFailureSignatures keys", () => {
+		writeGlobal({
+			mode: "read-only",
+			runnerCommand: ["old-runner"],
+			runnerFailureSignatures: ["old: "],
+		});
 		expect(loadSandboxConfig().mode).toBe("read-only");
 		expect(warnings).toEqual([]);
 	});
@@ -153,7 +167,7 @@ describe("shared sandbox settings", () => {
 		writeGlobal({ mode: "read-only", probeTimeoutMs: 1000 });
 		writeProject({
 			mode: "danger-full-access",
-			runnerCommand: ["project-runner"],
+			runner: { bwrapCommand: ["project-runner"] },
 			probeTimeoutMs: 0,
 			extraWritableDirs: [projectDir],
 		});

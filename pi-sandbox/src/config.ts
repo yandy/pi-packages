@@ -8,22 +8,32 @@ import { reportConfigWarning } from "./config-warnings";
 import { canonicalPath, isSandboxMode, type SandboxMode } from "./policy";
 import { projectConfigDir } from "./protected";
 
+/** 自定义 bwrap 兼容 runner；两个字段必须成对配置。 */
+export interface RunnerConfig {
+	/** 运维覆盖：自定义 bwrap 兼容 runner argv。 */
+	bwrapCommand: string[] | null;
+	/** 自定义 runner 的失败诊断签名。 */
+	failureSignatures: string[] | null;
+}
+
 /** global settings.json 的 `extensionSettings.pi-sandbox` 命名空间。 */
 export interface SandboxConfig {
 	mode: SandboxMode;
-	/** 运维覆盖：自定义 bwrap 兼容 runner argv；必须与 runnerFailureSignatures 成对。 */
-	runnerCommand: string[] | null;
-	runnerFailureSignatures: string[] | null;
+	runner: RunnerConfig;
 	/** 每个功能探测的超时；必须为正有限数（0 对 Node 意味着无超时）。 */
 	probeTimeoutMs: number;
 	/** workspace-write 下额外可写目录；来自同一命名空间的 `extraWritableDirs`（已 ~ 展开 + realpath 规范化 + 去重）。 */
 	extraWritableDirs: string[];
 }
 
+const DEFAULT_RUNNER_CONFIG: RunnerConfig = {
+	bwrapCommand: null,
+	failureSignatures: null,
+};
+
 export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 	mode: "workspace-write",
-	runnerCommand: null,
-	runnerFailureSignatures: null,
+	runner: { ...DEFAULT_RUNNER_CONFIG },
 	probeTimeoutMs: 5000,
 	extraWritableDirs: [],
 };
@@ -39,27 +49,32 @@ export function validateSandboxConfig(raw: Record<string, unknown>, source: stri
 			);
 	}
 
-	const runnerCommand = raw.runnerCommand ?? null;
-	const runnerFailureSignatures = raw.runnerFailureSignatures ?? null;
-	if ((runnerCommand === null) !== (runnerFailureSignatures === null)) {
-		throw new Error(`sandbox: ${source}: runnerCommand and runnerFailureSignatures must be configured together`);
+	const rawRunner = raw.runner;
+	if (rawRunner !== undefined && rawRunner !== null && asRecord(rawRunner) === undefined) {
+		throw new Error(`sandbox: ${source}: runner must be an object`);
 	}
-	let parsedRunnerCommand: string[] | null = null;
-	if (runnerCommand !== null) {
-		parsedRunnerCommand = asStringArray(runnerCommand) ?? null;
-		if (parsedRunnerCommand === null) {
-			throw new Error(`sandbox: ${source}: runnerCommand must be a string array`);
+	const runner = asRecord(rawRunner) ?? {};
+	const bwrapCommand = runner.bwrapCommand ?? null;
+	const failureSignatures = runner.failureSignatures ?? null;
+	if ((bwrapCommand === null) !== (failureSignatures === null)) {
+		throw new Error(`sandbox: ${source}: runner.bwrapCommand and runner.failureSignatures must be configured together`);
+	}
+	let parsedBwrapCommand: string[] | null = null;
+	if (bwrapCommand !== null) {
+		parsedBwrapCommand = asStringArray(bwrapCommand) ?? null;
+		if (parsedBwrapCommand === null) {
+			throw new Error(`sandbox: ${source}: runner.bwrapCommand must be a string array`);
 		}
 	}
 	let parsedFailureSignatures: string[] | null = null;
-	if (runnerFailureSignatures !== null) {
-		parsedFailureSignatures = asStringArray(runnerFailureSignatures) ?? null;
+	if (failureSignatures !== null) {
+		parsedFailureSignatures = asStringArray(failureSignatures) ?? null;
 		if (parsedFailureSignatures === null) {
-			throw new Error(`sandbox: ${source}: runnerFailureSignatures must be a string array`);
+			throw new Error(`sandbox: ${source}: runner.failureSignatures must be a string array`);
 		}
 		for (const signature of parsedFailureSignatures) {
 			if (signature.trim().length === 0 || /[\r\n]/u.test(signature)) {
-				throw new Error(`sandbox: ${source}: runnerFailureSignatures entries must be non-empty single-line strings`);
+				throw new Error(`sandbox: ${source}: runner.failureSignatures entries must be non-empty single-line strings`);
 			}
 		}
 	}
@@ -71,8 +86,10 @@ export function validateSandboxConfig(raw: Record<string, unknown>, source: stri
 
 	return {
 		mode,
-		runnerCommand: parsedRunnerCommand,
-		runnerFailureSignatures: parsedFailureSignatures,
+		runner: {
+			bwrapCommand: parsedBwrapCommand,
+			failureSignatures: parsedFailureSignatures,
+		},
 		probeTimeoutMs,
 		// 该字段由 loadWritableDirs() 单独解析并在 load/getSandboxConfig 里合并。
 		extraWritableDirs: [],

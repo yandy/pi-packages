@@ -59,15 +59,15 @@ export interface BackendGovernance {
 	readonly fence: PlatformBackend;
 }
 
-const hasCustomRunner = (runnerCommand: readonly string[] | null | undefined): boolean =>
-	(runnerCommand?.length ?? 0) > 0;
+const hasCustomRunner = (bwrapCommand: readonly string[] | null | undefined): boolean =>
+	(bwrapCommand?.length ?? 0) > 0;
 
 /** 围栏侧后端：自定义 runner 与没有任何后端的平台都按 bwrap 行；不探测 runner，配置加载也可调用。 */
 export function fenceBackendFor(
 	platform: NodeJS.Platform,
-	runnerCommand: readonly string[] | null | undefined,
+	bwrapCommand: readonly string[] | null | undefined,
 ): PlatformBackend {
-	if (hasCustomRunner(runnerCommand)) return backendFor("bwrap");
+	if (hasCustomRunner(bwrapCommand)) return backendFor("bwrap");
 	return chainFor(platform)[0] ?? backendFor("bwrap");
 }
 
@@ -80,12 +80,12 @@ export function processBackendFor(platform: NodeJS.Platform, selected: SelectedR
 /** 一次调用的两侧后端；自定义 runner 的两侧能力行都与 bwrap 相同。 */
 export function resolveGovernance(
 	platform: NodeJS.Platform,
-	runnerCommand: readonly string[] | null | undefined,
+	bwrapCommand: readonly string[] | null | undefined,
 	selected: SelectedRunner,
 ): BackendGovernance {
 	return {
-		process: hasCustomRunner(runnerCommand) ? backendFor("bwrap") : processBackendFor(platform, selected),
-		fence: fenceBackendFor(platform, runnerCommand),
+		process: hasCustomRunner(bwrapCommand) ? backendFor("bwrap") : processBackendFor(platform, selected),
+		fence: fenceBackendFor(platform, bwrapCommand),
 	};
 }
 

@@ -159,7 +159,7 @@ describe("child approval through the assembled extension", () => {
 	});
 });
 
-describe("full tool chain with shared custom-runner fields", () => {
+describe("full tool chain with shared runner fields", () => {
 	it("keeps shared mode/roots but spawns only the unchanged MXC prefix and zero custom runners", async () => {
 		const extra = join(dir, "extra");
 		mkdirSync(extra);
@@ -171,8 +171,10 @@ describe("full tool chain with shared custom-runner fields", () => {
 					"pi-sandbox": {
 						mode: "workspace-write",
 						extraWritableDirs: [extra],
-						runnerCommand: [customRunner, "--legacy-flag"],
-						runnerFailureSignatures: ["legacy-fatal: "],
+						runner: {
+							bwrapCommand: [customRunner, "--legacy-flag"],
+							failureSignatures: ["legacy-fatal: "],
+						},
 					},
 				},
 			}),

@@ -24,12 +24,20 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 };
 
 function warnAboutIgnoredRunnerFields(raw: Record<string, unknown>, source: string): void {
-	const hasRunnerCommand = Object.hasOwn(raw, "runnerCommand") && raw.runnerCommand != null;
-	const hasFailureSignatures = Object.hasOwn(raw, "runnerFailureSignatures") && raw.runnerFailureSignatures != null;
-	if (!hasRunnerCommand && !hasFailureSignatures) return;
-	reportConfigWarning(
-		`sandbox: ${source}: runnerCommand and runnerFailureSignatures are not supported by pi-sandbox-mxc; both fields are ignored and no custom runner is executed`,
-	);
+	if (!Object.hasOwn(raw, "runner") || raw.runner == null) return;
+	const warn = () =>
+		reportConfigWarning(
+			`sandbox: ${source}: runner.bwrapCommand and runner.failureSignatures are not supported by pi-sandbox-mxc; both fields are ignored and no custom runner is executed`,
+		);
+	const runner = asRecord(raw.runner);
+	// A malformed runner value is still runner configuration; warn without validating its shape.
+	if (runner === undefined) {
+		warn();
+		return;
+	}
+	const hasBwrapCommand = Object.hasOwn(runner, "bwrapCommand") && runner.bwrapCommand != null;
+	const hasFailureSignatures = Object.hasOwn(runner, "failureSignatures") && runner.failureSignatures != null;
+	if (hasBwrapCommand || hasFailureSignatures) warn();
 }
 
 /** Validate shared core fields. Runner fields are only inspected for presence and never shape-validated. */

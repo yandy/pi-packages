@@ -94,7 +94,7 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 
 ## 配置
 
-全局 `<agentDir>/settings.json` 与项目 `<cwd>/<CONFIG_DIR_NAME>/settings.json` 都使用 `extensionSettings.pi-sandbox` 命名空间。`CONFIG_DIR_NAME` 是宿主导出的项目配置目录名（默认 `.pi`，可由 pi 配置为其他值），pi-sandbox 不写死 `.pi`。只有 pi 判定项目已信任，且实际选中的进程 runner 能在可写工作区内保护该目录时，才会加载项目层。宿主会递归合并 `extensionSettings`：项目层的标量与数组替换全局值。全局配置在扩展实例生命周期内缓存，项目配置按 canonical cwd、信任状态与能力位分别缓存；重启 pi 是确保改动生效的方式，不保证 `/reload` 会重建这些缓存。旧的 `~/.pi/agent/sandbox.json` 与 `~/.pi/agent/sandbox-writable.json` 会被静默忽略，不产生兼容性告警。
+全局 `<agentDir>/settings.json` 与项目 `<cwd>/<CONFIG_DIR_NAME>/settings.json` 都使用 `extensionSettings.pi-sandbox` 命名空间。`CONFIG_DIR_NAME` 是宿主导出的项目配置目录名（默认 `.pi`，可由 pi 配置为其他值），pi-sandbox 不写死 `.pi`。只有 pi 判定项目已信任，且实际选中的进程 runner 能在可写工作区内保护该目录时，才会加载项目层。宿主会递归合并 `extensionSettings`：项目层的标量与数组替换全局值。全局配置在扩展实例生命周期内缓存，项目配置按 canonical cwd、信任状态与能力位分别缓存；重启 pi 是确保改动生效的方式，不保证 `/reload` 会重建这些缓存。旧的 `~/.pi/agent/sandbox.json` 与 `~/.pi/agent/sandbox-writable.json` 会被静默忽略，不产生兼容性告警。此前的扁平 `runnerCommand` / `runnerFailureSignatures` 键现在同样属于未知字段，会被静默忽略；请使用上文的 `runner` 子对象。
 
 `~/.pi/agent/settings.json`：
 
@@ -103,8 +103,10 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
   "extensionSettings": {
     "pi-sandbox": {
       "mode": "workspace-write",
-      "runnerCommand": null,
-      "runnerFailureSignatures": null,
+      "runner": {
+        "bwrapCommand": null,
+        "failureSignatures": null
+      },
       "probeTimeoutMs": 5000,
       "extraWritableDirs": []
     }
@@ -115,8 +117,8 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `mode` | `workspace-write` | 默认权限模式；非法值回落默认并告警 |
-| `runnerCommand` | `null` | 自定义 bwrap 兼容 runner argv（须与下一项成对） |
-| `runnerFailureSignatures` | `null` | 自定义 runner 的失败诊断签名（非空单行） |
+| `runner.bwrapCommand` | `null` | 自定义 bwrap 兼容 runner argv（须与下一项成对） |
+| `runner.failureSignatures` | `null` | 自定义 runner 的失败诊断签名（非空单行） |
 | `probeTimeoutMs` | `5000` | runner 功能探测超时（正数） |
 | `extraWritableDirs` | `[]` | 额外可写目录路径；不是数组或数组含非字符串元素时整份告警并忽略 |
 
@@ -132,7 +134,7 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 }
 ```
 
-额外可写根仅在 `workspace-write` 下、工作区与会话 temp 目录之外生效。条目必须是绝对路径；`~` / `~/` 展开到家目录，不支持 `~user`。非绝对路径、不存在、非目录的条目在加载时逐条告警并忽略。`extraWritableDirs` 不是字符串数组时整份告警并忽略，不产生任何额外可写根；缺省或 `[]` 表示没有额外可写根，静默。该列表与核心字段互相独立：它不会改变 `mode` 或 runner 设置；即使 `runnerCommand` / `runnerFailureSignatures` 配对错误或 `probeTimeoutMs` 非法导致核心配置回落默认，合法的可写根仍然生效。若宿主无法解析整个 `settings.json`，语法错误由宿主负责，pi-sandbox 只会拿不到该命名空间并使用默认值。
+额外可写根仅在 `workspace-write` 下、工作区与会话 temp 目录之外生效。条目必须是绝对路径；`~` / `~/` 展开到家目录，不支持 `~user`。非绝对路径、不存在、非目录的条目在加载时逐条告警并忽略。`extraWritableDirs` 不是字符串数组时整份告警并忽略，不产生任何额外可写根；缺省或 `[]` 表示没有额外可写根，静默。该列表与核心字段互相独立：它不会改变 `mode` 或 runner 设置；即使 `runner` 对象形状错误、`runner.bwrapCommand` / `runner.failureSignatures` 校验失败或 `probeTimeoutMs` 非法导致核心配置回落默认，合法的可写根仍然生效。若宿主无法解析整个 `settings.json`，语法错误由宿主负责，pi-sandbox 只会拿不到该命名空间并使用默认值。
 
 ### 项目配置目录保护
 
@@ -148,7 +150,7 @@ shell 侧强制能力取决于**实际选中的 runner**：
 | landlock | 无法表达：允许列表规则不能从子树中做减法 | 整个命名空间忽略 |
 | unavailable | 没有已验证的进程侧强制面 | 整个命名空间忽略 |
 
-在 Linux 上，如果 bwrap 不可用并回退到 landlock，即使 bwrap 本身支持，项目命名空间也会被忽略。“整个命名空间忽略”意味着包括 `mode`、`runnerCommand`、`extraWritableDirs` 在内的任何值都不校验、不生效；全局设置继续有效，非空项目命名空间会按缓存的 workspace/key 告警一次。`/permission` 会显示项目层是 enabled、untrusted、absent 还是因当前 runner 不支持而 ignored，并报告 shell 侧保护状态。
+在 Linux 上，如果 bwrap 不可用并回退到 landlock，即使 bwrap 本身支持，项目命名空间也会被忽略。“整个命名空间忽略”意味着包括 `mode`、`runner`、`extraWritableDirs` 在内的任何值都不校验、不生效；全局设置继续有效，非空项目命名空间会按缓存的 workspace/key 告警一次。`/permission` 会显示项目层是 enabled、untrusted、absent 还是因当前 runner 不支持而 ignored，并报告 shell 侧保护状态。
 
 项目目录不存在时，bwrap 在该路径挂载只读 tmpfs，阻止受限命令创建它；bwrap 可能在宿主工作区留下一个空的挂载点目录。项目配置目录若是 symlink，会在 spawn 前 fail-closed。Seatbelt 同时拒绝词法路径与 realpath。保护是路径级的：指向目录内文件的既有硬链接仍可经别名修改；本仓库没有 macOS CI，Seatbelt 的真机行为也尚未验证。
 

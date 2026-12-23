@@ -133,7 +133,7 @@ describe("resolveWorkspaceConfig", () => {
 	});
 
 	it("returns global config without probing when the project is untrusted", () => {
-		writeProject({ mode: "danger-full-access", runnerCommand: ["not-executed"], probeTimeoutMs: 0 });
+		writeProject({ mode: "danger-full-access", runner: { bwrapCommand: ["not-executed"] }, probeTimeoutMs: 0 });
 		const probe = vi.fn(() => ({ usable: true }));
 		const result = resolve({ projectTrusted: false, hooks: { probe } });
 		expect(result.projectState).toBe("untrusted");
@@ -252,7 +252,7 @@ describe("resolveWorkspaceConfig", () => {
 		writeProject({
 			mode: "danger-full-access",
 			probeTimeoutMs: 0,
-			runnerCommand: { malformed: true },
+			runner: { bwrapCommand: { malformed: true } },
 			extraWritableDirs: [extraDir],
 		});
 		const result = resolve({ selected: { runner: "unavailable" } });
@@ -262,7 +262,7 @@ describe("resolveWorkspaceConfig", () => {
 		const warningText = takeConfigWarnings().join("\n");
 		expect(warningText).toMatch(/project extensionSettings\.pi-sandbox/u);
 		expect(warningText).toMatch(/ignored/u);
-		expect(warningText).not.toMatch(/runnerCommand.*ignored.*runnerFailureSignatures/u);
+		expect(warningText).not.toMatch(/runner\.bwrapCommand.*ignored.*runner\.failureSignatures/u);
 		expect(warningText).not.toMatch(/invalid probeTimeoutMs/u);
 	});
 
@@ -315,24 +315,25 @@ describe("resolveWorkspaceConfig", () => {
 		},
 	);
 
-	it("never executes or routes selection through a non-empty shared runnerCommand", () => {
+	it("never executes or routes selection through a non-empty shared runner.bwrapCommand", () => {
 		const marker = join(dir, "custom-runner-executed");
 		writeGlobal({
 			mode: "read-only",
 			probeTimeoutMs: 1234,
 			extraWritableDirs: [extraDir],
-			runnerCommand: [
-				process.execPath,
-				"-e",
-				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "executed")`,
-			],
-			runnerFailureSignatures: ["custom runner failure"],
+			runner: {
+				bwrapCommand: [
+					process.execPath,
+					"-e",
+					`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "executed")`,
+				],
+				failureSignatures: ["custom runner failure"],
+			},
 		});
 		resetSandboxConfigCache();
 		const loadedGlobal = getSandboxConfig();
 		expect(loadedGlobal).toMatchObject({ mode: "read-only", extraWritableDirs: [realpathSync.native(extraDir)] });
-		expect(loadedGlobal).not.toHaveProperty("runnerCommand");
-		expect(loadedGlobal).not.toHaveProperty("runnerFailureSignatures");
+		expect(loadedGlobal).not.toHaveProperty("runner");
 		takeConfigWarnings();
 		writeProject({ mode: "workspace-write", probeTimeoutMs: 1 });
 		const spawnSync = vi.fn();
@@ -344,8 +345,7 @@ describe("resolveWorkspaceConfig", () => {
 		expect(probe).toHaveBeenNthCalledWith(2, "bubblewrap", 1);
 		expect(result.runnerKind).toBe("bubblewrap");
 		expect(result.runnerKind).not.toBe("custom");
-		expect(result.config).not.toHaveProperty("runnerCommand");
-		expect(result.config).not.toHaveProperty("runnerFailureSignatures");
+		expect(result.config).not.toHaveProperty("runner");
 		expect(result.config.mode).toBe("workspace-write");
 		expect(spawnSync).not.toHaveBeenCalled();
 		expect(existsSync(marker)).toBe(false);
