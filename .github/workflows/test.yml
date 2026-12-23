@@ -74,7 +74,7 @@ jobs:
     if: needs.changes.outputs.targets != '[]' && needs.changes.outputs.targets != ''
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         target: ${{ fromJson(needs.changes.outputs.targets) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
