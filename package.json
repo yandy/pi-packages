@@ -12,7 +12,7 @@
 		"typecheck": "pnpm -r run typecheck && tsc -p scripts/tsconfig.json",
 		"lint": "pnpm -r run lint",
 		"format": "pnpm -r run format",
-		"check": "node scripts/check.ts",
+		"check": "node scripts/check.ts all",
 		"check:dev-deps": "node scripts/check.ts dev-deps",
 		"check:host-deps": "node scripts/check.ts host-deps",
 		"check:shared-deps": "node scripts/check.ts shared-deps",

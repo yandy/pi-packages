@@ -30,6 +30,7 @@
 		"test:watch": "vitest",
 		"typecheck": "tsc --noEmit",
 		"lint": "biome lint .",
+		"check": "node ../scripts/check.ts all --target .",
 		"format": "biome format --write .",
 		"clean": "rm -rf dist"
 	},

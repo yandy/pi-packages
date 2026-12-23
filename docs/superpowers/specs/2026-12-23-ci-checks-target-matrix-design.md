@@ -6,14 +6,14 @@
 
 - `target=.`：根 package，保持现有全仓检查口径。
 - `target=<workspace-dir>`：只检查该 workspace；`pi-*` 目录名与 `changes` job 的输出一致。
-- 本地根命令 `pnpm run check:*` 继续检查全仓。
+- 本地根命令 `pnpm run check`（聚合五项）与 `pnpm run check:*`（单项）继续可用；省略 target 时检查全仓。
 - `publish.yml` 现有的 `node scripts/check.ts packed-shared <package-dir>` 调用保持兼容。
 
 非目标：不改变 `changes` 的过滤规则、`test` 的 OS matrix 或发布流程；不把每项检查拆成独立 job；不修改检查规则本身。
 
 ## 方案比较
 
-采用 **target 分组 + 检查收窄**：每个 target 一个 matrix job，job 内顺序执行 `typecheck`、`lint` 和五项 `check:*`。这与现有 `test` job 的 target 维度一致，也避免每个检查都重复安装依赖。
+采用 **target 分组 + 检查收窄**：每个 target 一个 matrix job，job 内顺序执行 `typecheck`、`lint` 和聚合的 `check`；`check.ts all` 顺序执行五项自定义检查。这与现有 `test` job 的 target 维度一致，也避免每个检查都重复安装依赖。
 
 `target × check` 全矩阵并行度更高，但 Actions 安装与调度开销更大。只给子包补脚本、底层仍全仓扫描的方案改动最小，却会在多个 target 间重复检查无关文件，不满足按 target 运行的目标。
 
@@ -44,13 +44,13 @@ workspace 清单和 catalog 仍从根 `pnpm-workspace.yaml` 读取；只读取�
 
 ### package.json 与 CI
 
-11 个 workspace 均增加同名的 `check:dev-deps`、`check:host-deps`、`check:license`、`check:shared-deps`、`check:packed-shared` 脚本。脚本统一形如：
+11 个 workspace 均只增加一个聚合 `check` 脚本：
 
 ```json
-"check:dev-deps": "node ../../scripts/check.ts dev-deps --target ."
+"check": "node ../scripts/check.ts all --target ."
 ```
 
-根 `package.json` 的现有脚本不变。
+根 `package.json` 的 `check` 改为 `node scripts/check.ts all`；现有五条 `check:*` 单项脚本不变。
 
 `.github/workflows/test.yml` 的 `checks` 使用：
 
@@ -65,11 +65,7 @@ strategy:
 ```sh
 pnpm --filter "$TARGET" run typecheck
 pnpm --filter "$TARGET" run lint
-pnpm --filter "$TARGET" run check:dev-deps
-pnpm --filter "$TARGET" run check:host-deps
-pnpm --filter "$TARGET" run check:license
-pnpm --filter "$TARGET" run check:shared-deps
-pnpm --filter "$TARGET" run check:packed-shared
+pnpm --filter "$TARGET" run check
 ```
 
 移除 `TARGETS`、`jq` 循环和该 job 中直接调用 `node scripts/check.ts` 的写法。
@@ -77,5 +73,5 @@ pnpm --filter "$TARGET" run check:packed-shared
 ### 防回归与文档
 
 - 为 target 解析/选择和 `shared-deps` 的 target 过滤增加单元测试。
-- 增加 workspace manifest 契约测试，要求每个 workspace 都声明五个 target 检查入口。
+- 增加 workspace manifest 契约测试，要求每个 workspace 与根 package 都声明聚合 `check` 入口，且脚本引用的文件真实存在。
 - 更新 `docs/guides/pi-package-spec.md` 的新增 workspace 清单及检查说明，记录统一脚本与 target 语义；根目录全仓命令保持不变。

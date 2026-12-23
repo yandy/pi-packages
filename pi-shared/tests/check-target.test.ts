@@ -97,6 +97,18 @@ describe("check CLI target", () => {
 		expect(result.stdout).toContain("检查通过：1 个 workspace");
 	});
 
+	it("runs every custom check through the all subcommand", () => {
+		const result = runCheck(["all", "--target", "pi-shared"]);
+		const output = `${result.stdout}\n${result.stderr}\n${result.error?.message ?? ""}`;
+
+		expect(result.status, output).toBe(0);
+		expect(result.stdout).toContain("依赖声明检查通过");
+		expect(result.stdout).toContain("宿主提供包检查通过");
+		expect(result.stdout).toContain("LICENSE 约定校验通过");
+		expect(result.stdout).toContain("共享包依赖检查通过");
+		expect(result.stdout).toContain("跳过：pi-shared");
+	});
+
 	it("fails for an unknown target instead of scanning every workspace", () => {
 		const result = runCheck(["host-deps", "--target", "unknown"]);
 		const output = `${result.stdout}\n${result.stderr}\n${result.error?.message ?? ""}`;

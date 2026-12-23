@@ -86,7 +86,7 @@ README 至少包含：功能简介、安装方式、工具/命令/参数的完�
 - 每个 package 的 `package.json` 必须声明与根 **完全相同** 的 `license` 值（不允许某个包自选其它许可）
 - 发布时由 pnpm 负责：`pnpm pack` / `pnpm publish` 打包工作区内的包时，会自动把工作区根的 `LICENSE` 放进 tarball（包内自带许可文件时除外）。因此不需要 `prepack` / `postpack` 钩子，也不需要 `.gitignore` 规则
 
-校验：`pnpm run check:license`（CI 中执行）检查——根 `license` 与 `LICENSE` 正文一致、各包 `license` 与根一致、包目录里没有许可文件副本。
+校验：`pnpm run check:license`（CI 中执行）检查——根 `license` 与 `LICENSE` 正文一致、各包 `license` 与根一致、包目录里没有许可文件副本。target 模式只检查目标包，但仍校验根 `license` 与 `LICENSE` 基准。
 
 ### package.json 公共字段
 
@@ -212,7 +212,7 @@ pi-<name>/
 
 #### `scripts`
 
-四个标准脚本必须存在，以便根目录的 `pnpm -r run <script>` 统一调用：
+标准脚本必须存在，以便根目录的 `pnpm -r run <script>` 统一调用：
 
 | 脚本 | 作用 |
 |------|------|
@@ -221,6 +221,8 @@ pi-<name>/
 | `typecheck` | `tsc --noEmit` |
 | `lint` | `biome lint .` |
 | `format` | `biome format --write .` |
+
+每个 workspace 还必须有一个 `check` 聚合入口：`node ../scripts/check.ts all --target .`。`all` 依次运行 `dev-deps`、`host-deps`、`license`、`shared-deps`、`packed-shared`，失败即停止；根 package 的 `check` 为 `node scripts/check.ts all`。根目录的 `pnpm run check:*` 细粒度命令继续保留并检查全仓；只对某个 workspace 运行一项检查时，在根目录执行 `node scripts/check.ts <subcommand> --target <workspace-dir>`。target 模式下 `dev-deps` 与 `license` 仍校验根 manifest、catalog 和 LICENSE 基准。
 
 许可文件不需要额外脚本（pnpm 打包时自动带上工作区根 `LICENSE`，见 [License：全仓单一来源](#license全仓单一来源)）。
 
@@ -615,7 +617,7 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 
 ### Internal Library 依赖对
 
-引用 `@yandy0725/pi-shared/*` 的公开包必须成对声明 `devDependencies` 的 `"workspace:*"` 与 `bundleDependencies`（写法与理由见 [消费方声明](#消费方声明)）。只写其中一项都会产出坏包：缺 `bundleDependencies` 时安装后的扩展找不到模块，缺 `devDependencies` 时打包阶段拿不到 workspace 源码；写入 `dependencies` 会被 pnpm 拒绝，写入 `optionalDependencies` / `peerDependencies` 会被 `check:packed-shared` 拒绝。
+引用 `@yandy0725/pi-shared/*` 的公开包必须成对声明 `devDependencies` 的 `"workspace:*"` 与 `bundleDependencies`（写法与理由见 [消费方声明](#消费方声明)）。只写其中一项都会产出坏包：缺 `bundleDependencies` 时安装后的扩展找不到模块，缺 `devDependencies` 时打包阶段拿不到 workspace 源码；写入 `dependencies` 会被 pnpm 拒绝，写入 `optionalDependencies` / `peerDependencies` 会被 `check:packed-shared` 拒绝。`pnpm run check:shared-deps` 检查全仓；`node scripts/check.ts shared-deps --target <workspace-dir>` 只检查目标 workspace。
 
 ### 宿主提供包（host-provided packages）
 
@@ -642,7 +644,7 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 
 反过来，**与宿主包根公开 helper 语义一致时优先复用宿主**，不要再复制进内部共享包：多一份副本就是第二事实源。典型例子是纯文本拼接直接从 `@earendil-works/pi-ai` 包根 import `contentText`；调用方仍自行决定分隔符和 trim / 回落策略。
 
-一致性由 `pnpm run check:host-deps` 校验（CI 中执行）：
+一致性由 `pnpm run check:host-deps` 校验（CI 中执行；`node scripts/check.ts host-deps --target <workspace-dir>` 只检查目标 workspace）：
 
 - 任何 workspace 的 `dependencies` 含宿主提供包 → 失败；
 - 源码 import 了宿主提供包但未在 `peerDependencies` 声明 → 失败；
@@ -684,7 +686,7 @@ Pure Skills 类型虽无测试脚本，仍需添加 filters 条目，否则 PR �
 
 Pure Skills 无需 devDependencies。
 
-一致性由 `pnpm run check:dev-deps` 校验（CI 中执行）：Extension 与 Internal Library 的四个共享 devDependencies 必须声明且值为 `"catalog:"`；任何在 catalog 里出现过的依赖，包内都必须写 `catalog:`；Pure Skills 包不得声明这四个。
+一致性由 `pnpm run check:dev-deps` 校验（CI 中执行）：Extension 与 Internal Library 的四个共享 devDependencies 必须声明且值为 `"catalog:"`；任何在 catalog 里出现过的依赖，包内都必须写 `catalog:`；Pure Skills 包不得声明这四个。`node scripts/check.ts dev-deps --target <workspace-dir>` 只检查目标包及其 manifest/catalog 基准。
 
 为什么 isolated 布局替代不了这个脚本：pnpm 会把**仓库根**的 `node_modules/.bin` 也放进脚本的 PATH，包内漏声明 `vitest` 仍能跑到根上的副本；catalog 也只在使用 `catalog:` 协议时生效，手写一个字面版本会原样安装。
 
@@ -722,6 +724,7 @@ Pure Skills 无需 devDependencies。
 - [ ] `README.md` + `README.zh.md` 已创建
 - [ ] `.gitignore` 已创建（`node_modules/` + `*.tsbuildinfo`）
 - [ ] `license` 与根 `package.json` 完全一致，包内无 `LICENSE` 副本
+- [ ] `check` 聚合脚本按 [scripts](#scripts) 一节声明
 - [ ] 包在 Linux、Windows 与 macOS 上都能通过 `pnpm test`（`test.yml` 的三个 OS runner 跑同一套测试命令；不允许用排除列表绕过，依赖外部环境的用例按 README 声明自动 skip）
 - [ ] `pnpm run check:license` 通过
 
@@ -790,7 +793,7 @@ Pure Skills 无需 devDependencies。
 | 统一 tsconfig | 确认所有 Extension 包的 `tsconfig.json` 内容一致 |
 | 统一 vitest.config | 确认所有 Extension 包的配置一致 |
 | 批量升级依赖 | 修改 `pnpm-workspace.yaml` 的 `catalog` 版本，`pnpm install` 全仓更新；各包写的是 `catalog:`，无需逐包改 |
-| 新增 workspace | `pnpm-workspace.yaml` 的 `packages` + CI 的 `paths-filter` + 根 `vitest.config.ts` 的 `projects` 三处注册（`check:host-deps` / `check:license` 自动覆盖新包） |
+| 新增 workspace | 注册 `pnpm-workspace.yaml` 的 `packages`、CI 的 `paths-filter`、根 `vitest.config.ts` 的 `projects`，并添加 `check` 聚合脚本（见 [scripts](#scripts)）；`check:host-deps` / `check:license` 的遍历会自动覆盖新包 |
 | 移除 package | 反向操作，同步清理上述三处注册 |
 | 修改 peerDependencies 版本下限 | 逐一修改各 package 的 `package.json` |
 | 新增对宿主提供包的 import | 在 `peerDependencies` 声明（`typebox` 系用 `*`），`devDependencies` 固定具体版本，`pnpm run check:host-deps` 校验 |

@@ -47,10 +47,13 @@ jobs:
   checks:
     needs: changes
     if: needs.changes.outputs.targets != '[]' && needs.changes.outputs.targets != ''
+    strategy:
+      matrix:
+        target: ${{ fromJson(needs.changes.outputs.targets) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      TARGETS: ${{ needs.changes.outputs.targets }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
       # require-lockfile 等价于 --frozen-lockfile，lockfile 缺失时直接失败。
@@ -59,22 +62,12 @@ jobs:
           runtime: node@24
           cache: true
           require-lockfile: true
-      - run: |
-          pnpm run check:dev-deps
-          pnpm run check:host-deps
-          pnpm run check:license
-          pnpm run check:shared-deps
-      - name: Typecheck, lint and packed shared
-        run: |
-          mapfile -t targets < <(printf '%s' "$TARGETS" | jq -r '.[]')
-          for target in "${targets[@]}"; do
-            # "." 选中根 package，其 typecheck/lint 脚本覆盖全仓。
-            pnpm --filter "$target" run typecheck
-            pnpm --filter "$target" run lint
-            args=(packed-shared)
-            if [ "$target" != "." ]; then args+=("$target"); fi
-            node scripts/check.ts "${args[@]}"
-          done
+      - name: Typecheck
+        run: pnpm --filter "$TARGET" run typecheck
+      - name: Lint
+        run: pnpm --filter "$TARGET" run lint
+      - name: Repository checks
+        run: pnpm --filter "$TARGET" run check
 
   test:
     needs: changes
