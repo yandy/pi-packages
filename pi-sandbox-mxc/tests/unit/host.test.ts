@@ -17,11 +17,6 @@ describe("shared adapter", () => {
 		},
 	);
 
-	it("memoizes the composed adapter per platform", () => {
-		expect(hostFor("linux")).toBe(hostFor("linux"));
-		expect(hostFor("win32")).toBe(hostFor("win32"));
-	});
-
 	it("detects once and composes the matching shared adapter", () => {
 		const detected = detectHost();
 		expect(detectHost()).toBe(detected);

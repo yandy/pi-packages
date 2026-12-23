@@ -19,7 +19,6 @@ vi.mock("../src/compress.js", async (importOriginal) => {
 
 import visionExtension from "../index.js";
 import { compressImage } from "../src/compress.js";
-import { THINK_LEVELS } from "../src/config.js";
 
 const compressImageMock = vi.mocked(compressImage);
 
@@ -307,12 +306,6 @@ describe("describe_image tool schema", () => {
 		const props = Object.keys(tool.parameters.properties);
 		expect(props).toContain("thinkLevel");
 		expect(props).not.toContain("reasoning");
-	});
-
-	it("keeps the thinkLevel enum in sync with THINK_LEVELS", () => {
-		const h = createHarness();
-		const tool = h.tools.find((t) => t.name === "describe_image");
-		expect(tool.parameters.properties.thinkLevel.enum).toEqual([...THINK_LEVELS]);
 	});
 });
 

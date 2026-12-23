@@ -11,11 +11,12 @@
 ```bash
 # 在仓库根目录执行（下例的 <pkg> = pi-notify、<新版本号> = 0.2.0）：
 
-# 1. 确保全部通过
+# 1. 确保全部通过（版本升级前）
 pnpm run typecheck && pnpm run lint && pnpm test
 
-# 2. 升级版本号并提交
+# 2. 升级版本号；复跑受影响包测试后再提交
 pnpm --filter <pkg> version <新版本号> --no-git-tag-version
+pnpm --filter <pkg> test
 git add <pkg>/package.json pnpm-lock.yaml
 git commit -m "<pkg> v<新版本号>"
 COMMIT=$(git rev-parse HEAD)
@@ -47,7 +48,9 @@ gh release create <pkg>-v<新版本号> --target $COMMIT \
   --title "<pkg> v<新版本号>" --notes ""
 ```
 
-创建 Release 后，`.github/workflows/publish.yml` 响应 `release: published` 事件，由 `pnpm/setup@v3`（`require-lockfile: true`）在装好 pnpm + Node 的同时跑 `pnpm install --frozen-lockfile`，随后执行 `pnpm --filter <pkg> publish --provenance --publish-wait-timeout 600000`（OIDC 认证，无需本地 npm token；`id-token: write` 已是 workflow 权限）。如有 `prepublishOnly` 脚本会在 publish 前自动执行。新增包必须同时在上面的 tag 匹配分支里加一条 `case`。
+创建 Release 后，`.github/workflows/publish.yml` 响应 `release: published` 事件。`resolve` 先从 tag 解析 `<pkg>`；`test` 在 Ubuntu、Windows、macOS 上 checkout 该 tag 并运行 `pnpm --filter <pkg> run --if-present test`，三平台全部成功后 `publish` 才会执行。测试失败或取消会阻止发布；没有 `test` script 的 pure skills 包由 `--if-present` 跳过。若 publish 尚未执行，runner/基础设施问题可直接 re-run 失败的 jobs；需要新 commit 修复时，删除旧 release/tag 后用修复后的 commit 重建。
+
+`test` 通过后，`publish` job 由 `pnpm/setup@v3`（`require-lockfile: true`）在装好 pnpm + Node 的同时跑 `pnpm install --frozen-lockfile`，随后执行 `pnpm --filter <pkg> publish --provenance --publish-wait-timeout 600000`（OIDC 认证，无需本地 npm token；`id-token: write` 只授予 publish job）。如有 `prepublishOnly` 脚本会在 publish 前自动执行。新增包必须同时在上面的 tag 匹配分支里加一条 `case`。
 
 若 OIDC 报 `ENEEDAUTH` / `E404`（token exchange 失败）：在 `pnpm/setup` 之后加回 `actions/setup-node@v7`（`node-version: 24` + `registry-url: https://registry.npmjs.org`），再 re-run 同一个 release 事件的 job。**不要**改用 `npm publish` 包目录：LICENSE 与 `catalog:` 替换都只体现在 `pnpm pack` 的产物里。
 

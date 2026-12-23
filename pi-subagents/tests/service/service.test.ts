@@ -16,27 +16,17 @@ describe("SubagentsService accessors", () => {
 		delete (globalThis as Record<symbol, unknown>)[SERVICE_KEY];
 	});
 
-	it("getSubagentsService returns undefined when not published", () => {
+	it("publishes, retrieves and unpublishes the service on globalThis", () => {
 		expect(getSubagentsService()).toBeUndefined();
-	});
 
-	it("publishSubagentsService stores service on globalThis", () => {
 		const mock = { spawn: () => "id" } as unknown as SubagentsService;
 		publishSubagentsService(mock);
 		expect((globalThis as Record<symbol, unknown>)[SERVICE_KEY]).toBe(mock);
-	});
-
-	it("getSubagentsService retrieves the published service", () => {
-		const mock = { spawn: () => "id" } as unknown as SubagentsService;
-		publishSubagentsService(mock);
 		expect(getSubagentsService()).toBe(mock);
-	});
 
-	it("getSubagentsService returns undefined after unpublish", () => {
-		const mock = { spawn: () => "id" } as unknown as SubagentsService;
-		publishSubagentsService(mock);
 		unpublishSubagentsService();
 		expect((globalThis as Record<symbol, unknown>)[SERVICE_KEY]).toBeUndefined();
+		expect(getSubagentsService()).toBeUndefined();
 	});
 });
 

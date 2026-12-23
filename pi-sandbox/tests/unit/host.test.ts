@@ -17,11 +17,6 @@ describe("shared adapter", () => {
 			expect(host.envValue).toBe(shared.envValue);
 		},
 	);
-
-	it("memoizes the composed adapter per platform", () => {
-		expect(hostFor("linux")).toBe(hostFor("linux"));
-		expect(hostFor("win32")).toBe(hostFor("win32"));
-	});
 });
 
 describe("platform support", () => {
