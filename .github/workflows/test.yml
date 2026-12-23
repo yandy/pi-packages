@@ -6,11 +6,6 @@ on:
   pull_request:
     branches: [main]
 
-defaults:
-  run:
-    # 三个 runner 都有 bash，全量与单包目标可以共用同一段命令。
-    shell: bash
-
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -90,8 +85,6 @@ jobs:
         target: ${{ fromJson(needs.changes.outputs.targets) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/setup@v3
@@ -100,4 +93,4 @@ jobs:
           cache: true
           require-lockfile: true
       - name: Test
-        run: pnpm --filter "$TARGET" run test
+        run: pnpm --filter "${{ matrix.target }}" run test
