@@ -12,7 +12,7 @@
  * 为什么 isolated 布局替代不了这个脚本：pnpm 会把**仓库根**的 `node_modules/.bin` 也放进
  * 脚本的 PATH，所以某个包漏声明 `vitest` 时仍可能跑到根上的副本，本地和 CI 都不会红。
  *
- * 用法：pnpm run check:dev-deps
+ * 用法：node scripts/check.ts dev-deps
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

@@ -254,7 +254,7 @@ pnpm format      # biome format --write .
 
 `pnpm install` must be run at the repository root; this package is not supported outside the
 workspace. Packaging and real-load acceptance (every consumer tarball, every export target, command
-and tool probes) is covered by `pnpm run check:packed-shared` from the repository root.
+and tool probes) is covered by `node scripts/check.ts packed-shared` from the repository root.
 
 ## License
 

@@ -6,7 +6,7 @@
  * - 包目录内不得残留任何许可副本（LICENSE / LICENCE / COPYING / LICENSE.md …）：
  *   发布时由 pnpm 打包工作区内的包自动带上工作区根 LICENSE，包内不需要、也不该有副本。
  *
- * 用法：pnpm run check:license
+ * 用法：node scripts/check.ts license
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

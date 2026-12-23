@@ -63,10 +63,10 @@ gh release create <pkg>-v<新版本号> --target $COMMIT \
 - 共享代码随每个消费方版本进入各自的 tarball（消费方用 `devDependencies: "workspace:*"` + `bundleDependencies` 引入），用户只安装扩展本身，不需要也不应该访问共享包。
 - 改共享包等于改所有消费方：共享源码有变化时，每个实际引用它的包都要各发一个新版本，否则用户手里仍是旧副本。消费方名单不单独维护：以各包 `package.json` 中成对声明的 `devDependencies: "workspace:*"` 与 `bundleDependencies` 为准，真实加载探针登记在 `scripts/checks/packed-shared.ts` 的 `CONSUMERS`。
 - 发布前必须通过两套检查：
-  - `pnpm run check:shared-deps`：消费方的 `devDependencies: workspace:*` 与 `bundleDependencies` 成对存在，且没有把共享包写进普通 `dependencies`。
-  - `pnpm run check:packed-shared`：逐个消费方真实 `pnpm pack`，把产物装进隔离的 `PI_CODING_AGENT_DIR`，再用真实 `pi` 进程按 `CONSUMERS` 登记的命令 / 工具探针确认扩展由安装目录加载（有 slash command 的查 `get_commands`，纯工具包通过临时 probe 扩展读 `pi.getAllTools()`）。声明 `os` 限制的包在不兼容平台上改为断言 `pi install` 以预期的 `EBADPLATFORM` 标记被拒绝，不执行安装后的正向探针。
+  - `node scripts/check.ts shared-deps`：消费方的 `devDependencies: workspace:*` 与 `bundleDependencies` 成对存在，且没有把共享包写进普通 `dependencies`。
+  - `node scripts/check.ts packed-shared`：逐个消费方真实 `pnpm pack`，把产物装进隔离的 `PI_CODING_AGENT_DIR`，再用真实 `pi` 进程按 `CONSUMERS` 登记的命令 / 工具探针确认扩展由安装目录加载（有 slash command 的查 `get_commands`，纯工具包通过临时 probe 扩展读 `pi.getAllTools()`）。声明 `os` 限制的包在不兼容平台上改为断言 `pi install` 以预期的 `EBADPLATFORM` 标记被拒绝，不执行安装后的正向探针。
 
-publish job 在 `pnpm publish` 之前自动跑 `node scripts/check.ts packed-shared <包目录>`（非消费方的目录会打印 skip 并成功）；本地发版前也应跑一次 `pnpm run check:shared-deps && pnpm run check:packed-shared`。
+publish job 在 `pnpm publish` 之前自动跑 `node scripts/check.ts packed-shared <包目录>`（非消费方的目录会打印 skip 并成功）；本地发版前也应跑一次 `node scripts/check.ts shared-deps && node scripts/check.ts packed-shared`。
 
 ## 注意事项
 

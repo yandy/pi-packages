@@ -15,7 +15,7 @@
  *
  * 宿主提供包清单对齐 pi-coding-agent 的 HOST_PROVIDED_EXTENSION_PACKAGES。
  *
- * 用法：pnpm run check:host-deps
+ * 用法：node scripts/check.ts host-deps
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";

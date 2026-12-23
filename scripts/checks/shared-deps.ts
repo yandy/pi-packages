@@ -6,7 +6,7 @@
  * 缺 `bundleDependencies` 时本地测试、typecheck、lint 全绿，只有装出来的 tarball 会
  * 在启动时报 `Cannot find module`。
  *
- * 用法：pnpm run check:shared-deps
+ * 用法：node scripts/check.ts shared-deps
  */
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

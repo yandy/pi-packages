@@ -138,7 +138,7 @@ expect(notify).toHaveBeenCalledWith("consolidated", "info");
 |---|---|---|
 | 共享核心单测 | `pi-shared/tests/<module>.test.ts` | parser / guard / 纯函数的边界：畸形输入、默认值、平台分支、取消竞态。消费方不重复写这些用例 |
 | 消费方集成测试 | 各包 `tests/` | 调用方策略仍成立：settings 命名空间提取与默认值、畸形值处理、告警出口、多步 dialog 顺序与错误映射、候选验收谓词。迁移时不得修改既有行为期望来迁就新实现 |
-| 真实 tarball 探针 | `pnpm run check:packed-shared` | 装出来的包能加载：每个消费方至少一条命令或工具探针，来源路径必须在隔离安装树内 |
+| 真实 tarball 探针 | `node scripts/check.ts packed-shared` | 装出来的包能加载：每个消费方至少一条命令或工具探针，来源路径必须在隔离安装树内 |
 
 具体做法：
 
@@ -314,7 +314,7 @@ node -e 'const {win32}=require("node:path"); console.log(win32.join("/g","memory
 - [ ] shell 用例需要临时文件落在 `$TMPDIR` 时，给 `mktemp` 显式 `$TMPDIR/...` 模板，不使用 bare `mktemp`
 - [ ] 涉及分隔符的正则同时接受 `/` 与 `\`；切分路径用 `/[/\\]/` 而不是 `"/"`
 - [ ] 共享机制的核心用例在 `pi-shared/tests/`，消费方只写策略层集成测试，没有复制平台的边界用例
-- [ ] 新增或变更的共享消费方已在 `scripts/checks/packed-shared.ts` 登记命令或工具探针，并实跑过 `pnpm run check:packed-shared`
+- [ ] 新增或变更的共享消费方已在 `scripts/checks/packed-shared.ts` 登记命令或工具探针，并实跑过 `node scripts/check.ts packed-shared`
 - [ ] 不钉宿主 dist 的内部事实（schema 的 `additionalProperties`、`promptGuidelines` 条数、渲染折叠默认值、dist 行号），只钉包内性质（base 的每条 guideline 都在、schema options 与 base 同值、增量渲染 == 从头渲染）——宿主补丁版本就能让这些断言假红
 
 ---

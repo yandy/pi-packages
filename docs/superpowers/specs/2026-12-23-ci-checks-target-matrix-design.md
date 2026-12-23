@@ -6,7 +6,7 @@
 
 - `target=.`：根 package，保持现有全仓检查口径。
 - `target=<workspace-dir>`：只检查该 workspace；`pi-*` 目录名与 `changes` job 的输出一致。
-- 本地根命令 `pnpm run check`（聚合五项）与 `pnpm run check:*`（单项）继续可用；省略 target 时检查全仓。
+- 本地根命令 `pnpm run check` 聚合五项检查；需要单项时直接运行 `node scripts/check.ts <subcommand>`。省略 target 时检查全仓。
 - `publish.yml` 现有的 `node scripts/check.ts packed-shared <package-dir>` 调用保持兼容。
 
 非目标：不改变 `changes` 的过滤规则、`test` 的 OS matrix 或发布流程；不把每项检查拆成独立 job；不修改检查规则本身。
@@ -50,7 +50,7 @@ workspace 清单和 catalog 仍从根 `pnpm-workspace.yaml` 读取；只读取�
 "check": "node ../scripts/check.ts all --target ."
 ```
 
-根 `package.json` 的 `check` 改为 `node scripts/check.ts all`；现有五条 `check:*` 单项脚本不变。
+根 `package.json` 只保留 `check: "node scripts/check.ts all"`，不再声明 `check:*` 单项脚本；需要单项时直接调用 `node scripts/check.ts <subcommand>`。
 
 `.github/workflows/test.yml` 的 `checks` 使用：
 
