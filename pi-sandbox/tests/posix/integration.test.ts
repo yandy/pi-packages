@@ -167,7 +167,9 @@ describe.skipIf(skipConfinedBashCases)(`real confinement via ${selected.runner}`
 		}
 
 		it("$TMPDIR points at the session temp dir, is writable and persists across calls", async () => {
-			const first = await run("workspace-write", 'name="$(mktemp)" && echo "created=$name" && echo payload > "$name"');
+			// macOS 的 bare mktemp 优先使用 _CS_DARWIN_USER_TEMP_DIR 而非 TMPDIR，会写到只读的宿主 temp；
+			// 显式模板在 GNU 与 BSD mktemp 上都落在会话 temp 内。
+			const first = await run("workspace-write", 'name="$(mktemp "$TMPDIR/sbx.XXXXXX")" && echo "created=$name" && echo payload > "$name"');
 			expect(first.exitCode, first.text).toBe(0);
 			const created = /created=(\S+)/.exec(first.text)?.[1];
 			expect(created, first.text).toBeDefined();
