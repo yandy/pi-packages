@@ -83,7 +83,7 @@ export default defineConfig({
 
 | 目录 | 放什么 | 平台过滤 |
 |---|---|---|
-| `tests/` | 跨平台：纯逻辑、注入宿主适配器或依赖的用例（pi-sandbox 的跨平台用例放在它的 `tests/unit/` 下） | 两个平台都跑 |
+| `tests/` | 跨平台：纯逻辑、注入宿主适配器或依赖的用例（pi-sandbox 的跨平台用例放在它的 `tests/unit/` 下） | 所有平台都跑 |
 | `tests/win32/` | 只有 Windows 才有意义：真实 Windows 进程与系统 API、ACL/WinRT 等系统行为、win32 路径 / 分隔符语义、真机 e2e（如 pi-shared、pi-notify） | 非 Windows 上整目录排除 |
 | `tests/posix/` | 只有 POSIX 才成立：`symlink`、`chmod` 权限位、可执行位与 `XDG_RUNTIME_DIR` 语义 | Windows 上整目录排除 |
 | `tests/fixtures/` | 共享夹具（按各包需要提供进程、脚本、目录链接或平台数据构造器） | — |
@@ -265,7 +265,7 @@ it("reads only the extension namespace", () => {
 
 ## 路径断言必须跨平台
 
-`test.yml` 的 `test-full` 与 `test-packages` 都在 **ubuntu + windows** 两个 runner 上跑同一套命令（`pnpm test`），且规范要求「所有包默认必须跨平台」（见 `pi-package-spec.md` 的「跨平台：默认要求」）。所以任何写死 POSIX 分隔符的断言都会在 Windows 上红。实测踩过的三种形态：
+`test.yml` 的 `test` job 在 **ubuntu + windows + macos** 三个 runner 上跑同一套测试命令：root/共享文件变更时执行全仓 `pnpm test`，否则按变更包执行 `pnpm --filter <package> run test`。规范要求「所有包默认必须跨平台」（见 `pi-package-spec.md` 的「跨平台：默认要求」），所以任何写死 POSIX 分隔符的断言都会在 Windows 上红。实测踩过的三种形态：
 
 ```ts
 // ✗ 写死正斜杠：win32 上 join("/g", "memory.json") 得到 "\g\memory.json"
@@ -283,6 +283,10 @@ expect(v.split("/").pop()).toBe("a.ts:1");
 // ✓
 expect(v.split(/[/\\]/).pop()).toBe("a.ts:1");
 ```
+
+macOS 上 `/var` 是 `/private/var` 的符号链接，`require.resolve` 等 API 会返回 canonical 路径。被测函数返回 realpath 时，临时目录夹具先经 `realpathSync.native(mkdtempSync(...))` canonical 化，不要拿 `tmpdir()` 的 symlink 拼写直接做精确相等断言。
+
+macOS 的 bare `mktemp`（无参数时等价于 `mktemp -t tmp`）优先使用 `_CS_DARWIN_USER_TEMP_DIR`，不会因为进程设置了 `TMPDIR` 就落在会话 temp。验证 `$TMPDIR` 可写或跨调用持久化时，给 `mktemp` 显式模板：`mktemp "$TMPDIR/sbx.XXXXXX"`（GNU 与 BSD 均支持）；不要把 bare `mktemp` 当作 `TMPDIR` 生效的探针。
 
 规则：**断言里的路径一律由 `join()` / `dirname()` / `relative()` 派生，不写字面量**；必须写字面量时（正则、分隔符判断）同时接受 `/` 与 `\`。
 
@@ -306,6 +310,8 @@ node -e 'const {win32}=require("node:path"); console.log(win32.join("/g","memory
 - [ ] 异步副作用用 `waitFor` 等条件，不是猜一个 `setTimeout(0)`（见[异步等待](#异步等待)）
 - [ ] 负向断言（"没被调用"）没有套用 `waitFor`；确有固定等待处注明了原因
 - [ ] 断言里的路径由 `join()` / `dirname()` / `relative()` 派生，没有写死 POSIX 字面量（见[路径断言必须跨平台](#路径断言必须跨平台)）
+- [ ] 被测实现返回 realpath 时，临时目录期望路径已 canonical 化（macOS 的 `/var` → `/private/var`）
+- [ ] shell 用例需要临时文件落在 `$TMPDIR` 时，给 `mktemp` 显式 `$TMPDIR/...` 模板，不使用 bare `mktemp`
 - [ ] 涉及分隔符的正则同时接受 `/` 与 `\`；切分路径用 `/[/\\]/` 而不是 `"/"`
 - [ ] 共享机制的核心用例在 `pi-shared/tests/`，消费方只写策略层集成测试，没有复制平台的边界用例
 - [ ] 新增或变更的共享消费方已在 `scripts/checks/packed-shared.ts` 登记命令或工具探针，并实跑过 `pnpm run check:packed-shared`

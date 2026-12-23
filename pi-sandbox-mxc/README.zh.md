@@ -54,7 +54,7 @@ pi install .
 |---|---|---|---|
 | Windows | ProcessContainer（`base-container`） | 需要受 MXC 支持且具备原生 PSEC 的 Windows 版本；同步 request probe 必须返回 `base-container`、确认 `baseContainerSupportsDenyPaths`，并满足 Node stdio 版本下限。0.1.0 的包测试、打包安装探针与真实 ProcessContainer workload 验收已在 Windows 11 build 26300、Node 26.14.0 上通过。真实套件覆盖授权根写入、根外读取与写拒绝、existing/missing/junction `.pi` 保护、nested RW 过滤、Node/PowerShell pipe 与退出码，以及 helper 终止后的 workload 进程树清理。 | 受限模式仅 `powershell`。固定/可移动卷根、`SystemDrive` 以及策略路径所在盘符/UNC 根为只读；只给具体目录写授权。网络 egress、ingress、host loopback 全部允许。UI 启用但禁用剪贴板与输入注入；desktop isolation、`registryRead`、关闭桌面系统控制、系统设置为 none、关闭 IME。不自动授予缓存或 store。`extraWritableDirs` 同时适用于受限 shell 与 write/edit。 |
 | Linux | Bubblewrap | SDK 目标支持 x86-64/AArch64、bwrap >= 0.5 及 SDK 要求的 deny mount 能力；开放 outbound egress 还需要上文列出的网络工具链与受支持的 proxy enforcement。0.1.0 的包测试与真实 Bubblewrap 验收已在 CachyOS（内核 7.3.9、bwrap 0.13.1、slirp4netns 1.3.8、Node 26.13.1、`@microsoft/mxc-sdk` 1.2.0）通过。真实套件覆盖授权根写入、外部读取/写入拒绝、现存/缺失 `.pi` 保护、Node 管道与退出码、egress 与 host loopback/入站拒绝，以及 helper 终止和工作负载树清理。 | 除 `/dev`、`/proc` 外，默认可读基线由可访问的根目录顶层条目组成；真实路径已被写授权覆盖的条目也会剔除，同时保留 MXC 私有设备/进程挂载。默认 temp 布局下，宿主 `/tmp` 除会话 temp 子树等显式授权外保持只读。`/`、`/dev`、`/proc` 拒绝作为写根。**网络不是完整放行：允许 egress，拒绝 inbound ingress 与 host loopback。** 这是明确的后端限制；所需网络姿态无法满足时 fail-closed。Bubblewrap 禁止嵌套 user namespace，部分容器/浏览器 sandbox 工具需要自行调整。不声明额外 UI 能力。 |
-| macOS | Seatbelt | 需要 macOS 15+ 与 SDK 原生 Seatbelt 可执行资产，以 `getPlatformSupport()` 为准。**0.1.0 未在真实 macOS 主机验收。** | `readonlyPaths: ["/"]`，可写根模型与 Linux 相同。egress、ingress、host loopback 全部允许。进程树清理是 **best effort**。UI 可用但禁用剪贴板与输入注入；启用 `nestedPty`，关闭 Keychain 访问。 |
+| macOS | Seatbelt | 需要 macOS 15+ 与 SDK 原生 Seatbelt 可执行资产，以 `getPlatformSupport()` 为准。真实 Seatbelt 套件受能力门禁：SDK 报告原生资产可用时执行；GitHub macOS CI 已接入 `macos-latest` 运行该套件。 | `readonlyPaths: ["/"]`，可写根模型与 Linux 相同。egress、ingress、host loopback 全部允许。进程树清理是 **best effort**。UI 可用但禁用剪贴板与输入注入；启用 `nestedPty`，关闭 Keychain 访问。 |
 
 以下限制同样不得理解为更强保证：
 
@@ -125,7 +125,7 @@ Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析
 - 三档模式下的每个模型 shell 命令（包括提权重试）启动时，`TMPDIR`、`TMP`、`TEMP` 都初始指向该目录。Windows 上 ProcessContainer 后端可能在每次调用时把 `TEMP` 与 `TMP` 改写为后端私有存储，也可能改写 `LOCALAPPDATA`。`$env:TMPDIR` 是 PowerShell 中跨调用稳定指向该会话 temp 根的值；POSIX 上稳定值是 `$TMPDIR`。
 - `read-only` 下该会话目录存在但没有写授权，也不存在普通的宿主持久写授权。这不表示任何位置都绝对无法写入：后端可能提供私有的临时暂存区（例如每次调用独立的 Windows AC temp 区域），它不是宿主持久写授权，也不保证跨调用稳定。`workspace-write` 下会话 temp 根是写授权，可保存后续调用仍需使用的文件。
 - 覆盖这些环境变量并不会把写权限授予原始宿主 temp（`/tmp`、宿主原来的 `$TMPDIR`，或 `%TEMP%` 对应的原始 Windows temp 目录）。`workspace-write` 下，硬编码的宿主 temp 路径若位于会话根和其它写授权之外，就会被拒绝，除非 `extraWritableDirs` 条目或其它策略授权覆盖该路径；`read-only` 下无论 extra roots 如何，普通写入都被拒绝。`danger-full-access` 绕过 MXC 沙箱限制。
-- 应使用被覆盖后的值：POSIX shell 可用 `$TMPDIR` 或 `mktemp`；Windows PowerShell 对后续调用仍需使用的文件应使用 `$env:TMPDIR`。Windows 上 `$env:TEMP` 与 `$env:TMP` 可能只在当前调用有效，不要依赖它们跨调用保存内容。`$TMPDIR` 只是普通 PowerShell 变量而不是该环境变量，`%TEMP%` 也不是 PowerShell 的环境变量展开语法。`write` / `edit` 工具不会展开 shell 变量；请使用 `/permission` 输出的 `temp:` 路径，或从 shell 命令取得路径。
+- 应使用被覆盖后的值：POSIX shell 可用 `$TMPDIR`，`mktemp` 应显式传入 `$TMPDIR/...` 模板，因为 macOS 上 bare `mktemp` 优先使用系统 Darwin temp 目录而不是 `TMPDIR`；Windows PowerShell 对后续调用仍需使用的文件应使用 `$env:TMPDIR`。Windows 上 `$env:TEMP` 与 `$env:TMP` 可能只在当前调用有效，不要依赖它们跨调用保存内容。`$TMPDIR` 只是普通 PowerShell 变量而不是该环境变量，`%TEMP%` 也不是 PowerShell 的环境变量展开语法。`write` / `edit` 工具不会展开 shell 变量；请使用 `/permission` 输出的 `temp:` 路径，或从 shell 命令取得路径。
 - **打包版 PowerShell 的 `LOCALAPPDATA` 兼容处理：** WindowsApps/MSIX `pwsh.exe` 在 MXC 子进程中可能出现重复的 `LOCALAPPDATA`（[microsoft/mxc#1844](https://github.com/microsoft/mxc/issues/1844)）。仅在受限模式下，当解析到的 shell 是 WindowsApps/MSIX `pwsh.exe` 路径（包括直接的 `WindowsApps\pwsh.exe` 别名与 `WindowsApps\Microsoft.PowerShell*\...\pwsh.exe` 包路径），且 pi 宿主的原始 `LOCALAPPDATA` 非空时，本包会在用户命令前注入经过单引号转义的赋值，把 `$env:LOCALAPPDATA` 恢复为宿主值。上述 WindowsApps 路径之外的普通未打包 `pwsh.exe`、Windows PowerShell `powershell.exe` 与 `danger-full-access` 保持不变。这是环境兼容 workaround，不是额外的文件系统授权或安全边界。
 - `/reload` 保留目录；普通 session shutdown 尽力删除。崩溃残留由位于可写会话目录之外的 pid 标记辅助清扫：pid 已不存在或标记超过 7 天后可被清理。
 - 不自动迁移或搬迁全局缓存。工具提示词要求模型不得通过环境变量或 flag 把缓存/数据目录搬进工作区，除非用户明确要求。
@@ -171,7 +171,7 @@ Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析
 
 有界 probe 诊断、workload warning 转发/分类以及打包版 PowerShell 环境 workaround 由包的单元/集成测试覆盖；本次修订不为这些行为声称额外的真机验收。
 
-**0.1.0** 的真机执行验收范围是 **Windows 11 build 26300、Node 26.14.0** 与 **CachyOS 内核 7.3.9、Node 26.13.1、bwrap 0.13.1、slirp4netns 1.3.8**。Windows 上 ProcessContainer 能力探针、真实 workload 验收、包测试与真实 tarball 安装/加载探针均通过。Linux 上真实 Bubblewrap 套件通过，覆盖授权根与 read-only 模式、根外写入拒绝、`.pi` 保护、`/dev/null` 与 ignored-stdio spawn、egress/loopback/ingress 策略，以及 helper 终止和进程树清理。**macOS 尚未真机验收**；Seatbelt e2e 入口仍受能力门禁，未在受支持硬件上执行。审批行为只有单元/集成验证，不声称完成真实模型驱动的交互审批会话。
+**0.1.0** 的真机执行验收范围是 **Windows 11 build 26300、Node 26.14.0** 与 **CachyOS 内核 7.3.9、Node 26.13.1、bwrap 0.13.1、slirp4netns 1.3.8**。Windows 上 ProcessContainer 能力探针、真实 workload 验收、包测试与真实 tarball 安装/加载探针均通过。Linux 上真实 Bubblewrap 套件通过，覆盖授权根与 read-only 模式、根外写入拒绝、`.pi` 保护、`/dev/null` 与 ignored-stdio spawn、egress/loopback/ingress 策略，以及 helper 终止和进程树清理。macOS 的 Seatbelt e2e 入口受能力门禁，SDK 报告原生资产可用时执行；GitHub macOS CI 已接入 `macos-latest` 运行该套件。审批行为只有单元/集成验证，不声称完成真实模型驱动的交互审批会话。
 
 ## 开发
 

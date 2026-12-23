@@ -279,6 +279,36 @@ function bubblewrapNetwork() {
 	};
 }
 
+/**
+ * macOS 的系统解析器还会通过这个 AF_UNIX socket 通信。MXC 对 readonlyPaths
+ * `/` 同时生成 network-outbound deny，因此只把这一个 socket 加回读写列表；
+ * 它不是用户可见的写授权根，也不进入进程内 write/edit 围栏。
+ */
+const SEATBELT_RESOLVER_SOCKET = "/private/var/run/mDNSResponder";
+
+/**
+ * deny-default 基线只放行进程启动所需的少量 Mach 服务。IP egress allow 不包含
+ * 域名解析、网络配置与 TLS 证书校验使用的系统服务；这些名称按职责保持最小集合。
+ */
+const SEATBELT_NETWORK_MACH_LOOKUPS = [
+	"com.apple.bsd.dirhelper",
+	"com.apple.system.opendirectoryd.membership",
+	"com.apple.system.opendirectoryd.libinfo",
+	"com.apple.SecurityServer",
+	"com.apple.networkd",
+	"com.apple.ocspd",
+	"com.apple.trustd",
+	"com.apple.trustd.agent",
+	"com.apple.SystemConfiguration.DNSConfiguration",
+	"com.apple.SystemConfiguration.configd",
+	"com.apple.dnssd.service",
+	"com.apple.mDNSResponder",
+	"com.apple.mDNSResponderHelper",
+	"com.apple.mDNSResponder_Helper",
+	"com.apple.mDNSResponder.dnsproxy",
+	"com.apple.mDNSResponder.uds",
+];
+
 /** @returns {NonNullable<ContainerRequest["ui"]>} */
 function restrictedUi() {
 	return { disable: false, clipboard: "none", allowInputInjection: false };
@@ -304,7 +334,11 @@ function processContainerContainment() {
 function seatbeltContainment() {
 	return {
 		type: "seatbelt",
-		config: { nestedPty: true, keychainAccess: false },
+		config: {
+			nestedPty: true,
+			keychainAccess: false,
+			extraMachLookups: SEATBELT_NETWORK_MACH_LOOKUPS,
+		},
 	};
 }
 
@@ -336,7 +370,11 @@ const BACKEND_DEFINITIONS = {
 	},
 	seatbelt: {
 		commandLineStyle: "posix",
-		filesystem: (input) => buildPosixFilesystemPolicy(input, (root) => [root.lexicalPath], ["/"]),
+		filesystem: (input) => {
+			const policy = buildPosixFilesystemPolicy(input, (root) => [root.lexicalPath], ["/"]);
+			policy.readwritePaths = [...(policy.readwritePaths ?? []), SEATBELT_RESOLVER_SOCKET];
+			return policy;
+		},
 		environment: explicitEnvironment,
 		normalizePath: normalizePosixPath,
 		network: allAllowNetwork,

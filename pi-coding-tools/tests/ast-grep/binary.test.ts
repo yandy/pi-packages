@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,7 +37,9 @@ describe("ast-grep 平台包解析", () => {
 	let dir: string;
 
 	beforeEach(() => {
-		dir = mkdtempSync(join(tmpdir(), "ast-grep-resolve-"));
+		// require.resolve 返回真实路径（macOS 的 /var 是 /private/var 的符号链接），
+		// 测试夹具先 canonical 化，避免期望值停留在 symlink 拼写。
+		dir = realpathSync.native(mkdtempSync(join(tmpdir(), "ast-grep-resolve-")));
 		resetResolvedForTests();
 	});
 

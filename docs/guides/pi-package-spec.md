@@ -56,11 +56,11 @@ README 至少包含：功能简介、安装方式、工具/命令/参数的完�
 
 ### 跨平台：默认要求
 
-**本仓库的 package 默认必须跨平台运行**（Windows / Linux / macOS），测试也必须在 Windows 与 Linux 两个 runner 上通过。没有在 README 里写明平台限制的包，一律视为「三个平台都要能跑」。
+**本仓库的 package 默认必须跨平台运行**（Windows / Linux / macOS），测试也必须在 Linux、Windows 与 macOS 三个 runner 上通过。没有在 README 里写明平台限制的包，一律视为「三个平台都要能跑」。
 
 - 允许的例外：只有**依赖外部环境**的用例可以自动 skip（bwrap/landlock、Docker、Playwright 浏览器、Windows 专有的 PowerShell/WinRT 能力等），且必须在包 README 里写明「什么环境跑、缺失时 skip」。
-- **不允许**用排除列表把某个包整体从某个 OS 的 CI 里拿掉。`test.yml` 的 Windows job 与 Linux job 跑同一套命令（`pnpm test`），所以新增包自动被两个平台覆盖，不需要额外注册。
-- 排查思路：先在本地两个平台各跑一次 `pnpm test`；CI 只报 Windows 红时先怀疑路径分隔符、`os.homedir()`（读 `USERPROFILE`）、大小写敏感、以及依赖了 POSIX 专有命令。
+- **不允许**用排除列表把某个包整体从某个 OS 的 CI 里拿掉。`test.yml` 的 `test` job 在 Linux、Windows 与 macOS runner 上跑同一套测试命令，所以新增包自动被三个平台覆盖，不需要额外注册。
+- 排查思路：先在本地三个平台各跑一次 `pnpm test`；CI 只报 Windows 红时先怀疑路径分隔符、`os.homedir()`（读 `USERPROFILE`）、大小写敏感、以及依赖了 POSIX 专有命令。
 
 ### 平台相关代码的落点
 
@@ -722,7 +722,7 @@ Pure Skills 无需 devDependencies。
 - [ ] `README.md` + `README.zh.md` 已创建
 - [ ] `.gitignore` 已创建（`node_modules/` + `*.tsbuildinfo`）
 - [ ] `license` 与根 `package.json` 完全一致，包内无 `LICENSE` 副本
-- [ ] 包在 Windows 与 Linux 上都能通过 `pnpm test`（`test.yml` 的两个 OS job 跑同一套命令；不允许用排除列表绕过，依赖外部环境的用例按 README 声明自动 skip）
+- [ ] 包在 Linux、Windows 与 macOS 上都能通过 `pnpm test`（`test.yml` 的三个 OS runner 跑同一套测试命令；不允许用排除列表绕过，依赖外部环境的用例按 README 声明自动 skip）
 - [ ] `pnpm run check:license` 通过
 
 ### Extension

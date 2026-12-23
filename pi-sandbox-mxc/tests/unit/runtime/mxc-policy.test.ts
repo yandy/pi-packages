@@ -4,6 +4,25 @@ import { buildContainerRequest, buildFilesystemPolicy } from "../../../src/runti
 
 const bubblewrapReadonlyRoots = ["/bin", "/home", "/tmp", "/usr"] as const;
 
+const macNetworkMachLookups = [
+	"com.apple.bsd.dirhelper",
+	"com.apple.system.opendirectoryd.membership",
+	"com.apple.system.opendirectoryd.libinfo",
+	"com.apple.SecurityServer",
+	"com.apple.networkd",
+	"com.apple.ocspd",
+	"com.apple.trustd",
+	"com.apple.trustd.agent",
+	"com.apple.SystemConfiguration.DNSConfiguration",
+	"com.apple.SystemConfiguration.configd",
+	"com.apple.dnssd.service",
+	"com.apple.mDNSResponder",
+	"com.apple.mDNSResponderHelper",
+	"com.apple.mDNSResponder_Helper",
+	"com.apple.mDNSResponder.dnsproxy",
+	"com.apple.mDNSResponder.uds",
+];
+
 const linuxInput: ContainerRequestInput = {
 	backend: "bubblewrap",
 	mode: "workspace-write",
@@ -186,7 +205,7 @@ describe("Seatbelt request policy", () => {
 
 		expect(mac).toEqual({
 			readonlyPaths: ["/"],
-			readwritePaths: ["/work", "/tmp/session", "/opt/cache"],
+			readwritePaths: ["/work", "/tmp/session", "/opt/cache", "/private/var/run/mDNSResponder"],
 			deniedPaths: ["/work/.pi"],
 		});
 		expect(macRequest).toEqual({
@@ -201,7 +220,7 @@ describe("Seatbelt request policy", () => {
 			},
 			filesystem: {
 				readonlyPaths: ["/"],
-				readwritePaths: ["/work", "/tmp/session", "/opt/cache"],
+				readwritePaths: ["/work", "/tmp/session", "/opt/cache", "/private/var/run/mDNSResponder"],
 				deniedPaths: ["/work/.pi"],
 				clearPolicyOnExit: true,
 			},
@@ -212,8 +231,17 @@ describe("Seatbelt request policy", () => {
 			ui: { disable: false, clipboard: "none", allowInputInjection: false },
 			containment: {
 				type: "seatbelt",
-				config: { nestedPty: true, keychainAccess: false },
+				config: { nestedPty: true, keychainAccess: false, extraMachLookups: macNetworkMachLookups },
 			},
+		});
+	});
+
+	it("keeps only the resolver socket as a network exception in read-only mode", () => {
+		const request = buildContainerRequest({ ...macInput, mode: "read-only" });
+		expect(request.filesystem.readwritePaths).toEqual(["/private/var/run/mDNSResponder"]);
+		expect(request.containment).toEqual({
+			type: "seatbelt",
+			config: { nestedPty: true, keychainAccess: false, extraMachLookups: macNetworkMachLookups },
 		});
 	});
 
@@ -228,7 +256,7 @@ describe("Seatbelt request policy", () => {
 		});
 		expect(filesystem).toEqual({
 			readonlyPaths: ["/"],
-			readwritePaths: ["/work", "/tmp/session", "/opt/cache"],
+			readwritePaths: ["/work", "/tmp/session", "/opt/cache", "/private/var/run/mDNSResponder"],
 			deniedPaths: ["/work/.pi"],
 		});
 	});
