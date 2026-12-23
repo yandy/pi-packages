@@ -159,11 +159,11 @@ describe("child approval through the assembled extension", () => {
 	});
 });
 
-describe("full tool chain with shared runner fields", () => {
-	it("keeps shared mode/roots but spawns only the unchanged MXC prefix and zero custom runners", async () => {
+describe("full tool chain with unrelated config", () => {
+	it("keeps mode/roots and spawns only the unchanged MXC prefix", async () => {
 		const extra = join(dir, "extra");
 		mkdirSync(extra);
-		const customRunner = join(dir, "custom-runner");
+		const unrelatedCommand = join(dir, "unrelated-command");
 		writeFileSync(
 			join(dir, "agent", "settings.json"),
 			JSON.stringify({
@@ -171,9 +171,9 @@ describe("full tool chain with shared runner fields", () => {
 					"pi-sandbox": {
 						mode: "workspace-write",
 						extraWritableDirs: [extra],
-						runner: {
-							bwrapCommand: [customRunner, "--legacy-flag"],
-							failureSignatures: ["legacy-fatal: "],
+						unrelatedPrivate: {
+							command: [unrelatedCommand, "--unrelated-flag"],
+							signatures: ["unrelated-fatal: "],
 						},
 					},
 				},
@@ -213,7 +213,7 @@ describe("full tool chain with shared runner fields", () => {
 		child.emit("close", 0);
 		await pending;
 
-		expect(spawnFn.mock.calls.filter(([program]) => program === customRunner)).toHaveLength(0);
+		expect(spawnFn.mock.calls.filter(([program]) => program === unrelatedCommand)).toHaveLength(0);
 		const [program, args] = spawnFn.mock.calls[0] as [string, string[]];
 		expect(program).toBe("node-mxc");
 		expect(args).toEqual([
@@ -239,9 +239,9 @@ describe("full tool chain with shared runner fields", () => {
 			"-c",
 			"echo mxc",
 		]);
-		expect(args).not.toContain(customRunner);
-		expect(args).not.toContain("--legacy-flag");
-		expect(args).not.toContain("legacy-fatal: ");
+		expect(args).not.toContain(unrelatedCommand);
+		expect(args).not.toContain("--unrelated-flag");
+		expect(args).not.toContain("unrelated-fatal: ");
 		expect(takeConfigWarnings()).toEqual([]);
 	});
 });

@@ -133,7 +133,7 @@ describe("resolveWorkspaceConfig", () => {
 	});
 
 	it("returns global config without probing when the project is untrusted", () => {
-		writeProject({ mode: "danger-full-access", runner: { bwrapCommand: ["not-executed"] }, probeTimeoutMs: 0 });
+		writeProject({ mode: "danger-full-access", unrelatedPrivate: { value: "not-read" }, probeTimeoutMs: 0 });
 		const probe = vi.fn(() => ({ usable: true }));
 		const result = resolve({ projectTrusted: false, hooks: { probe } });
 		expect(result.projectState).toBe("untrusted");
@@ -252,7 +252,7 @@ describe("resolveWorkspaceConfig", () => {
 		writeProject({
 			mode: "danger-full-access",
 			probeTimeoutMs: 0,
-			runner: { bwrapCommand: { malformed: true } },
+			unrelatedPrivate: { malformed: true },
 			extraWritableDirs: [extraDir],
 		});
 		const result = resolve({ selected: { runner: "unavailable" } });
@@ -314,25 +314,24 @@ describe("resolveWorkspaceConfig", () => {
 		},
 	);
 
-	it("never executes or routes selection through a non-empty shared runner.bwrapCommand", () => {
-		const marker = join(dir, "custom-runner-executed");
+	it("never executes commands embedded in unrelated config", () => {
+		const marker = join(dir, "unrelated-command-executed");
 		writeGlobal({
 			mode: "read-only",
 			probeTimeoutMs: 1234,
 			extraWritableDirs: [extraDir],
-			runner: {
-				bwrapCommand: [
+			unrelatedPrivate: {
+				command: [
 					process.execPath,
 					"-e",
 					`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "executed")`,
 				],
-				failureSignatures: ["custom runner failure"],
 			},
 		});
 		resetSandboxConfigCache();
 		const loadedGlobal = getSandboxConfig();
 		expect(loadedGlobal).toMatchObject({ mode: "read-only", extraWritableDirs: [realpathSync.native(extraDir)] });
-		expect(loadedGlobal).not.toHaveProperty("runner");
+		expect(loadedGlobal).not.toHaveProperty("unrelatedPrivate");
 		expect(takeConfigWarnings()).toEqual([]);
 		writeProject({ mode: "workspace-write", probeTimeoutMs: 1 });
 		const spawnSync = vi.fn();
@@ -343,8 +342,7 @@ describe("resolveWorkspaceConfig", () => {
 		expect(probe).toHaveBeenNthCalledWith(1, "bubblewrap", 1234);
 		expect(probe).toHaveBeenNthCalledWith(2, "bubblewrap", 1);
 		expect(result.runnerKind).toBe("bubblewrap");
-		expect(result.runnerKind).not.toBe("custom");
-		expect(result.config).not.toHaveProperty("runner");
+		expect(result.config).not.toHaveProperty("unrelatedPrivate");
 		expect(result.config.mode).toBe("workspace-write");
 		expect(spawnSync).not.toHaveBeenCalled();
 		expect(existsSync(marker)).toBe(false);

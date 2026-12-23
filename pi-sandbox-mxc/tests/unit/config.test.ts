@@ -110,12 +110,11 @@ describe("shared sandbox settings", () => {
 		mkdirSync(existingDir);
 		writeGlobal({
 			mode: "read-only",
-			runner: {
-				bwrapCommand: ["definitely-not-an-mxc-runner"],
-				failureSignatures: { arbitrary: "shape" },
+			unrelatedPrivate: {
+				command: ["definitely-not-an-mxc-command"],
+				signatures: { arbitrary: "shape" },
 			},
-			runnerCommand: ["old-runner"],
-			runnerFailureSignatures: ["old: "],
+			legacyUnknown: ["old-value"],
 			extraWritableDirs: [existingDir],
 		});
 
@@ -123,9 +122,8 @@ describe("shared sandbox settings", () => {
 
 		expect(cfg.mode).toBe("read-only");
 		expect(cfg.extraWritableDirs).toEqual([realpathSync.native(existingDir)]);
-		expect(cfg).not.toHaveProperty("runner");
-		expect(cfg).not.toHaveProperty("runnerCommand");
-		expect(cfg).not.toHaveProperty("runnerFailureSignatures");
+		expect(cfg).not.toHaveProperty("unrelatedPrivate");
+		expect(cfg).not.toHaveProperty("legacyUnknown");
 		expect(warnings).toEqual([]);
 	});
 
@@ -133,7 +131,7 @@ describe("shared sandbox settings", () => {
 		writeGlobal({ mode: "read-only", probeTimeoutMs: 1000 });
 		writeProject({
 			mode: "danger-full-access",
-			runner: { bwrapCommand: ["project-runner"] },
+			unrelatedPrivate: { value: "project-value" },
 			probeTimeoutMs: 0,
 			extraWritableDirs: [projectDir],
 		});
@@ -320,8 +318,8 @@ describe("project presence and workspace cache", () => {
 
 	it("ignores project keys outside this package's top-level and mxc settings", () => {
 		writeProject({
-			otherPrivate: { bwrapCommand: ["r"], failureSignatures: ["r: "] },
-			runnerCommand: ["old-runner"],
+			otherPrivate: { futureSetting: true },
+			legacyUnknown: ["old-value"],
 		});
 		resetSandboxConfigCache();
 		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(false);
