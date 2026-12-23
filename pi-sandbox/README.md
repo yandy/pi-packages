@@ -122,6 +122,8 @@ Settings are read under `extensionSettings.pi-sandbox` from both the global `<ag
 | `probeTimeoutMs` | `5000` | runner capability probe timeout (positive) |
 | `extraWritableDirs` | `[]` | additional writable directory paths; a non-array or an array containing non-strings is warned about and ignored as a whole |
 
+The top-level `mode`, `probeTimeoutMs`, and `extraWritableDirs` keys are shared with the MXC implementation. `runner` is this package's private group; the `mxc` group is reserved for MXC-specific settings and is ignored here. For project layers, only the shared keys and `runner` make the namespace applicable: a project file containing only `mxc`, legacy flat runner keys, or other unknown keys is treated as absent and does not enable the layer or produce an ignored-project warning.
+
 Add custom roots directly to the same array:
 
 ```json
@@ -150,7 +152,7 @@ Shell-side enforcement depends on the **actually selected** runner:
 | landlock | not enforceable: allow-list rules cannot subtract a child tree | ignored entirely |
 | unavailable | no verified process confinement | ignored entirely |
 
-On Linux, if bwrap is unavailable and the chain falls back to landlock, the project namespace is therefore ignored even though bwrap would have supported it. “Ignored entirely” means none of its values—including `mode`, `runner`, and `extraWritableDirs`—are validated or applied; global settings remain in effect and a non-empty project namespace produces one warning per cached workspace/key. `/permission` shows whether the project layer is enabled, untrusted, absent, or ignored for the selected runner, and reports the shell protection state.
+On Linux, if bwrap is unavailable and the chain falls back to landlock, the project namespace is therefore ignored even though bwrap would have supported it. “Ignored entirely” means none of its values—including `mode`, `runner`, and `extraWritableDirs`—are validated or applied; global settings remain in effect and an applicable project namespace (shared keys or `runner`) produces one warning per cached workspace/key. `/permission` shows whether the project layer is enabled, untrusted, absent, or ignored for the selected runner, and reports the shell protection state.
 
 For a missing project directory, bwrap mounts a read-only tmpfs at that path. This blocks creating it from the confined command; bwrap may leave an empty mountpoint directory in the host workspace. A symlinked project config directory fails closed before spawn. Seatbelt denies both the lexical path and its realpath. The protection is path-based: an existing hard link to a file inside the directory can still be modified through that alias, and Seatbelt's real-macOS behavior remains unverified because this repository has no macOS CI.
 

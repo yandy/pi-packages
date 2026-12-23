@@ -122,6 +122,8 @@ bash/write/edit 带两个可选参数：`sandbox_permissions`（`workspace-write
 | `probeTimeoutMs` | `5000` | runner 功能探测超时（正数） |
 | `extraWritableDirs` | `[]` | 额外可写目录路径；不是数组或数组含非字符串元素时整份告警并忽略 |
 
+顶层 `mode`、`probeTimeoutMs`、`extraWritableDirs` 是与 MXC 实现共享的配置键。`runner` 是本包私有段；`mxc` 是 MXC 专属设置的保留段，pi-sandbox 不读取。项目层只有包含共享键或 `runner` 时才视为可应用：项目文件若只含 `mxc`、旧的扁平 runner 键或其它未知键，就等同于项目层缺席，不会启用该层，也不会产生 ignored-project 告警。
+
 直接把自定义根加入同一个数组：
 
 ```json
@@ -150,7 +152,7 @@ shell 侧强制能力取决于**实际选中的 runner**：
 | landlock | 无法表达：允许列表规则不能从子树中做减法 | 整个命名空间忽略 |
 | unavailable | 没有已验证的进程侧强制面 | 整个命名空间忽略 |
 
-在 Linux 上，如果 bwrap 不可用并回退到 landlock，即使 bwrap 本身支持，项目命名空间也会被忽略。“整个命名空间忽略”意味着包括 `mode`、`runner`、`extraWritableDirs` 在内的任何值都不校验、不生效；全局设置继续有效，非空项目命名空间会按缓存的 workspace/key 告警一次。`/permission` 会显示项目层是 enabled、untrusted、absent 还是因当前 runner 不支持而 ignored，并报告 shell 侧保护状态。
+在 Linux 上，如果 bwrap 不可用并回退到 landlock，即使 bwrap 本身支持，项目命名空间也会被忽略。“整个命名空间忽略”意味着包括 `mode`、`runner`、`extraWritableDirs` 在内的任何值都不校验、不生效；全局设置继续有效，包含共享键或 `runner` 的可应用项目命名空间会按缓存的 workspace/key 告警一次。`/permission` 会显示项目层是 enabled、untrusted、absent 还是因当前 runner 不支持而 ignored，并报告 shell 侧保护状态。
 
 项目目录不存在时，bwrap 在该路径挂载只读 tmpfs，阻止受限命令创建它；bwrap 可能在宿主工作区留下一个空的挂载点目录。项目配置目录若是 symlink，会在 spawn 前 fail-closed。Seatbelt 同时拒绝词法路径与 realpath。保护是路径级的：指向目录内文件的既有硬链接仍可经别名修改；本仓库没有 macOS CI，Seatbelt 的真机行为也尚未验证。
 

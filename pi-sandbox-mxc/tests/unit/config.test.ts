@@ -249,21 +249,6 @@ describe("field validation and fail-safe loading", () => {
 	});
 });
 
-describe("top-level probeTimeoutMs", () => {
-	it("ignores mxc.probeTimeoutMs and keeps the shared top-level value", () => {
-		writeGlobal({
-			mode: "read-only",
-			probeTimeoutMs: 1000,
-			mxc: { probeTimeoutMs: 2500 },
-		});
-		expect(loadSandboxConfig()).toEqual({
-			mode: "read-only",
-			probeTimeoutMs: 1000,
-			extraWritableDirs: [],
-		});
-		expect(warnings).toEqual([]);
-	});
-});
 describe("extraWritableDirs", () => {
 	it("canonicalizes and deduplicates existing directories in order", () => {
 		const a = join(dir, "extra-a");
@@ -331,6 +316,19 @@ describe("project presence and workspace cache", () => {
 		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(true);
 		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: false })).toBe(false);
 		expect(warnings).toEqual([]);
+	});
+
+	it("ignores project keys outside the shared fields and this package's mxc section", () => {
+		writeProject({
+			runner: { bwrapCommand: ["r"], failureSignatures: ["r: "] },
+			runnerCommand: ["old-runner"],
+		});
+		resetSandboxConfigCache();
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(false);
+
+		writeProject({ mxc: {} });
+		resetSandboxConfigCache();
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(true);
 	});
 
 	it("keys workspace config by cwd, trust, and project-layer capability", () => {

@@ -319,6 +319,16 @@ describe("trusted project settings layer", () => {
 		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(true);
 	});
 
+	it("ignores project keys outside the shared fields and this package's runner section", () => {
+		writeProject({ mxc: { futureSetting: true }, unknown: true });
+		resetSandboxConfigCache();
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(false);
+
+		writeProject({ runner: { bwrapCommand: ["r"], failureSignatures: ["r: "] } });
+		resetSandboxConfigCache();
+		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(true);
+	});
+
 	it("caches workspace configs by cwd, trust, and capability and warns once for an ignored layer", () => {
 		writeGlobal({ mode: "read-only" });
 		writeProject({ mode: "workspace-write" });

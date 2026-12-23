@@ -38,6 +38,10 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 	extraWritableDirs: [],
 };
 
+/** 两包共享的顶层键；`runner` 是 pi-sandbox 私有段。 */
+const SHARED_CONFIG_KEYS = ["mode", "probeTimeoutMs", "extraWritableDirs"] as const;
+const APPLICABLE_PROJECT_KEYS: ReadonlySet<string> = new Set([...SHARED_CONFIG_KEYS, "runner"]);
+
 /** 校验并规范化一份原始命名空间配置；非法即 throw（source 用于报错定位）。 */
 export function validateSandboxConfig(raw: Record<string, unknown>, source: string): SandboxConfig {
 	let mode: SandboxMode = DEFAULT_SANDBOX_CONFIG.mode;
@@ -191,12 +195,16 @@ interface ResolvedSandboxSettings {
 	writableSource: string;
 }
 
-/** An empty object changes nothing and therefore does not trigger runner selection or warnings. */
-function hasExplicitProjectNamespace(manager: SettingsManager): boolean {
+/**
+ * 项目层只由共享键和本包私有 `runner` 段激活。仅含 `mxc`、旧扁平键或其它未知键时，
+ * 对 pi-sandbox 而言等同于没有可应用的项目配置，不触发选型、缓存或 ignored 告警。
+ * 非对象的畸形命名空间仍视为显式存在，交由既有加载/告警路径处理。
+ */
+function hasApplicableProjectSettings(manager: SettingsManager): boolean {
 	const section = settingsSection(manager.getProjectSettings(), "pi-sandbox");
 	if (section === undefined) return false;
 	const record = asRecord(section);
-	return record === undefined || Object.keys(record).length > 0;
+	return record === undefined || Object.keys(record).some((key) => APPLICABLE_PROJECT_KEYS.has(key));
 }
 
 function readSandboxSettings(deps: LoadSandboxConfigDeps): ResolvedSandboxSettings {
@@ -208,7 +216,7 @@ function readSandboxSettings(deps: LoadSandboxConfigDeps): ResolvedSandboxSettin
 	// errors); sandbox intentionally does not duplicate those warnings here.
 	const manager = SettingsManager.create(deps.cwd ?? process.cwd(), agentDir, { projectTrusted });
 	const globalRaw = asRecord(settingsSection(manager.getGlobalSettings(), "pi-sandbox")) ?? {};
-	const projectPresent = projectTrusted && hasExplicitProjectNamespace(manager);
+	const projectPresent = projectTrusted && hasApplicableProjectSettings(manager);
 	const projectAccepted = projectPresent && deps.projectLayerAllowed === true;
 	const projectSettingsSource = projectDir === null ? undefined : join(projectDir, "settings.json");
 
@@ -234,14 +242,14 @@ function readSandboxSettings(deps: LoadSandboxConfigDeps): ResolvedSandboxSettin
 
 const projectPresenceCache = new Map<string, boolean>();
 
-/** Inspect only the presence of a non-empty project namespace; never validate or apply it. */
+/** Inspect only whether the project has shared or pi-sandbox-private settings; never validate or apply them. */
 export function hasProjectSandboxConfig(deps: { cwd: string; projectTrusted?: boolean }): boolean {
 	if (deps.projectTrusted !== true || projectConfigDir(deps.cwd) === null) return false;
 	const key = canonicalPath(deps.cwd);
 	const cached = projectPresenceCache.get(key);
 	if (cached !== undefined) return cached;
 	const manager = SettingsManager.create(deps.cwd, getAgentDir(), { projectTrusted: true });
-	const present = hasExplicitProjectNamespace(manager);
+	const present = hasApplicableProjectSettings(manager);
 	projectPresenceCache.set(key, present);
 	return present;
 }

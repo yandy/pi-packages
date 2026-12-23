@@ -74,7 +74,8 @@ The namespace is shared with `pi-sandbox`:
     "pi-sandbox": {
       "mode": "workspace-write",
       "probeTimeoutMs": 5000,
-      "extraWritableDirs": []
+      "extraWritableDirs": [],
+      "mxc": {}
     }
   }
 }
@@ -85,6 +86,9 @@ The namespace is shared with `pi-sandbox`:
 | `mode` | `workspace-write` | `read-only`, `workspace-write` or `danger-full-access`. Invalid values warn and fall back to the default. |
 | `probeTimeoutMs` | `5000` | Positive finite millisecond limit for host/request probes, shared with `pi-sandbox`. A missing field or JSON `null` silently selects `5000`; every other non-number, non-finite or non-positive value emits a configuration warning and changes only this field to `5000`. The valid `mode` and extra roots are preserved. |
 | `extraWritableDirs` | `[]` | Existing absolute directories. `~`, `~/` and Windows `~\` expand to the home directory; entries are canonicalized and deduplicated. Missing, relative or non-directory entries warn and are ignored individually. A non-array or non-string array is ignored as a whole. |
+| `mxc` | `{}` | Reserved for MXC-specific settings. It currently has no supported fields, and its contents are not read or validated. |
+
+The top-level `mode`, `probeTimeoutMs`, and `extraWritableDirs` keys are shared with `pi-sandbox`. `runner` is the other package's private group and is ignored here. For project settings, only the shared keys and `mxc` make the namespace applicable: a project layer containing only `runner`, legacy flat runner keys, or other unknown keys is treated as absent and does not trigger project warnings or runner reselection.
 
 In `workspace-write`, manual extra roots apply to **both** confined shell commands and `write` / `edit`, including on Windows. They never override the project configuration directory protection. A root that contains pi's agent directory, or is contained by it, produces a warning because a confined model might rewrite global settings or extensions; it is retained rather than silently removed.
 
@@ -92,7 +96,7 @@ On Linux, `/`, `/dev` and `/proc` are refused as Bubblewrap write roots, includi
 
 ### Global and project settings
 
-Global settings are read through the host `SettingsManager.getGlobalSettings()` with `projectTrusted: false`. A trusted project's `extensionSettings.pi-sandbox` layer is accepted only when the selected backend can protect `<workspace>/<CONFIG_DIR_NAME>` (`.pi` by default; `CONFIG_DIR_NAME` comes from the host). All three MXC backend definitions declare this protection; if the backend is unavailable, the entire project namespace is ignored and a warning explains why. An untrusted project layer is ignored. This prevents a project from setting `danger-full-access` for itself.
+Global settings are read through the host `SettingsManager.getGlobalSettings()` with `projectTrusted: false`. A trusted project's `extensionSettings.pi-sandbox` layer is accepted only when the selected backend can protect `<workspace>/<CONFIG_DIR_NAME>` (`.pi` by default; `CONFIG_DIR_NAME` comes from the host). All three MXC backend definitions declare this protection; if the backend is unavailable, an applicable project namespace is ignored and a warning explains why. An untrusted project layer is ignored. This prevents a project from setting `danger-full-access` for itself.
 
 Global configuration is cached for the extension instance; project configuration is cached by canonical cwd, trust state and backend-protection capability. Restarting pi is the guaranteed way to pick up settings changes; `/reload` is not guaranteed to rebuild these caches. The legacy `sandbox.json` / `sandbox-writable.json` files are not read, and this package never writes `settings.json`.
 
