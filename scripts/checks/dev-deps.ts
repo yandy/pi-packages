@@ -12,7 +12,7 @@
  * 为什么 isolated 布局替代不了这个脚本：pnpm 会把**仓库根**的 `node_modules/.bin` 也放进
  * 脚本的 PATH，所以某个包漏声明 `vitest` 时仍可能跑到根上的副本，本地和 CI 都不会红。
  *
- * 用法：pnpm run check:dev-deps
+ * 用法：node scripts/check.ts dev-deps
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -35,7 +35,7 @@ const readJson = (path: string): PackageManifest => {
 	}
 };
 
-export async function runDevDeps(_args: string[]): Promise<number> {
+export async function runDevDeps(_args: string[], target: string): Promise<number> {
 	const problems: string[] = [];
 	const catalogNames = new Set(readCatalogNames(repoRoot));
 
@@ -78,7 +78,7 @@ export async function runDevDeps(_args: string[]): Promise<number> {
 		}
 	};
 
-	for (const workspace of readWorkspaceDirs(repoRoot)) {
+	for (const workspace of readWorkspaceDirs(repoRoot, { target })) {
 		const pkg = readJson(join(repoRoot, workspace, "package.json"));
 		const label = pkg.name ?? workspace;
 		const isExtension = Array.isArray(pkg.pi?.extensions) && pkg.pi.extensions.length > 0;
@@ -131,7 +131,7 @@ export async function runDevDeps(_args: string[]): Promise<number> {
 
 	console.log(
 		`依赖声明检查通过：${extensionCount} 个 Extension 包、${internalLibraryCount} 个 Internal Library 包声明了与 catalog 一致的 ${SHARED_DEV_DEPS.join("、")}；` +
-			`${pureSkillsCount} 个 Pure Skills 包未声明；所有包对 catalog 内依赖均写 "catalog:"。`,
+			`${pureSkillsCount} 个 Pure Skills 包未声明；所检查包对 catalog 内依赖均写 "catalog:"。`,
 	);
 	return 0;
 }

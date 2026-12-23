@@ -217,6 +217,16 @@ describe("checkSharedDeps", () => {
 		expect(checkSharedDeps(fixture)).toEqual([]);
 	});
 
+	it("restricts scanning to the selected workspace target", () => {
+		const fixture = makeFixture({
+			importStatement: `import { findBestModelMatch } from "${SHARED_MODEL_SPECIFIER}";\n`,
+		});
+
+		expect(checkSharedDeps(fixture, "pi-shared")).toEqual([]);
+		expect(checkSharedDeps(fixture, "app").join("\n")).toContain("缺少 devDependencies");
+		expect(checkSharedDeps(fixture).join("\n")).toContain("缺少 devDependencies");
+	});
+
 	it("does not demand a bundle pair from a private workspace", () => {
 		// 私有包不发布、没有 tarball，bundleDependencies 对它没有意义；规范只约束公开包。
 		const fixture = makeFixture({

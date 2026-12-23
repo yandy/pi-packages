@@ -37,6 +37,8 @@ export interface WorkspaceManifest {
 
 export interface ReadWorkspaceManifestOptions {
 	allowMissingWorkspaces?: boolean;
+	/** 只校验并返回这个 workspace；省略或为 "." 时覆盖全部 workspace。 */
+	target?: string;
 }
 
 /** 剥掉行尾注释（引号内的 `#` 不算注释）。 */
@@ -126,6 +128,7 @@ export function readWorkspaceManifest(repoRoot: string, options: ReadWorkspaceMa
 		process.exit(1);
 	}
 	for (const dir of packages) {
+		if (options.target !== undefined && options.target !== "." && dir !== options.target) continue;
 		if (!options.allowMissingWorkspaces && !existsSync(join(repoRoot, dir, "package.json"))) {
 			console.error(`${dir}: pnpm-workspace.yaml 里列了它，但缺少 package.json`);
 			process.exit(1);
@@ -135,12 +138,14 @@ export function readWorkspaceManifest(repoRoot: string, options: ReadWorkspaceMa
 	return { packages, catalog };
 }
 
-/** workspace 目录名列表（保持文件里的顺序）。 */
+/** workspace 目录名列表（保持文件里的顺序），可按 target 收窄。 */
 export function readWorkspaceDirs(repoRoot: string, options: ReadWorkspaceManifestOptions = {}): string[] {
-	return readWorkspaceManifest(repoRoot, options).packages;
+	const dirs = readWorkspaceManifest(repoRoot, options).packages;
+	if (options.target === undefined || options.target === ".") return dirs;
+	return dirs.filter((dir) => dir === options.target);
 }
 
-/** catalog 里声明的依赖名（排序后）。 */
+/** catalog 里声明的依赖名（排序后）；读取 catalog 不需要校验各 workspace manifest。 */
 export function readCatalogNames(repoRoot: string): string[] {
-	return Object.keys(readWorkspaceManifest(repoRoot).catalog).sort();
+	return Object.keys(readWorkspaceManifest(repoRoot, { allowMissingWorkspaces: true }).catalog).sort();
 }

@@ -6,7 +6,7 @@
  * 缺 `bundleDependencies` 时本地测试、typecheck、lint 全绿，只有装出来的 tarball 会
  * 在启动时报 `Cannot find module`。
  *
- * 用法：pnpm run check:shared-deps
+ * 用法：node scripts/check.ts shared-deps
  */
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,8 +15,8 @@ import { checkSharedDeps, SHARED_PACKAGE } from "../lib/shared-deps.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
-export async function runSharedDeps(_args: string[]): Promise<number> {
-	const problems = checkSharedDeps(repoRoot);
+export async function runSharedDeps(_args: string[], target: string): Promise<number> {
+	const problems = checkSharedDeps(repoRoot, target);
 
 	if (problems.length > 0) {
 		console.error("共享包依赖声明检查失败（规范：docs/guides/pi-package-spec.md 的「Internal Library 依赖对」）：");
@@ -26,7 +26,7 @@ export async function runSharedDeps(_args: string[]): Promise<number> {
 	}
 
 	console.log(
-		`共享包依赖检查通过：引用 "${SHARED_PACKAGE}/*" 的公开包都成对声明了 devDependencies "workspace:*" 与 ` +
+		`共享包依赖检查通过（${target === "." ? "全仓" : target}）：引用 "${SHARED_PACKAGE}/*" 的公开包都成对声明了 devDependencies "workspace:*" 与 ` +
 			`bundleDependencies，且没有 workspace 把它写进 dependencies。`,
 	);
 	return 0;

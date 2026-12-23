@@ -535,9 +535,9 @@ async function checkConsumer(
 }
 
 /** 声明了 bundled 共享包却不在 `CONSUMERS` 里，等于没人验收它的发布物。 */
-function unregisteredConsumers(): string[] {
+function unregisteredConsumers(target: string): string[] {
 	const problems: string[] = [];
-	for (const dir of readWorkspaceDirs(repoRoot)) {
+	for (const dir of readWorkspaceDirs(repoRoot, { target })) {
 		if (CONSUMERS.some((consumer) => consumer.dir === dir)) continue;
 		const manifestPath = join(repoRoot, dir, "package.json");
 		if (!existsSync(manifestPath)) continue;
@@ -571,9 +571,14 @@ function selectConsumers(argv: string[]): Consumer[] {
 	return [];
 }
 
-export async function runPackedShared(args: string[]): Promise<number> {
-	const problems = unregisteredConsumers();
-	const consumers = selectConsumers(args);
+export async function runPackedShared(args: string[], target: string): Promise<number> {
+	if (target !== "." && args.length > 0) {
+		console.error("packed-shared 的位置参数不能与非全仓 --target 同时使用");
+		return 1;
+	}
+	const selectedArgs = args.length === 0 && target !== "." ? [target] : args;
+	const problems = unregisteredConsumers(target);
+	const consumers = selectConsumers(selectedArgs);
 	const log = (message: string): void => console.log(message);
 
 	// 必需文件由共享包自己的 exports 派生，checker 不再维护导出清单。

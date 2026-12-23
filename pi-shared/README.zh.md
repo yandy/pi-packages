@@ -225,7 +225,7 @@ pnpm format      # biome format --write .
 ```
 
 `pnpm install` 必须在仓库根执行；本包不支持脱离 workspace 使用。打包与真实加载验收（每个消费方
-tarball、每个导出目标、命令与工具探针）由仓库根的 `pnpm run check:packed-shared` 覆盖。
+tarball、每个导出目标、命令与工具探针）由仓库根的 `node scripts/check.ts packed-shared` 覆盖。
 
 ## License
 

@@ -12,12 +12,7 @@
 		"typecheck": "pnpm -r run typecheck && tsc -p scripts/tsconfig.json",
 		"lint": "pnpm -r run lint",
 		"format": "pnpm -r run format",
-		"check": "node scripts/check.ts",
-		"check:dev-deps": "node scripts/check.ts dev-deps",
-		"check:host-deps": "node scripts/check.ts host-deps",
-		"check:shared-deps": "node scripts/check.ts shared-deps",
-		"check:packed-shared": "node scripts/check.ts packed-shared",
-		"check:license": "node scripts/check.ts license"
+		"check": "node scripts/check.ts all"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "catalog:",

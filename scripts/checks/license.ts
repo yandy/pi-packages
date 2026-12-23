@@ -6,7 +6,7 @@
  * - 包目录内不得残留任何许可副本（LICENSE / LICENCE / COPYING / LICENSE.md …）：
  *   发布时由 pnpm 打包工作区内的包自动带上工作区根 LICENSE，包内不需要、也不该有副本。
  *
- * 用法：pnpm run check:license
+ * 用法：node scripts/check.ts license
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -39,7 +39,7 @@ const readJson = (path: string): PackageManifest => {
 	}
 };
 
-export async function runLicense(_args: string[]): Promise<number> {
+export async function runLicense(_args: string[], target: string): Promise<number> {
 	const problems: string[] = [];
 	const rootPkg = readJson(join(repoRoot, "package.json"));
 	const rootLicensePath = join(repoRoot, "LICENSE");
@@ -61,7 +61,7 @@ export async function runLicense(_args: string[]): Promise<number> {
 		}
 	}
 
-	const workspaces = readWorkspaceDirs(repoRoot);
+	const workspaces = readWorkspaceDirs(repoRoot, { target });
 
 	for (const dir of workspaces) {
 		const pkgPath = join(repoRoot, dir, "package.json");
