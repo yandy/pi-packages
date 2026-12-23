@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import { readWorkspaceManifest } from "./workspaces.ts";
@@ -25,6 +26,9 @@ export function resolveCheckTarget(repoRoot: string, cwd: string, rawTarget: str
 	const packages = readWorkspaceManifest(root, { allowMissingWorkspaces: true }).packages;
 	if (!packages.includes(target)) {
 		throw new Error(`未知 target：${target}（必须是 pnpm-workspace.yaml 中的 workspace 目录）`);
+	}
+	if (!existsSync(resolve(root, target, "package.json"))) {
+		throw new Error(`target 缺少 package.json：${target}`);
 	}
 	return target;
 }

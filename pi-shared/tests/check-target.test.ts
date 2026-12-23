@@ -70,6 +70,12 @@ describe("resolveCheckTarget", () => {
 
 		expect(() => resolveCheckTarget(repoRoot, repoRoot, "unknown")).toThrow();
 	});
+
+	it("rejects a registered target whose package manifest is missing", () => {
+		const repoRoot = makeRepo();
+
+		expect(() => resolveCheckTarget(repoRoot, repoRoot, "missing")).toThrow(/package\.json/);
+	});
 });
 
 describe("readWorkspaceDirs target selection", () => {
