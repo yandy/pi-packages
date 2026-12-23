@@ -60,7 +60,7 @@ Windows 不是受支持平台。本包声明 `os: ["!win32"]`，在 Windows 上�
 ```
 
 - **位置跟随 pi 进程的 `os.tmpdir()`**：在内存盘还是磁盘上、受什么系统清理策略约束，都与该主机上其它 temp 一致；你给 pi 设的 `TMPDIR` / `TEMP` 同样生效。每个 subagent 子会话各有一个目录。
-- **命令如何找到它**：每条模型发起的命令——受限与否、三档模式——都在 `TMPDIR`、`TMP`、`TEMP` 指向该目录的环境下运行。遵循这些变量的工具（`mktemp`、Python、Node、Go、各类编译器……）自动落在那里，并在会话余下时间里保持可见。提权重试带同一组变量，所以受限调用写下的 `$TMPDIR/x` 正是非受限重试读到的文件。
+- **命令如何找到它**：每条模型发起的命令——受限与否、三档模式——都在 `TMPDIR`、`TMP`、`TEMP` 指向该目录的环境下运行。遵循这些变量的工具（Python、Node、Go、各类编译器……）自动落在那里，并在会话余下时间里保持可见。shell 中的 `mktemp` 需要显式模板，例如 `mktemp "$TMPDIR/tmp.XXXXXX"`：macOS 上 bare `mktemp` 优先使用系统 Darwin temp 目录（`_CS_DARWIN_USER_TEMP_DIR`）而不是 `TMPDIR`，会写到授权根之外并被拒绝。提权重试带同一组变量，所以受限调用写下的 `$TMPDIR/x` 正是非受限重试读到的文件。
 - **不覆盖什么**：宿主 temp 目录（`/tmp`、`$TMPDIR`）在受限模式下只读。写死 `/tmp/...` 的命令会被拒，并收到点名会话 temp 目录的提示；读取宿主 temp 里的文件、连接那里的 socket（X11、ssh-agent）不受影响。macOS 上不读 `TMPDIR` 的 API（例如 Java 的 `java.io.tmpdir`）仍使用系统 temp 目录，因而被拒。
 - **生命周期**：会话的第一次模型发起的工具调用时创建（`/permission` 只显示路径、不创建），会话结束时删除。`/reload` 保留；`/new`、`/resume` 与 fork 结束它。pi 崩溃会留下带 pid 标记的目录，下一个 pi 进程在该 pid 消失或标记超过 7 天后清扫——因此空闲超过 7 天的会话可能丢失 temp 目录，下次调用时得到一个空的。
 - **授予**：所有 runner 与 write/edit 围栏都以该目录为 temp 根，按真实路径授予（bwrap `--bind`、Landlock `--rw`、seatbelt `subpath`）。`read-only` 下它存在但不可写。

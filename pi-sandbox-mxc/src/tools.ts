@@ -230,7 +230,7 @@ function withPlaceholderStripping<T>(base: ((args: unknown) => T) | undefined): 
 }
 
 export const BASH_TEMP_GUIDELINE =
-	"Temp files go under the session temp dir ($TMPDIR) — it is private to this session and stable across calls. Write access to the original /tmp is not granted by default in confined modes: read-only has no ordinary write roots, while workspace-write may allow an explicitly granted extra/policy path. A command that hard-codes /tmp may be denied; use $TMPDIR or mktemp, not escalation.";
+	"Temp files go under the session temp dir ($TMPDIR) — it is private to this session and stable across calls. Write access to the original /tmp is not granted by default in confined modes: read-only has no ordinary write roots, while workspace-write may allow an explicitly granted extra/policy path. A command that hard-codes /tmp may be denied; use $TMPDIR, not escalation. On macOS, bare mktemp ignores TMPDIR: pass an explicit $TMPDIR/... template.";
 
 export const POWERSHELL_TEMP_GUIDELINE =
 	"Temp files go under the session temp dir ($env:TMPDIR) — in workspace-write it is private to this session and stable across calls. $env:TEMP and $env:TMP may be rewritten by the backend for each call and are not guaranteed to be stable across calls; use them only for the current call. Do not hard-code the original host temp path; put files you need in later calls under $env:TMPDIR, and do not escalate just for temp.";

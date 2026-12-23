@@ -78,6 +78,8 @@ describe("prompt metadata and measured hygiene budget", () => {
 		}
 
 		expect(BASH_TEMP_GUIDELINE).toContain("$TMPDIR");
+		expect(BASH_TEMP_GUIDELINE).toContain("mktemp");
+		expect(BASH_TEMP_GUIDELINE).toContain("$TMPDIR/");
 		expect(BASH_TEMP_GUIDELINE).toMatch(/stable across calls/u);
 		expect(BASH_TEMP_GUIDELINE).toContain("/tmp");
 		expect(BASH_TEMP_GUIDELINE).toMatch(/not escalation|do not escalate/u);

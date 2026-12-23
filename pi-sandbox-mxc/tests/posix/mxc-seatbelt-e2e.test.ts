@@ -38,7 +38,7 @@ function isolatedEnvironment(root: string, sessionTemp: string): Record<string, 
 }
 
 function probeSeatbelt(): Capability {
-	const root = mkdtempSync(join(tmpdir(), "sandbox-mxc-seatbelt-capability-"));
+	const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sandbox-mxc-seatbelt-capability-")));
 	try {
 		const result = spawnSync(process.execPath, [MXC_PROBE_ENTRY, "--backend", "seatbelt"], {
 			cwd: root,
@@ -85,7 +85,7 @@ const hostServers = new Set<Server>();
 const hostSockets = new Set<Socket>();
 
 beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "sandbox-mxc-seatbelt-e2e-"));
+	root = realpathSync.native(mkdtempSync(join(tmpdir(), "sandbox-mxc-seatbelt-e2e-")));
 	workspace = join(root, "workspace");
 	sessionTemp = join(root, "session-temp");
 	extra = join(root, "extra");

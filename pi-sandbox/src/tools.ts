@@ -344,10 +344,10 @@ const ESCALATION_GUIDELINE =
 /**
  * 会话 temp 根的常驻规则（spec 2026-12-02 §7）。宿主 temp（/tmp、%TEMP%）在受限模式下只读，
  * 模型按习惯写 `/tmp/x` 会被拒——这条规则在决策点之前把落点（$TMPDIR）与被拒后的修法
- * （改用 $TMPDIR 或 mktemp，不是提权）说清楚，省掉一轮 denial → 提权。
+ * （改用 $TMPDIR；macOS 的 bare mktemp 需显式 $TMPDIR 模板，不是提权）说清楚，省掉一轮 denial → 提权。
  */
 export const TEMP_GUIDELINE =
-	"Temp files go under the session temp dir ($TMPDIR; TMP and TEMP point there too) — it is private to this session and stable across calls. The OS temp dir (/tmp, %TEMP%) is read-only in confined modes: a command that hard-codes it is denied, and the fix is $TMPDIR or mktemp, not escalation.";
+	"Temp files go under the session temp dir ($TMPDIR; TMP and TEMP point there too) — it is private to this session and stable across calls. The OS temp dir (/tmp, %TEMP%) is read-only in confined modes: a command that hard-codes it is denied, and the fix is $TMPDIR, not escalation. On macOS, bare mktemp ignores TMPDIR: pass an explicit $TMPDIR/... template.";
 
 /**
  * 常态规则：禁止把"重定向全局缓存/数据目录"当作沙箱绕行（2026-10-14 A-only 决策，spec 见

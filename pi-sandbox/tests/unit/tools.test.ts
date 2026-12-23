@@ -1723,6 +1723,8 @@ describe("session temp wiring", () => {
 			expect(tool.promptGuidelines?.filter((g) => g === TEMP_GUIDELINE)).toHaveLength(1);
 		}
 		expect(TEMP_GUIDELINE).toContain("$TMPDIR");
+		expect(TEMP_GUIDELINE).toContain("mktemp");
+		expect(TEMP_GUIDELINE).toContain("$TMPDIR/");
 		expect(TEMP_GUIDELINE).toContain("not escalation");
 	});
 });
