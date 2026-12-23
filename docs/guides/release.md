@@ -24,10 +24,7 @@ COMMIT=$(git rev-parse HEAD)
 # 3. 推送
 git push origin main
 
-# 4. 等待该 commit 的 Test workflow 成功（失败则先修复，不要创建 release）
-bash scripts/ci/verify-test-run.sh "$COMMIT"
-
-# 5. 创建 GitHub Release（gh 自动创建 tag，无需手动 git tag）
+# 4. 创建 GitHub Release（gh 自动创建 tag，无需手动 git tag）
 gh release create <pkg>-v<新版本号> --target $COMMIT \
   --title "<pkg> v<新版本号>" --notes ""
 ```
@@ -46,17 +43,14 @@ COMMIT=$(git rev-parse HEAD)
 # 2. 推送
 git push origin main
 
-# 3. 等待该 commit 的 Test workflow 成功（失败则先修复，不要创建 release）
-bash scripts/ci/verify-test-run.sh "$COMMIT"
-
-# 4. 创建 GitHub Release（触发发布）
+# 3. 创建 GitHub Release（触发发布）
 gh release create <pkg>-v<新版本号> --target $COMMIT \
   --title "<pkg> v<新版本号>" --notes ""
 ```
 
-创建 Release 后，`.github/workflows/publish.yml` 响应 `release: published` 事件。`publish` 之前有强制的 `verify-test` job：它 checkout tag，按 tag 指向的 commit 等待 `main` 上由 push 触发的 `Test` workflow，要求整体 `conclusion=success`；失败、取消、40 分钟超时，或 10 分钟内找不到 run，都会阻止 `publish`。上面的本地等待步骤调用同一脚本，用于在创建 release/tag 前先发现红灯。若 `verify-test` 已失败，重跑失败的 Test jobs 后可 re-run 发布 workflow 的失败 job；若必须换新 commit 修复，则需先删除该 release/tag 再重建，不要把 tag 移到未通过测试的 commit。
+创建 Release 后，`.github/workflows/publish.yml` 响应 `release: published` 事件。`resolve` 先从 tag 解析 `<pkg>`；`test` 在 Ubuntu、Windows、macOS 上 checkout 该 tag 并运行 `pnpm --filter <pkg> run --if-present test`，三平台全部成功后 `publish` 才会执行。测试失败或取消会阻止发布；没有 `test` script 的 pure skills 包由 `--if-present` 跳过。若 publish 尚未执行，runner/基础设施问题可直接 re-run 失败的 jobs；需要新 commit 修复时，删除旧 release/tag 后用修复后的 commit 重建。
 
-`verify-test` 通过后，由 `pnpm/setup@v3`（`require-lockfile: true`）在装好 pnpm + Node 的同时跑 `pnpm install --frozen-lockfile`，随后执行 `pnpm --filter <pkg> publish --provenance --publish-wait-timeout 600000`（OIDC 认证，无需本地 npm token；`id-token: write` 只授予 publish job）。如有 `prepublishOnly` 脚本会在 publish 前自动执行。新增包必须同时在上面的 tag 匹配分支里加一条 `case`。
+`test` 通过后，`publish` job 由 `pnpm/setup@v3`（`require-lockfile: true`）在装好 pnpm + Node 的同时跑 `pnpm install --frozen-lockfile`，随后执行 `pnpm --filter <pkg> publish --provenance --publish-wait-timeout 600000`（OIDC 认证，无需本地 npm token；`id-token: write` 只授予 publish job）。如有 `prepublishOnly` 脚本会在 publish 前自动执行。新增包必须同时在上面的 tag 匹配分支里加一条 `case`。
 
 若 OIDC 报 `ENEEDAUTH` / `E404`（token exchange 失败）：在 `pnpm/setup` 之后加回 `actions/setup-node@v7`（`node-version: 24` + `registry-url: https://registry.npmjs.org`），再 re-run 同一个 release 事件的 job。**不要**改用 `npm publish` 包目录：LICENSE 与 `catalog:` 替换都只体现在 `pnpm pack` 的产物里。
 

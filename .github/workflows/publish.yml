@@ -8,82 +8,77 @@ permissions:
   contents: read
 
 jobs:
-  verify-test:
+  resolve:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: read
+    outputs:
+      dir: ${{ steps.info.outputs.dir }}
+    steps:
+      - name: Determine package directory
+        id: info
+        run: |
+          TAG="${{ github.event.release.tag_name }}"
+          dir=""
+          case "$TAG" in
+            pi-ask-user-v*) dir=pi-ask-user ;;
+            pi-coding-tools-v*) dir=pi-coding-tools ;;
+            pi-context-insight-v*) dir=pi-context-insight ;;
+            pi-notify-v*) dir=pi-notify ;;
+            pi-sandbox-v*) dir=pi-sandbox ;;
+            pi-sandbox-mxc-v*) dir=pi-sandbox-mxc ;;
+            pi-subagents-v*) dir=pi-subagents ;;
+            pi-todo-v*) dir=pi-todo ;;
+            pi-vision-tools-v*) dir=pi-vision-tools ;;
+            pi-web-tools-v*) dir=pi-web-tools ;;
+            *)
+              echo "::error::release tag 未匹配到包目录：$TAG"
+              exit 1
+              ;;
+          esac
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: resolve
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name }}
-          fetch-depth: 1
-      - name: Wait for the Test workflow on the tagged commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/verify-test-run.sh "$(git rev-parse HEAD)"
+      - uses: pnpm/setup@v3
+        with:
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+      - run: pnpm --filter "${{ needs.resolve.outputs.dir }}" run --if-present test
 
   publish:
-    needs: verify-test
+    needs: [resolve, test]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
       # pnpm 版本取自 package.json 的 packageManager；runtime 让它同时装好 Node。
       # 依据：pnpm 官方 CI 文档明写「no separate actions/setup-node step is needed」；
       # npm 官方 trusted publishing 文档把关键要求定为 `id-token: write`（下面已声明），
-      # registry-url 只是把默认 registry 写进 .npmrc，不是认证前提。
+      # registry-url 只是把默认 registry 写进 runner 临时 .npmrc，不是认证前提。
       # cache: false —— npm 官方对发布构建的要求是 never use caching。
       # require-lockfile: true —— 在 setup 内部跑 `pnpm install --frozen-lockfile`，
-      # 且 lockfile 缺失时在 install 之前就失败，与 test.yml 的闸门同款。
+      # 且 lockfile 缺失时在安装前即失败，与 test.yml 的闸门同款。
       - uses: pnpm/setup@v3
         with:
           runtime: node@24
           cache: false
           require-lockfile: true
 
-      - name: Determine package directory
-        id: info
-        run: |
-          TAG="${{ github.event.release.tag_name }}"
-          case "$TAG" in
-            pi-ask-user-v*)
-              echo "dir=pi-ask-user" >> "$GITHUB_OUTPUT"
-              ;;
-            pi-coding-tools-v*)
-              echo "dir=pi-coding-tools" >> "$GITHUB_OUTPUT"
-              ;;
-            pi-context-insight-v*)
-              echo "dir=pi-context-insight" >> "$GITHUB_OUTPUT"
-              ;;
-            pi-notify-v*)
-              echo "dir=pi-notify" >> "$GITHUB_OUTPUT"
-              ;;
-            pi-sandbox-v*)
-              echo "dir=pi-sandbox" >> "$GITHUB_OUTPUT"
-              ;;
-            pi-sandbox-mxc-v*)
-              echo "dir=pi-sandbox-mxc" >> "$GITHUB_OUTPUT"
-              ;;
-            pi-subagents-v*)
-              echo "dir=pi-subagents" >> "$GITHUB_OUTPUT"
-              ;;
-            pi-todo-v*)
-              echo "dir=pi-todo" >> "$GITHUB_OUTPUT"
-              ;;
-            pi-vision-tools-v*)
-              echo "dir=pi-vision-tools" >> "$GITHUB_OUTPUT"
-              ;;
-            pi-web-tools-v*)
-              echo "dir=pi-web-tools" >> "$GITHUB_OUTPUT"
-              ;;
-          esac
-
       # 发布物检查：消费方发版前先把真实 tarball 装进隔离 agent 目录并用 pi 加载一次。
       # 非消费方的目录会打印 skip 并成功；私有共享包 pi-shared 不参与发布，故不在此列。
-      - run: node scripts/check.ts packed-shared "${{ steps.info.outputs.dir }}"
+      - run: node scripts/check.ts packed-shared "${{ needs.resolve.outputs.dir }}"
 
-      - run: pnpm --filter "${{ steps.info.outputs.dir }}" publish --provenance --no-git-checks --publish-wait-timeout 600000
+      - run: pnpm --filter "${{ needs.resolve.outputs.dir }}" publish --provenance --no-git-checks --publish-wait-timeout 600000
