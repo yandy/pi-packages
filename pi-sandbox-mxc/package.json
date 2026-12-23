@@ -3,7 +3,7 @@
 	"publishConfig": {
 		"access": "public"
 	},
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"description": "pi coding-agent extension: MXC V1 process sandbox for Windows, Linux and macOS — workspace writable, rest read-only, fail-closed",
 	"license": "MIT",
 	"repository": {
