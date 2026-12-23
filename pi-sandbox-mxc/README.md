@@ -66,7 +66,7 @@ Additional limits that must not be read as stronger guarantees:
 
 ## Configuration
 
-The namespace is shared with `pi-sandbox`:
+This package reads the following configuration from `extensionSettings.pi-sandbox`:
 
 ```json
 {
@@ -84,11 +84,11 @@ The namespace is shared with `pi-sandbox`:
 | Field | Default | Semantics |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`, `workspace-write` or `danger-full-access`. Invalid values warn and fall back to the default. |
-| `probeTimeoutMs` | `5000` | Positive finite millisecond limit for host/request probes, shared with `pi-sandbox`. A missing field or JSON `null` silently selects `5000`; every other non-number, non-finite or non-positive value emits a configuration warning and changes only this field to `5000`. The valid `mode` and extra roots are preserved. |
+| `probeTimeoutMs` | `5000` | Positive finite millisecond limit for host/request probes. A missing field or JSON `null` silently selects `5000`; every other non-number, non-finite or non-positive value emits a configuration warning and changes only this field to `5000`. The valid `mode` and extra roots are preserved. |
 | `extraWritableDirs` | `[]` | Existing absolute directories. `~`, `~/` and Windows `~\` expand to the home directory; entries are canonicalized and deduplicated. Missing, relative or non-directory entries warn and are ignored individually. A non-array or non-string array is ignored as a whole. |
 | `mxc` | `{}` | Reserved for MXC-specific settings. It currently has no supported fields, and its contents are not read or validated. |
 
-The top-level `mode`, `probeTimeoutMs`, and `extraWritableDirs` keys are shared with `pi-sandbox`. `runner` is the other package's private group and is ignored here. For project settings, only the shared keys and `mxc` make the namespace applicable: a project layer containing only `runner`, legacy flat runner keys, or other unknown keys is treated as absent and does not trigger project warnings or runner reselection.
+This package independently reads the top-level `mode`, `probeTimeoutMs`, and `extraWritableDirs` keys; `mxc` is its private group. Using the same namespace as another sandbox implementation does not imply shared validation, merging, or fallback behavior. For project settings, only these top-level keys and `mxc` make the namespace applicable: a project layer containing only unrelated private sections, legacy runner keys, or other unknown keys is treated as absent and does not trigger project warnings or runner reselection.
 
 In `workspace-write`, manual extra roots apply to **both** confined shell commands and `write` / `edit`, including on Windows. They never override the project configuration directory protection. A root that contains pi's agent directory, or is contained by it, produces a warning because a confined model might rewrite global settings or extensions; it is retained rather than silently removed.
 

@@ -318,9 +318,9 @@ describe("project presence and workspace cache", () => {
 		expect(warnings).toEqual([]);
 	});
 
-	it("ignores project keys outside the shared fields and this package's mxc section", () => {
+	it("ignores project keys outside this package's top-level and mxc settings", () => {
 		writeProject({
-			runner: { bwrapCommand: ["r"], failureSignatures: ["r: "] },
+			otherPrivate: { bwrapCommand: ["r"], failureSignatures: ["r: "] },
 			runnerCommand: ["old-runner"],
 		});
 		resetSandboxConfigCache();

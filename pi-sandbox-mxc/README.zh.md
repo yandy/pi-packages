@@ -66,7 +66,7 @@ pi install .
 
 ## 配置
 
-与 `pi-sandbox` 共用命名空间：
+本包从 `extensionSettings.pi-sandbox` 读取以下配置：
 
 ```json
 {
@@ -84,11 +84,11 @@ pi install .
 | 字段 | 默认值 | 语义 |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`、`workspace-write` 或 `danger-full-access`。非法值告警并回落默认值。 |
-| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限，与 `pi-sandbox` 共用。字段缺省或 JSON `null` 静默采用 `5000`；其它非数字、非有限数或非正数值发出配置告警并仅把该字段改为 `5000`，保留有效的 `mode` 与 extra roots。 |
+| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限。字段缺省或 JSON `null` 静默采用 `5000`；其它非数字、非有限数或非正数值发出配置告警并仅把该字段改为 `5000`，保留有效的 `mode` 与 extra roots。 |
 | `extraWritableDirs` | `[]` | 已存在的绝对目录。`~`、`~/` 与 Windows `~\` 会展开到用户主目录；条目经 canonical 化和去重。缺失、相对或非目录条目逐项告警并忽略；非数组或含非字符串的数组整体忽略。 |
 | `mxc` | `{}` | MXC 专属设置的保留段；目前没有受支持的字段，其内容不读取也不校验。 |
 
-顶层 `mode`、`probeTimeoutMs`、`extraWritableDirs` 是与 `pi-sandbox` 共享的配置键。`runner` 是另一个包的私有段，本包不读取。项目层只有包含共享键或 `mxc` 时才视为可应用：仅含 `runner`、旧扁平 runner 键或其它未知键的项目层等同于缺席，不会触发项目告警或 runner 重新选型。
+本包独立读取顶层 `mode`、`probeTimeoutMs`、`extraWritableDirs`；`mxc` 是本包私有段。与另一沙箱实现共用命名空间，不代表共享校验、合并或回落逻辑。项目层只有包含这些顶层键或 `mxc` 时才视为可应用：仅含其它私有段、旧 runner 键或未知键的项目层等同于缺席，不会触发项目告警或 runner 重新选型。
 
 `workspace-write` 下，手动 extra roots 对受限 shell 与 `write` / `edit` **都**生效，Windows 也是如此。它们永远不能覆盖项目配置目录保护。若某个根包含 pi 的 agent 目录，或位于 agent 目录之内，会发出告警，因为受限模型可能借此改写全局设置或扩展；该根仍保留，不会被静默删除。
 

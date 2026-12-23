@@ -38,9 +38,9 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 	extraWritableDirs: [],
 };
 
-/** 两包共享的顶层键；`runner` 是 pi-sandbox 私有段。 */
-const SHARED_CONFIG_KEYS = ["mode", "probeTimeoutMs", "extraWritableDirs"] as const;
-const APPLICABLE_PROJECT_KEYS: ReadonlySet<string> = new Set([...SHARED_CONFIG_KEYS, "runner"]);
+/** 本包读取的顶层键；与另一实现仅共用设置命名空间，解析和回落各自独立。 */
+const TOP_LEVEL_CONFIG_KEYS = ["mode", "probeTimeoutMs", "extraWritableDirs"] as const;
+const APPLICABLE_PROJECT_KEYS: ReadonlySet<string> = new Set([...TOP_LEVEL_CONFIG_KEYS, "runner"]);
 
 /** 校验并规范化一份原始命名空间配置；非法即 throw（source 用于报错定位）。 */
 export function validateSandboxConfig(raw: Record<string, unknown>, source: string): SandboxConfig {
@@ -196,7 +196,7 @@ interface ResolvedSandboxSettings {
 }
 
 /**
- * 项目层只由共享键和本包私有 `runner` 段激活。仅含 `mxc`、旧扁平键或其它未知键时，
+ * 项目层只由本包读取的顶层键和私有 `runner` 段激活。仅含其它私有段、旧扁平键或未知键时，
  * 对 pi-sandbox 而言等同于没有可应用的项目配置，不触发选型、缓存或 ignored 告警。
  * 非对象的畸形命名空间仍视为显式存在，交由既有加载/告警路径处理。
  */

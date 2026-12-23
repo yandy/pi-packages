@@ -319,8 +319,8 @@ describe("trusted project settings layer", () => {
 		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(true);
 	});
 
-	it("ignores project keys outside the shared fields and this package's runner section", () => {
-		writeProject({ mxc: { futureSetting: true }, unknown: true });
+	it("ignores project keys outside this package's top-level and runner settings", () => {
+		writeProject({ otherPrivate: { futureSetting: true }, unknown: true });
 		resetSandboxConfigCache();
 		expect(hasProjectSandboxConfig({ cwd: projectDir, projectTrusted: true })).toBe(false);
 
