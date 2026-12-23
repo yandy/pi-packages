@@ -74,9 +74,6 @@ pi install .
     "pi-sandbox": {
       "mode": "workspace-write",
       "probeTimeoutMs": 5000,
-      "mxc": {
-        "probeTimeoutMs": 10000
-      },
       "extraWritableDirs": []
     }
   }
@@ -86,12 +83,8 @@ pi install .
 | 字段 | 默认值 | 语义 |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`、`workspace-write` 或 `danger-full-access`。非法值告警并回落默认值。 |
-| `probeTimeoutMs` | `5000` | host/request probe 的共享回退超时，`pi-sandbox` 也会读取。当生效的 `mxc` 对象没有自己的 `probeTimeoutMs` 时，MXC 使用该值。读取该根值时，字段缺省或 JSON `null` 静默采用 `5000`；其它非数字、非有限数或非正数值发出告警并回退到 `5000`。有效的 `mode` 与 extra roots 会保留。 |
-| `mxc` | 未设置 | MXC 专属设置对象。`null` 或缺省表示不覆盖；非普通对象的 JSON 值（包括数组、字符串、数字和布尔值）会告警并被整体忽略，根 timeout 继续生效。未知键为未来的 MXC 专属项保留，当前忽略且不告警。 |
-| `mxc.probeTimeoutMs` | 未设置；继承 `probeTimeoutMs` | MXC 专属的正数有限毫秒上限。当生效的 `mxc` 对象拥有该 own key 时，它替代 MXC 的根值。显式 JSON `null` 静默采用 `5000`，而不是继承根值；其它非数字、非有限数或非正数值告警并采用 `5000`。只有 timeout 字段受影响。 |
+| `probeTimeoutMs` | `5000` | host/request probe 的正数有限毫秒上限，与 `pi-sandbox` 共用。字段缺省或 JSON `null` 静默采用 `5000`；其它非数字、非有限数或非正数值发出配置告警并仅把该字段改为 `5000`，保留有效的 `mode` 与 extra roots。 |
 | `extraWritableDirs` | `[]` | 已存在的绝对目录。`~`、`~/` 与 Windows `~\` 会展开到用户主目录；条目经 canonical 化和去重。缺失、相对或非目录条目逐项告警并忽略；非数组或含非字符串的数组整体忽略。 |
-
-示例中的嵌套 `mxc.probeTimeoutMs: 10000` 仅对 MXC 覆盖共享根值；删除它即可继承根值。因此 timeout 解析顺序为：有效的嵌套值；嵌套键缺失时的生效根值；显式嵌套 `null` 或非法嵌套值对应的固定 `5000` 默认值。非对象 `mxc` 不会丢弃 `mode`、`extraWritableDirs` 或根 timeout。运行时配置仍是扁平结构，`mxc` 不会作为策略对象暴露。
 
 `workspace-write` 下，手动 extra roots 对受限 shell 与 `write` / `edit` **都**生效，Windows 也是如此。它们永远不能覆盖项目配置目录保护。若某个根包含 pi 的 agent 目录，或位于 agent 目录之内，会发出告警，因为受限模型可能借此改写全局设置或扩展；该根仍保留，不会被静默删除。
 
@@ -107,11 +100,11 @@ Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析
 
 全局配置按扩展实例缓存；项目配置按 canonical cwd、信任状态和后端保护能力缓存。重启 pi 是确保设置变更生效的可靠方式，`/reload` 不保证重建这些缓存。本包不读取旧 `sandbox.json` / `sandbox-writable.json`，也从不写 `settings.json`。
 
-对于已接受的可信项目层，`mxc` 遵循宿主 SettingsManager 与全局设置的常规对象合并规则。若生效的 `mxc` 对象没有自己的 `probeTimeoutMs`（例如项目 `mxc` 只添加未知键），则继承全局嵌套值。若生效的 `mxc` 对象缺省或为 `null`，则使用根回退。项目设置 `mxc: null` 会有意移除全局嵌套对象，而 `mxc: { "probeTimeoutMs": null }` 选择静默的 `5000` 默认值。不受信任或被忽略的项目层不会读取 `mxc`，也不能改变 timeout 或产生嵌套告警。
+顶层 `probeTimeoutMs` 遵循宿主 SettingsManager 的常规全局/项目合并规则。不受信任或被忽略的项目层不能改变 timeout，也不会产生项目字段告警。
 
 项目准入固定采用全局优先：全局 `probeTimeoutMs` 约束用于决定能否接受可信项目层的 host probe。已接受的项目层加载后，若生效的 `probeTimeoutMs` 与全局值不同，扩展会以该有效值和相同的 hooks/platform 再执行一次 host selection，shell 执行与 `/permission` 使用这个最终 verdict；值相同时复用全局优先的 verdict。不支持、不受信任或缺省的项目层不会重新选型。这只是 probe，不是 workload 重试。有效值也会进入 runner policy，因此后续 Windows request probe 仍使用该值；POSIX 没有对应的 request probe。
 
-根 `probeTimeoutMs` 与 `mxc.probeTimeoutMs` 的字段级校验/回落同时适用于全局配置和已接受的项目层，非法 timeout 不会把 `read-only` 放宽为 `workspace-write`。任何剩余的核心配置加载/校验异常都 fail-closed 到 `read-only`，而不是普通的 `workspace-write` 默认值。有效 extra roots 仍作为配置值保留，但在 `read-only` 下不授予写权限。
+`probeTimeoutMs` 的字段级校验/回落同时适用于全局配置和已接受的项目层，非法 timeout 不会把 `read-only` 放宽为 `workspace-write`。任何剩余的核心配置加载/校验异常都 fail-closed 到 `read-only`，而不是普通的 `workspace-write` 默认值。有效 extra roots 仍作为配置值保留，但在 `read-only` 下不授予写权限。
 
 ### 项目配置目录
 

@@ -26,44 +26,6 @@ const INVALID_PROBE_TIMEOUT_JSON = [
 	["Infinity", "1e400"],
 ] as const;
 
-const MERGED_MXC_MATRIX: ReadonlyArray<{
-	name: string;
-	project: Record<string, unknown>;
-	expectedTimeoutMs: number;
-	expectedInvalidMxcWarnings: number;
-}> = [
-	{
-		name: "project has no mxc",
-		project: { mode: "read-only" },
-		expectedTimeoutMs: 2500,
-		expectedInvalidMxcWarnings: 0,
-	},
-	{
-		name: "project mxc has only a future key",
-		project: { mxc: { futureKey: true } },
-		expectedTimeoutMs: 2500,
-		expectedInvalidMxcWarnings: 0,
-	},
-	{
-		name: "project mxc is null",
-		project: { mxc: null },
-		expectedTimeoutMs: 1234,
-		expectedInvalidMxcWarnings: 0,
-	},
-	{
-		name: "project mxc probeTimeoutMs is null",
-		project: { mxc: { probeTimeoutMs: null } },
-		expectedTimeoutMs: 5000,
-		expectedInvalidMxcWarnings: 0,
-	},
-	{
-		name: "project mxc is a string",
-		project: { mxc: "invalid" },
-		expectedTimeoutMs: 1234,
-		expectedInvalidMxcWarnings: 1,
-	},
-];
-
 const globalConfig: SandboxConfig = {
 	...DEFAULT_SANDBOX_CONFIG,
 	mode: "read-only",
@@ -211,8 +173,8 @@ describe("resolveWorkspaceConfig", () => {
 		expect(result.config.probeTimeoutMs).toBe(1);
 	});
 
-	it("returns the effective-timeout selection for a trusted project mxc.probeTimeoutMs override", () => {
-		writeProject({ mode: "workspace-write", mxc: { probeTimeoutMs: 2500 }, extraWritableDirs: [extraDir] });
+	it("returns the effective-timeout selection for a trusted project top-level override", () => {
+		writeProject({ mode: "workspace-write", probeTimeoutMs: 2500, extraWritableDirs: [extraDir] });
 		const probe = vi.fn((backend: Backend, timeoutMs: number) => {
 			expect(backend).toBe("bubblewrap");
 			return { usable: true, detail: `probe ${timeoutMs}` };
@@ -233,8 +195,8 @@ describe("resolveWorkspaceConfig", () => {
 		expect(takeConfigWarnings()).toEqual([]);
 	});
 
-	it("reuses the global verdict when trusted project mxc has no own probeTimeoutMs", () => {
-		writeProject({ mode: "workspace-write", mxc: { futureKey: true } });
+	it("reuses the global verdict when the trusted project omits probeTimeoutMs", () => {
+		writeProject({ mode: "workspace-write" });
 		const selected = { runner: "bubblewrap", enforcement: "partial", detail: "global verdict" } as const;
 		const probe = vi.fn(() => ({ usable: true }));
 		const { hooks } = probedBackendHooks("linux", "bubblewrap", probe);
@@ -246,35 +208,8 @@ describe("resolveWorkspaceConfig", () => {
 		expect(takeConfigWarnings()).toEqual([]);
 	});
 
-	it.each(MERGED_MXC_MATRIX)(
-		"uses the real global/project JSON merge: $name",
-		({ project, expectedTimeoutMs, expectedInvalidMxcWarnings }) => {
-			writeGlobal({ mode: "read-only", probeTimeoutMs: 1234, mxc: { probeTimeoutMs: 2500 } });
-			writeProject(project);
-			// Each table row must validate its own workspace load instead of reusing an earlier cache entry.
-			resetSandboxConfigCache();
-			resetConfigWarningStateForTests();
-
-			const { hooks } = probedBackendHooks("linux", "bubblewrap");
-			const result = resolve({ selected: { runner: "bubblewrap", enforcement: "partial" }, hooks });
-
-			expect(result.projectState).toBe("enabled");
-			expect(result.config.probeTimeoutMs).toBe(expectedTimeoutMs);
-			const warnings = takeConfigWarnings();
-			expect(warnings.filter((message) => message.includes("invalid mxc"))).toHaveLength(
-				expectedInvalidMxcWarnings,
-			);
-			if (expectedInvalidMxcWarnings === 0) {
-				expect(warnings).toEqual([]);
-			} else {
-				expect(warnings).toHaveLength(1);
-				expect(warnings[0]).toMatch(/invalid mxc/u);
-			}
-		},
-	);
-
-	it("does not read or warn about mxc in an untrusted project", () => {
-		writeProject({ mode: "danger-full-access", probeTimeoutMs: 0, mxc: "not-an-object" });
+	it("does not read or warn about an invalid timeout in an untrusted project", () => {
+		writeProject({ mode: "danger-full-access", probeTimeoutMs: 0 });
 		const result = resolve({
 			projectTrusted: false,
 			selected: { runner: "bubblewrap", enforcement: "partial" },
@@ -284,8 +219,8 @@ describe("resolveWorkspaceConfig", () => {
 		expect(takeConfigWarnings()).toEqual([]);
 	});
 
-	it("caches the nested override with the workspace key and warns only once", () => {
-		writeProject({ mode: "read-only", mxc: { probeTimeoutMs: 0 } });
+	it("caches the effective project timeout with the workspace key and warns only once", () => {
+		writeProject({ mode: "read-only", probeTimeoutMs: 0 });
 		const trusted = {
 			cwd: projectDir,
 			projectTrusted: true,
@@ -297,7 +232,7 @@ describe("resolveWorkspaceConfig", () => {
 		const globalSource = `${join(agentDir, "settings.json")}#extensionSettings.pi-sandbox`;
 		const projectSource = `${join(projectDir, CONFIG_DIR_NAME, "settings.json")}#extensionSettings.pi-sandbox`;
 		expect(takeConfigWarnings()).toEqual([
-			`sandbox: invalid probeTimeoutMs in effective merged settings from ${globalSource} and ${projectSource}.mxc.probeTimeoutMs, falling back to 5000`,
+			`sandbox: invalid probeTimeoutMs in effective merged settings from ${globalSource} and ${projectSource}, falling back to 5000`,
 		]);
 
 		const second = getWorkspaceSandboxConfig(trusted);
@@ -317,7 +252,6 @@ describe("resolveWorkspaceConfig", () => {
 		writeProject({
 			mode: "danger-full-access",
 			probeTimeoutMs: 0,
-			mxc: { probeTimeoutMs: 0 },
 			runnerCommand: { malformed: true },
 			extraWritableDirs: [extraDir],
 		});

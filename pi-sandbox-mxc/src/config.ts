@@ -32,29 +32,6 @@ function warnAboutIgnoredRunnerFields(raw: Record<string, unknown>, source: stri
 	);
 }
 
-/** MXC settings are JSON objects; arrays, primitives and class instances are not valid sections. */
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-	const prototype = Object.getPrototypeOf(value);
-	return prototype === Object.prototype || prototype === null;
-}
-
-/** Resolve the optional MXC-only timeout while keeping the shared root value as the fallback. */
-function resolveProbeTimeoutSetting(raw: Record<string, unknown>, source: string): { value: unknown; source: string } {
-	const mxc = raw.mxc;
-	if (mxc === undefined || mxc === null) return { value: raw.probeTimeoutMs, source };
-	if (!isPlainRecord(mxc)) {
-		reportConfigWarning(
-			`sandbox: invalid mxc in ${source}.mxc, ignoring the mxc object; root probeTimeoutMs remains in effect`,
-		);
-		return { value: raw.probeTimeoutMs, source };
-	}
-	if (Object.hasOwn(mxc, "probeTimeoutMs")) {
-		return { value: mxc.probeTimeoutMs, source: `${source}.mxc.probeTimeoutMs` };
-	}
-	return { value: raw.probeTimeoutMs, source };
-}
-
 /** Validate shared core fields. Runner fields are only inspected for presence and never shape-validated. */
 export function validateSandboxConfig(raw: Record<string, unknown>, source: string): SandboxConfig {
 	warnAboutIgnoredRunnerFields(raw, source);
@@ -70,13 +47,13 @@ export function validateSandboxConfig(raw: Record<string, unknown>, source: stri
 	}
 
 	let probeTimeoutMs = DEFAULT_SANDBOX_CONFIG.probeTimeoutMs;
-	const probeTimeout = resolveProbeTimeoutSetting(raw, source);
-	if (probeTimeout.value !== undefined && probeTimeout.value !== null) {
-		if (typeof probeTimeout.value === "number" && Number.isFinite(probeTimeout.value) && probeTimeout.value > 0) {
-			probeTimeoutMs = probeTimeout.value;
+	const rawProbeTimeoutMs = raw.probeTimeoutMs;
+	if (rawProbeTimeoutMs !== undefined && rawProbeTimeoutMs !== null) {
+		if (typeof rawProbeTimeoutMs === "number" && Number.isFinite(rawProbeTimeoutMs) && rawProbeTimeoutMs > 0) {
+			probeTimeoutMs = rawProbeTimeoutMs;
 		} else {
 			reportConfigWarning(
-				`sandbox: invalid probeTimeoutMs in ${probeTimeout.source}, falling back to ${DEFAULT_SANDBOX_CONFIG.probeTimeoutMs}`,
+				`sandbox: invalid probeTimeoutMs in ${source}, falling back to ${DEFAULT_SANDBOX_CONFIG.probeTimeoutMs}`,
 			);
 		}
 	}

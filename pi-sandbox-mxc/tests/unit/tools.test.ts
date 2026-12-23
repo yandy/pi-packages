@@ -331,7 +331,7 @@ describe("runner selection per tool call", () => {
 		writeSettings(join(dir, "agent"), { mode: "read-only", probeTimeoutMs: 1234 });
 		writeSettings(join(workspace, CONFIG_DIR_NAME), {
 			mode: "workspace-write",
-			mxc: { probeTimeoutMs: 2500 },
+			probeTimeoutMs: 2500,
 		});
 		const probe = vi.fn((_backend: Backend, timeoutMs: number) =>
 			timeoutMs === 1234 ? { usable: true } : { usable: false, detail: "effective host probe timed out" },

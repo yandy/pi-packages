@@ -74,9 +74,6 @@ The namespace is shared with `pi-sandbox`:
     "pi-sandbox": {
       "mode": "workspace-write",
       "probeTimeoutMs": 5000,
-      "mxc": {
-        "probeTimeoutMs": 10000
-      },
       "extraWritableDirs": []
     }
   }
@@ -86,12 +83,8 @@ The namespace is shared with `pi-sandbox`:
 | Field | Default | Semantics |
 |---|---:|---|
 | `mode` | `workspace-write` | `read-only`, `workspace-write` or `danger-full-access`. Invalid values warn and fall back to the default. |
-| `probeTimeoutMs` | `5000` | Shared fallback timeout for host/request probes, also read by `pi-sandbox`. MXC uses it when the effective `mxc` object has no own `probeTimeoutMs`. When this root value is consulted, a missing field or JSON `null` silently selects `5000`; every other non-number, non-finite or non-positive value warns and falls back to `5000`. Valid `mode` and extra roots are preserved. |
-| `mxc` | unset | MXC-only settings object. `null` or absence means no override; a non-plain-object JSON value (including arrays, strings, numbers and booleans) warns and is ignored as a whole, leaving the root timeout in effect. Unknown keys are reserved for future MXC-specific settings and are currently ignored without warnings. |
-| `mxc.probeTimeoutMs` | unset; inherits `probeTimeoutMs` | MXC-specific positive finite millisecond limit. When the effective `mxc` object has this own key, it replaces the root value for MXC. An explicit JSON `null` silently selects `5000` instead of inheriting the root; any other non-number, non-finite or non-positive value warns and selects `5000`. Only the timeout field is affected. |
+| `probeTimeoutMs` | `5000` | Positive finite millisecond limit for host/request probes, shared with `pi-sandbox`. A missing field or JSON `null` silently selects `5000`; every other non-number, non-finite or non-positive value emits a configuration warning and changes only this field to `5000`. The valid `mode` and extra roots are preserved. |
 | `extraWritableDirs` | `[]` | Existing absolute directories. `~`, `~/` and Windows `~\` expand to the home directory; entries are canonicalized and deduplicated. Missing, relative or non-directory entries warn and are ignored individually. A non-array or non-string array is ignored as a whole. |
-
-The example's nested `mxc.probeTimeoutMs: 10000` overrides the shared root value for MXC only; omit it to inherit the root. Timeout resolution is therefore: a valid nested value; the effective root value when the nested key is absent; and the fixed `5000` default for an explicit nested `null` or an invalid nested value. A non-object `mxc` cannot hide or discard `mode`, `extraWritableDirs` or the root timeout. The runtime config stays flat; `mxc` is not exposed as a policy object.
 
 In `workspace-write`, manual extra roots apply to **both** confined shell commands and `write` / `edit`, including on Windows. They never override the project configuration directory protection. A root that contains pi's agent directory, or is contained by it, produces a warning because a confined model might rewrite global settings or extensions; it is retained rather than silently removed.
 
@@ -107,11 +100,11 @@ Global settings are read through the host `SettingsManager.getGlobalSettings()` 
 
 Global configuration is cached for the extension instance; project configuration is cached by canonical cwd, trust state and backend-protection capability. Restarting pi is the guaranteed way to pick up settings changes; `/reload` is not guaranteed to rebuild these caches. The legacy `sandbox.json` / `sandbox-writable.json` files are not read, and this package never writes `settings.json`.
 
-For an accepted trusted project layer, `mxc` follows the host settings manager's normal object merge with global settings. If the effective `mxc` object has no own `probeTimeoutMs` (for example, a project `mxc` that only adds unknown keys), the global nested value is inherited. If the effective `mxc` object is absent or `null`, the root fallback applies. A project `mxc: null` deliberately removes the global nested object, while `mxc: { "probeTimeoutMs": null }` selects the silent `5000` default. An untrusted or ignored project layer is not read for `mxc` and cannot change the timeout or emit nested warnings.
+The top-level `probeTimeoutMs` follows the host settings manager's normal global/project merge. An untrusted or ignored project layer cannot change the timeout or emit project-field warnings.
 
 Project admission is deliberately global-first: the global `probeTimeoutMs` bounds the host probe that decides whether a trusted project layer can be accepted. After an accepted project layer is loaded, an effective `probeTimeoutMs` different from the global value causes one additional host selection with the effective value and the same hooks/platform; shell execution and `/permission` use that final verdict. Equal values reuse the global-first verdict, while unsupported, untrusted and absent project layers do not reselect. This is a probe-only step, not a workload retry. The effective value also reaches the runner policy, so the later Windows request probe still uses it; POSIX has no corresponding request probe.
 
-Field-scoped root and `mxc.probeTimeoutMs` validation applies equally to global settings and an accepted project layer, so an invalid timeout cannot widen `read-only` to `workspace-write`. Any remaining unexpected core loading/validation exception fails closed to `read-only`, not the ordinary `workspace-write` default. Valid extra roots remain attached as configuration values but grant no writes in `read-only`.
+Field-scoped `probeTimeoutMs` validation applies equally to global settings and an accepted project layer, so an invalid timeout cannot widen `read-only` to `workspace-write`. Any remaining unexpected core loading/validation exception fails closed to `read-only`, not the ordinary `workspace-write` default. Valid extra roots remain attached as configuration values but grant no writes in `read-only`.
 
 ### Project configuration directory
 

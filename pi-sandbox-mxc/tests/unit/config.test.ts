@@ -269,123 +269,21 @@ describe("field validation and fail-safe loading", () => {
 	});
 });
 
-describe("mxc probeTimeoutMs override", () => {
-	it("uses mxc.probeTimeoutMs as the flat effective value without exposing mxc", () => {
+describe("top-level probeTimeoutMs", () => {
+	it("ignores mxc.probeTimeoutMs and keeps the shared top-level value", () => {
 		writeGlobal({
 			mode: "read-only",
 			probeTimeoutMs: 1000,
-			mxc: { probeTimeoutMs: 2500, futureKey: { enabled: true } },
+			mxc: { probeTimeoutMs: 2500 },
 		});
 		expect(loadSandboxConfig()).toEqual({
 			mode: "read-only",
-			probeTimeoutMs: 2500,
+			probeTimeoutMs: 1000,
 			extraWritableDirs: [],
 		});
 		expect(warnings).toEqual([]);
 	});
-
-	it.each([
-		["mxc absent", undefined],
-		["mxc null", null],
-		["empty mxc", {}],
-		["unknown mxc keys only", { futureKey: true }],
-	] as const)("falls back to the root probeTimeoutMs when %s", (_label, mxc) => {
-		const section: Record<string, unknown> = { mode: "read-only", probeTimeoutMs: 1000 };
-		if (mxc !== undefined) section.mxc = mxc;
-		writeGlobal(section);
-		expect(loadSandboxConfig().probeTimeoutMs).toBe(1000);
-		expect(warnings).toEqual([]);
-	});
-
-	it("treats an explicit null nested probeTimeoutMs as the silent default instead of the root value", () => {
-		writeGlobal({ probeTimeoutMs: 1000, mxc: { probeTimeoutMs: null } });
-		expect(loadSandboxConfig().probeTimeoutMs).toBe(5000);
-		expect(warnings).toEqual([]);
-	});
-
-	it.each(["0", "-1", '"100"', "1e400"])(
-		"warns and uses 5000 for invalid nested probeTimeoutMs %s while retaining mode and roots",
-		(literal) => {
-			const extra = join(dir, "mxc-invalid-extra");
-			mkdirSync(extra);
-			writeSettingsRoot(
-				`{"extensionSettings":{"pi-sandbox":{"mode":"read-only","probeTimeoutMs":1000,"extraWritableDirs":[${JSON.stringify(extra)}],"mxc":{"probeTimeoutMs":${literal},"futureKey":true}}}}`,
-			);
-			expect(getSandboxConfig()).toEqual({
-				mode: "read-only",
-				probeTimeoutMs: 5000,
-				extraWritableDirs: [realpathSync.native(extra)],
-			});
-			expect(warnings).toHaveLength(1);
-			expect(warned()).toMatch(
-				/invalid probeTimeoutMs in .*\.mxc\.probeTimeoutMs, falling back to 5000/u,
-			);
-			expect(warned()).not.toMatch(/falling back to defaults/u);
-		},
-	);
-
-	it.each([
-		["zero", 0],
-		["negative", -1],
-		["NaN", Number.NaN],
-		["Infinity", Number.POSITIVE_INFINITY],
-		["string", "100"],
-		["boolean", true],
-		["object", {}],
-		["array", []],
-	] as const)(
-		"rejects invalid nested probeTimeoutMs %s without changing other validated fields",
-		(_label, probeTimeoutMs) => {
-			expect(
-				validateSandboxConfig(
-					{ mode: "read-only", probeTimeoutMs: 1000, mxc: { probeTimeoutMs } },
-					"test",
-				),
-			).toEqual({
-				mode: "read-only",
-				probeTimeoutMs: 5000,
-				extraWritableDirs: [],
-			});
-			expect(warnings).toHaveLength(1);
-		},
-	);
-
-	it.each([
-		["array", [2500]],
-		["string", "2500"],
-		["number", 2500],
-		["boolean", true],
-	] as const)(
-		"warns and ignores a non-object mxc value (%s), retaining the root timeout and other fields",
-		(_label, mxc) => {
-			const extra = join(dir, "mxc-invalid-object-extra");
-			mkdirSync(extra);
-			writeGlobal({
-				mode: "read-only",
-				probeTimeoutMs: 1000,
-				extraWritableDirs: [extra],
-				mxc,
-			});
-			expect(loadSandboxConfig()).toEqual({
-				mode: "read-only",
-				probeTimeoutMs: 1000,
-				extraWritableDirs: [realpathSync.native(extra)],
-			});
-			expect(warnings).toHaveLength(1);
-			expect(warned()).toMatch(/invalid mxc/u);
-			expect(warned()).toMatch(/ignoring the mxc object/u);
-		},
-	);
-
-	it("appends .mxc.probeTimeoutMs to the warning source for nested values", () => {
-		const source = "/agent/settings.json#extensionSettings.pi-sandbox";
-		validateSandboxConfig({ mxc: { probeTimeoutMs: 0 } }, source);
-		expect(warnings).toEqual([
-			`sandbox: invalid probeTimeoutMs in ${source}.mxc.probeTimeoutMs, falling back to 5000`,
-		]);
-	});
 });
-
 describe("extraWritableDirs", () => {
 	it("canonicalizes and deduplicates existing directories in order", () => {
 		const a = join(dir, "extra-a");
