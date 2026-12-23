@@ -6,19 +6,26 @@ on:
   pull_request:
     branches: [main]
 
+defaults:
+  run:
+    # 三个 runner 都有 bash，全量与单包目标可以共用同一段命令。
+    shell: bash
+
 jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      packages: ${{ steps.filter-packages.outputs.packages }}
-      has_root: ${{ steps.filter.outputs.root }}
+      # "." 表示根 package（其脚本递归全仓）；否则是变更的包名。
+      targets: ${{ steps.set-targets.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
         id: filter
         with:
+          list-files: json
           filters: |
             root:
+              - ".github/workflows/test.yml"
               - "package.json"
               - "pnpm-lock.yaml"
               - "pnpm-workspace.yaml"
@@ -28,73 +35,50 @@ jobs:
               - "LICENSE"
               - "scripts/**"
               - "pi-shared/**"
-            pi-ask-user:
-              - "pi-ask-user/**"
-            pi-coding-tools:
-              - "pi-coding-tools/**"
-            pi-context-insight:
-              - "pi-context-insight/**"
-            pi-notify:
-              - "pi-notify/**"
-            pi-sandbox:
-              - "pi-sandbox/**"
-            pi-sandbox-mxc:
-              - "pi-sandbox-mxc/**"
-            pi-shared:
-              - "pi-shared/**"
-            pi-subagents:
-              - "pi-subagents/**"
-            pi-todo:
-              - "pi-todo/**"
-            pi-vision-tools:
-              - "pi-vision-tools/**"
-            pi-web-tools:
-              - "pi-web-tools/**"
-      - id: filter-packages
-        run: echo "packages=$(echo '${{ steps.filter.outputs.changes }}' | jq -c 'map(select(. != "root"))')" >> "$GITHUB_OUTPUT"
+            packages:
+              - "pi-*/**"
+      - id: set-targets
+        env:
+          ROOT_CHANGED: ${{ steps.filter.outputs.root }}
+          PACKAGE_FILES: ${{ steps.filter.outputs.packages_files }}
+        run: |
+          if [ "$ROOT_CHANGED" = "true" ]; then
+            echo 'targets=["."]' >> "$GITHUB_OUTPUT"
+          else
+            targets=$(printf '%s' "${PACKAGE_FILES:-[]}" | jq -c '(. // []) | map(split("/")[0]) | unique')
+            echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          fi
 
-  test-full:
+  checks:
     needs: changes
-    if: needs.changes.outputs.has_root == 'true'
+    if: needs.changes.outputs.targets != '[]' && needs.changes.outputs.targets != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # require-lockfile 等价于 --frozen-lockfile，lockfile 缺失时直接失败。
+      - uses: pnpm/setup@v3
+        with:
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+      - run: |
+          pnpm run check:dev-deps
+          pnpm run check:host-deps
+          pnpm run check:license
+          pnpm run check:shared-deps
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.targets != '[]' && needs.changes.outputs.targets != ''
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+        target: ${{ fromJson(needs.changes.outputs.targets) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      # pnpm/setup 一步装好 pnpm 与 Node，并自动跑 pnpm install（require-lockfile
-      # 让它等价于 --frozen-lockfile，且 lockfile 缺失时直接失败，不会悄悄生成一个）。
-      - uses: pnpm/setup@v3
-        with:
-          runtime: node@24
-          cache: true
-          require-lockfile: true
-      - run: pnpm run check:dev-deps
-        if: runner.os == 'Linux'
-      - run: pnpm run check:host-deps
-        if: runner.os == 'Linux'
-      - run: pnpm run check:license
-        if: runner.os == 'Linux'
-      - run: pnpm run check:shared-deps
-        if: runner.os == 'Linux'
-      - run: pnpm run typecheck && pnpm run lint && pnpm test
-        if: runner.os == 'Linux'
-      - run: pnpm test
-        if: runner.os != 'Linux'
-      # 真实 tarball 验收：workspace 链接会掩盖缺 bundleDependencies 的坏包，只在 Linux 跑。
-      - run: pnpm run check:packed-shared
-        if: runner.os == 'Linux'
-
-  test-packages:
-    needs: changes
-    if: needs.changes.outputs.has_root != 'true' && needs.changes.outputs.packages != '[]' && needs.changes.outputs.packages != ''
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        package: ${{ fromJson(needs.changes.outputs.packages) }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/setup@v3
@@ -102,21 +86,17 @@ jobs:
           runtime: node@24
           cache: true
           require-lockfile: true
-      - run: pnpm run check:dev-deps
+      - name: Typecheck and lint
         if: runner.os == 'Linux'
-      - run: pnpm run check:host-deps
+        run: |
+          pnpm --filter "$TARGET" run typecheck
+          pnpm --filter "$TARGET" run lint
+      - name: Test
+        run: pnpm --filter "$TARGET" run test
+      # workspace 链接会掩盖缺 bundleDependencies 的坏包；只在 Linux 验收。
+      - name: Check packed shared dependencies
         if: runner.os == 'Linux'
-      - run: pnpm run check:license
-        if: runner.os == 'Linux'
-      - run: pnpm run check:shared-deps
-        if: runner.os == 'Linux'
-      - run: |
-          pnpm --filter "${{ matrix.package }}" run typecheck
-          pnpm --filter "${{ matrix.package }}" run lint
-          pnpm --filter "${{ matrix.package }}" run test
-        if: runner.os == 'Linux'
-      - run: pnpm --filter "${{ matrix.package }}" run test
-        if: runner.os != 'Linux'
-      # 非消费方的目录会打印 skip 并成功；消费方必须真实打包、安装并加载到目标命令。
-      - run: node scripts/check.ts packed-shared "${{ matrix.package }}"
-        if: runner.os == 'Linux'
+        run: |
+          args=(packed-shared)
+          if [ "$TARGET" != "." ]; then args+=("$TARGET"); fi
+          node scripts/check.ts "${args[@]}"
