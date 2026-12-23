@@ -6,11 +6,30 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
+  verify-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 1
+      - name: Wait for the Test workflow on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/verify-test-run.sh "$(git rev-parse HEAD)"
+
+  publish:
+    needs: verify-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
       # pnpm 版本取自 package.json 的 packageManager；runtime 让它同时装好 Node。
