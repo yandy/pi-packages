@@ -83,7 +83,7 @@ export function escalationHintMarker(subject: "command" | "operation", tempRoot:
 
 /** 项目配置目录位于可写 workspace 内但仍被保护；不能给出通用 writable-root 建议。 */
 export function protectedPathHintMarker(subject: "command" | "operation" = "operation"): string {
-	return `[sandbox: escalation available — this is pi's project configuration directory, which stays read-only in workspace-write even through extra writable roots; retry this exact ${subject} once with sandbox_permissions (danger-full-access) + justification; the approval prompt asks the user]`;
+	return `[sandbox: escalation available — this is pi's project configuration directory. In workspace-write, confined shell reads may be denied or appear empty or hidden, and the write/edit fence always denies writes there even through extra writable roots. Use the built-in \`read\` tool to inspect a single file; if the shell must read this directory, escalate to danger-full-access. Retry this exact ${subject} once with sandbox_permissions (danger-full-access) + justification; the approval prompt asks the user]`;
 }
 
 /** A grant applies only to the call that requested it. */

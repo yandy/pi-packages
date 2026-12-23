@@ -45,9 +45,22 @@ export interface ContainerRequestInput extends RunnerPolicy {
 
 export type SandboxEnforcement = "full" | "partial";
 
+/** Bounded host diagnostics shared by successful and unavailable probe results. */
+export interface BackendProbeResult {
+	readonly enforcement: SandboxEnforcement | "unusable";
+	readonly detail?: string;
+	readonly warnings?: readonly string[];
+}
+
 /** A single host has exactly one MXC candidate; there is no alternate runner. */
 export type SelectedRunner =
-	{ readonly runner: Backend; readonly enforcement: SandboxEnforcement } | { readonly runner: "unavailable" };
+	| {
+			readonly runner: Backend;
+			readonly enforcement: SandboxEnforcement;
+			readonly detail?: string;
+			readonly warnings?: readonly string[];
+	  }
+	| { readonly runner: "unavailable"; readonly detail?: string; readonly warnings?: readonly string[] };
 
 export interface ExtraRootCapability {
 	readonly configuredDirs: boolean;
@@ -63,6 +76,7 @@ export interface RunnerFailureRule {
 export interface MxcProbeVerdict {
 	readonly usable: boolean;
 	readonly detail?: string;
+	readonly warnings?: readonly string[];
 }
 
 export interface MxcNodeRuntimeVersionFacts {
@@ -98,5 +112,5 @@ export interface PlatformBackend {
 	readonly failureRules: readonly RunnerFailureRule[];
 	readonly discoversGpuDevices: boolean;
 	prepare(hooks: BackendHooks): BackendPreparation;
-	probe(hooks: BackendHooks, timeoutMs: number): SandboxEnforcement | "unusable";
+	probe(hooks: BackendHooks, timeoutMs: number): BackendProbeResult;
 }

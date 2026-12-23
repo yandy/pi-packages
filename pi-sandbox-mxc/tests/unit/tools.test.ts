@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Backend } from "../../src/backends";
 import { DEFAULT_SANDBOX_CONFIG, resetSandboxConfigCache } from "../../src/config";
 import * as fence from "../../src/fence";
 import { hostFor } from "../../src/host";
@@ -295,13 +296,13 @@ describe("file fences and per-call workspace spelling", () => {
 	});
 });
 
-describe("one runner verdict per tool call", () => {
+describe("runner selection per tool call", () => {
 	function writeSettings(root: string, section: Record<string, unknown>): void {
 		mkdirSync(root, { recursive: true });
 		writeFileSync(join(root, "settings.json"), JSON.stringify({ extensionSettings: { "pi-sandbox": section } }));
 	}
 
-	it("reuses workspace governance's global-first selection when project config enables confinement", async () => {
+	it("reselects with the effective project timeout and passes it through createSandboxTools to confine", async () => {
 		writeSettings(join(dir, "agent"), { mode: "danger-full-access", probeTimeoutMs: 1234 });
 		writeSettings(join(workspace, CONFIG_DIR_NAME), { mode: "workspace-write", probeTimeoutMs: 1 });
 		const probe = vi.fn(() => ({ usable: true }));
@@ -309,7 +310,7 @@ describe("one runner verdict per tool call", () => {
 		deps.hooks = { ...deps.hooks, platform: "linux", runtimeVersions: { node: "26.8.0" }, probe };
 		const { bash } = createSandboxTools(deps);
 		const pending = bash.execute(
-			"b-one-probe",
+			"b-effective-probe",
 			{ command: "printf governed" },
 			undefined,
 			undefined,
@@ -318,8 +319,39 @@ describe("one runner verdict per tool call", () => {
 		await vi.waitFor(() => expect(spawnFn).toHaveBeenCalledOnce());
 		child.emit("close", 0);
 		await pending;
-		expect(probe).toHaveBeenCalledTimes(1);
-		expect(probe).toHaveBeenCalledExactlyOnceWith("bubblewrap", 1234);
+		expect(probe).toHaveBeenCalledTimes(2);
+		expect(probe).toHaveBeenNthCalledWith(1, "bubblewrap", 1234);
+		expect(probe).toHaveBeenNthCalledWith(2, "bubblewrap", 1);
+		const [, args] = spawnFn.mock.calls[0] as [string, string[]];
+		const timeoutIndex = args.indexOf("--probe-timeout");
+		expect(args.slice(timeoutIndex, timeoutIndex + 2)).toEqual(["--probe-timeout", "1"]);
+	});
+
+	it("uses the effective-timeout verdict to fail closed before execution", async () => {
+		writeSettings(join(dir, "agent"), { mode: "read-only", probeTimeoutMs: 1234 });
+		writeSettings(join(workspace, CONFIG_DIR_NAME), {
+			mode: "workspace-write",
+			probeTimeoutMs: 2500,
+		});
+		const probe = vi.fn((_backend: Backend, timeoutMs: number) =>
+			timeoutMs === 1234 ? { usable: true } : { usable: false, detail: "effective host probe timed out" },
+		);
+		const { deps, spawnFn } = makeDeps({ getConfig: undefined, selected: undefined });
+		deps.hooks = { ...deps.hooks, platform: "linux", runtimeVersions: { node: "26.8.0" }, probe };
+		const { bash } = createSandboxTools(deps);
+		await expect(
+			bash.execute(
+				"b-effective-unavailable",
+				{ command: "printf no" },
+				undefined,
+				undefined,
+				toolCtx({ isProjectTrusted: () => true }),
+			),
+		).rejects.toThrow(/effective host probe timed out/u);
+		expect(probe).toHaveBeenCalledTimes(2);
+		expect(probe).toHaveBeenNthCalledWith(1, "bubblewrap", 1234);
+		expect(probe).toHaveBeenNthCalledWith(2, "bubblewrap", 2500);
+		expect(spawnFn).not.toHaveBeenCalled();
 	});
 
 	it("keeps an unavailable governed backend fail-closed with one probe and no spawn", async () => {

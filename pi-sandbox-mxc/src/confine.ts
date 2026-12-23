@@ -21,17 +21,20 @@ export interface ConfinedArgv {
 	runnerFailureRules: readonly RunnerFailureRule[];
 }
 
-export type RunnerFailurePhase = "startup" | "result-unknown";
+export type RunnerFailurePhase = "host" | "startup" | "result-unknown";
 
 /** A confined command cannot be started reliably, or its admitted result cannot be obtained. */
 export class SandboxUnavailableError extends Error {
 	constructor(mode: ConfinedSandboxMode, detail?: string, phase: RunnerFailurePhase = "startup") {
-		const message =
-			detail === undefined
-				? `SANDBOX_UNAVAILABLE (${mode}): no usable MXC sandbox runner on this host; the command was NOT executed. Install or repair @microsoft/mxc-sdk@1.2.0 and verify MXC host/runtime availability, or set mode "danger-full-access" explicitly to run unsandboxed.`
-				: phase === "result-unknown"
-					? `SANDBOX_UNAVAILABLE (${mode}): the MXC helper could not obtain the terminal result after workload admission; the command may have run and its terminal result is unknown: ${detail}`
-					: `SANDBOX_UNAVAILABLE (${mode}): the MXC helper failed before confirming workload startup; the command was not reliably started: ${detail}`;
+		let message: string;
+		if (phase === "result-unknown" && detail !== undefined) {
+			message = `SANDBOX_UNAVAILABLE (${mode}): the MXC helper could not obtain the terminal result after workload admission; the command may have run and its terminal result is unknown: ${detail}`;
+		} else if (phase === "startup" && detail !== undefined) {
+			message = `SANDBOX_UNAVAILABLE (${mode}): the MXC helper failed before confirming workload startup; the command was not reliably started: ${detail}`;
+		} else {
+			const reason = phase === "host" && detail !== undefined ? `: ${detail}` : "";
+			message = `SANDBOX_UNAVAILABLE (${mode}): no usable MXC sandbox runner on this host${reason}; the command was NOT executed. Install or repair @microsoft/mxc-sdk@1.2.0 and verify MXC host/runtime availability, or set mode "danger-full-access" explicitly to run unsandboxed.`;
+		}
 		super(message);
 		this.name = "SandboxUnavailableError";
 	}
@@ -82,10 +85,12 @@ export function confine(
 	};
 	const hooks = opts.hooks ?? {};
 	const selected = opts.selected ?? selectRunner(policy.probeTimeoutMs, hooks);
-	if (selected.runner === "unavailable") throw new SandboxUnavailableError(mode);
+	if (selected.runner === "unavailable") {
+		throw new SandboxUnavailableError(mode, selected.detail, "host");
+	}
 	const backend = backendFor(selected.runner);
 	const prepared = backend.prepare(hooks);
-	if (!prepared.ok) throw new SandboxUnavailableError(mode, prepared.detail);
+	if (!prepared.ok) throw new SandboxUnavailableError(mode, prepared.detail, "host");
 	let prefix: string[];
 	try {
 		prefix = prepared.argvPrefix(policy);

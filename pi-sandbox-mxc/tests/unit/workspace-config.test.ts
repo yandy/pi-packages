@@ -155,20 +155,97 @@ describe("resolveWorkspaceConfig", () => {
 		expect(result.config.extraWritableDirs).toEqual([realpathSync.native(extraDir)]);
 	});
 
-	it("selects with the global probe timeout before applying any project values", () => {
+	it("selects globally for admission, then reselects with a changed effective project timeout", () => {
 		writeProject({ mode: "workspace-write", probeTimeoutMs: 1 });
 		const probe = vi.fn((backend: Backend, timeoutMs: number) => {
 			expect(backend).toBe("bubblewrap");
-			expect(timeoutMs).toBe(1234);
-			return { usable: true };
+			return { usable: true, detail: `probe ${timeoutMs}` };
 		});
 		const { hooks } = probedBackendHooks("linux", "bubblewrap", probe);
 		const result = resolve({ hooks });
-		expect(probe).toHaveBeenCalledExactlyOnceWith("bubblewrap", 1234);
+		expect(probe).toHaveBeenCalledTimes(2);
+		expect(probe).toHaveBeenNthCalledWith(1, "bubblewrap", 1234);
+		expect(probe).toHaveBeenNthCalledWith(2, "bubblewrap", 1);
 		expect(result.projectState).toBe("enabled");
 		expect(result.runnerKind).toBe("bubblewrap");
+		expect(result.selected).toEqual({ runner: "bubblewrap", enforcement: "partial", detail: "probe 1" });
 		expect(result.config.mode).toBe("workspace-write");
 		expect(result.config.probeTimeoutMs).toBe(1);
+	});
+
+	it("returns the effective-timeout selection for a trusted project top-level override", () => {
+		writeProject({ mode: "workspace-write", probeTimeoutMs: 2500, extraWritableDirs: [extraDir] });
+		const probe = vi.fn((backend: Backend, timeoutMs: number) => {
+			expect(backend).toBe("bubblewrap");
+			return { usable: true, detail: `probe ${timeoutMs}` };
+		});
+		const { hooks } = probedBackendHooks("linux", "bubblewrap", probe);
+		const result = resolve({ hooks });
+		expect(probe).toHaveBeenCalledTimes(2);
+		expect(probe).toHaveBeenNthCalledWith(1, "bubblewrap", 1234);
+		expect(probe).toHaveBeenNthCalledWith(2, "bubblewrap", 2500);
+		expect(result.projectState).toBe("enabled");
+		expect(result.selected).toEqual({ runner: "bubblewrap", enforcement: "partial", detail: "probe 2500" });
+		expect(result.config).toEqual({
+			mode: "workspace-write",
+			probeTimeoutMs: 2500,
+			extraWritableDirs: [realpathSync.native(extraDir)],
+		});
+		expect(result.config).not.toHaveProperty("mxc");
+		expect(takeConfigWarnings()).toEqual([]);
+	});
+
+	it("reuses the global verdict when the trusted project omits probeTimeoutMs", () => {
+		writeProject({ mode: "workspace-write" });
+		const selected = { runner: "bubblewrap", enforcement: "partial", detail: "global verdict" } as const;
+		const probe = vi.fn(() => ({ usable: true }));
+		const { hooks } = probedBackendHooks("linux", "bubblewrap", probe);
+		const result = resolve({ selected, hooks });
+		expect(result.projectState).toBe("enabled");
+		expect(result.config.probeTimeoutMs).toBe(1234);
+		expect(result.selected).toBe(selected);
+		expect(probe).not.toHaveBeenCalled();
+		expect(takeConfigWarnings()).toEqual([]);
+	});
+
+	it("does not read or warn about an invalid timeout in an untrusted project", () => {
+		writeProject({ mode: "danger-full-access", probeTimeoutMs: 0 });
+		const result = resolve({
+			projectTrusted: false,
+			selected: { runner: "bubblewrap", enforcement: "partial" },
+		});
+		expect(result.projectState).toBe("untrusted");
+		expect(result.config).toBe(globalConfig);
+		expect(takeConfigWarnings()).toEqual([]);
+	});
+
+	it("caches the effective project timeout with the workspace key and warns only once", () => {
+		writeProject({ mode: "read-only", probeTimeoutMs: 0 });
+		const trusted = {
+			cwd: projectDir,
+			projectTrusted: true,
+			projectLayerAllowed: true,
+			platform: "linux",
+		} as const;
+		const first = getWorkspaceSandboxConfig(trusted);
+		expect(first.probeTimeoutMs).toBe(5000);
+		const globalSource = `${join(agentDir, "settings.json")}#extensionSettings.pi-sandbox`;
+		const projectSource = `${join(projectDir, CONFIG_DIR_NAME, "settings.json")}#extensionSettings.pi-sandbox`;
+		expect(takeConfigWarnings()).toEqual([
+			`sandbox: invalid probeTimeoutMs in effective merged settings from ${globalSource} and ${projectSource}, falling back to 5000`,
+		]);
+
+		const second = getWorkspaceSandboxConfig(trusted);
+		expect(second).toBe(first);
+		expect(takeConfigWarnings()).toEqual([]);
+
+		const untrusted = getWorkspaceSandboxConfig({
+			...trusted,
+			projectTrusted: false,
+			projectLayerAllowed: false,
+		});
+		expect(untrusted.probeTimeoutMs).toBe(1234);
+		expect(takeConfigWarnings()).toEqual([]);
 	});
 
 	it("marks an unavailable selection unsupported and ignores the entire project namespace", () => {
@@ -220,9 +297,11 @@ describe("resolveWorkspaceConfig", () => {
 		(_label, probeTimeoutMs) => {
 			writeGlobal({ mode: "workspace-write", probeTimeoutMs: 1234 });
 			writeProjectProbeLiteral(probeTimeoutMs);
+			const { hooks } = probedBackendHooks("linux", "bubblewrap");
 			const result = resolve({
 				selected: { runner: "bubblewrap", enforcement: "partial" },
 				globalConfig: { ...DEFAULT_SANDBOX_CONFIG, probeTimeoutMs: 1234 },
+				hooks,
 			});
 			expect(result.projectState).toBe("enabled");
 			expect(result.config).toEqual({
@@ -260,7 +339,9 @@ describe("resolveWorkspaceConfig", () => {
 		const { hooks, probe } = probedBackendHooks("linux", "bubblewrap", vi.fn(() => ({ usable: true })));
 		const result = resolve({ globalConfig: loadedGlobal, hooks: { ...hooks, spawnSync: spawnSync as never } });
 
-		expect(probe).toHaveBeenCalledExactlyOnceWith("bubblewrap", 1234);
+		expect(probe).toHaveBeenCalledTimes(2);
+		expect(probe).toHaveBeenNthCalledWith(1, "bubblewrap", 1234);
+		expect(probe).toHaveBeenNthCalledWith(2, "bubblewrap", 1);
 		expect(result.runnerKind).toBe("bubblewrap");
 		expect(result.runnerKind).not.toBe("custom");
 		expect(result.config).not.toHaveProperty("runnerCommand");

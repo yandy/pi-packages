@@ -30,9 +30,14 @@ export function selectRunner(probeTimeoutMs: number, hooks: BackendHooks = {}): 
 	const chain = chainFor(platform);
 	if (chain.length !== 1) return { runner: "unavailable" };
 	const backend = chain[0];
-	if (!backend.prepare(hooks).ok) return { runner: "unavailable" };
-	const enforcement = backend.probe(hooks, probeTimeoutMs);
-	return enforcement === "unusable"
-		? { runner: "unavailable" }
-		: { runner: backend.kind, enforcement };
+	const preparation = backend.prepare(hooks);
+	if (!preparation.ok) return { runner: "unavailable", detail: preparation.detail };
+	const result = backend.probe(hooks, probeTimeoutMs);
+	const diagnostics = {
+		...(result.detail === undefined ? {} : { detail: result.detail }),
+		...(result.warnings === undefined || result.warnings.length === 0 ? {} : { warnings: result.warnings }),
+	};
+	return result.enforcement === "unusable"
+		? { runner: "unavailable", ...diagnostics }
+		: { runner: backend.kind, enforcement: result.enforcement, ...diagnostics };
 }

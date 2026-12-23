@@ -124,14 +124,15 @@ export function createPermissionStatusDescriber(
 	return (cwd, sessionId, statusCtx = {}) => {
 		const effectiveCwd = cwd || deps.fallbackCwd;
 		const globalConfig = getGlobalConfig();
-		const selected = selectBackend(globalConfig.probeTimeoutMs, { platform: host.platform });
+		const globalSelected = selectBackend(globalConfig.probeTimeoutMs, { platform: host.platform });
 		const resolution = resolveConfig({
 			cwd: effectiveCwd,
 			projectTrusted: readProjectTrusted(statusCtx),
 			platform: host.platform,
 			globalConfig,
-			selected,
+			selected: globalSelected,
 		});
+		const selected = resolution.selected ?? globalSelected;
 		const config = resolution.config;
 		const effective = deps.state.override ?? config.mode;
 		const source = deps.state.override !== null ? "/permission override" : "config default";
@@ -161,15 +162,19 @@ export function createPermissionStatusDescriber(
 			effective === "danger-full-access"
 				? "inactive (danger-full-access)"
 				: effective === "read-only"
-					? "inactive (read-only denies all writes)"
+					? "no separate deny rule; all writes are still denied"
 					: shellSupported
-						? `read-only in confined shell (${selected.runner})`
+						? `blocked or hidden in confined shell (${selected.runner})`
 						: selected.runner === "unavailable"
 							? "confined shell calls refused (unavailable); write/edit still denied"
 							: `NOT enforced by confined shell (${selected.runner}); write/edit still denied`;
 		const lines = [
 			`sandbox mode: ${effective} (${source})`,
 			`MXC backend: ${backendText}`,
+			...(selected.detail === undefined ? [] : [`MXC detail: ${selected.detail}`]),
+			...(selected.warnings === undefined || selected.warnings.length === 0
+				? []
+				: [`MXC warnings: ${selected.warnings.join("; ")}`]),
 			`workspace: ${canonicalWorkspace}`,
 			`project config: ${projectConfigText}`,
 			`project dir: ${configDirText} (write/edit: ${

@@ -269,6 +269,21 @@ describe("field validation and fail-safe loading", () => {
 	});
 });
 
+describe("top-level probeTimeoutMs", () => {
+	it("ignores mxc.probeTimeoutMs and keeps the shared top-level value", () => {
+		writeGlobal({
+			mode: "read-only",
+			probeTimeoutMs: 1000,
+			mxc: { probeTimeoutMs: 2500 },
+		});
+		expect(loadSandboxConfig()).toEqual({
+			mode: "read-only",
+			probeTimeoutMs: 1000,
+			extraWritableDirs: [],
+		});
+		expect(warnings).toEqual([]);
+	});
+});
 describe("extraWritableDirs", () => {
 	it("canonicalizes and deduplicates existing directories in order", () => {
 		const a = join(dir, "extra-a");

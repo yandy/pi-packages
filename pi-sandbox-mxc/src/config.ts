@@ -182,7 +182,7 @@ function readSandboxSettings(deps: LoadSandboxConfigDeps): ResolvedSandboxSettin
 	const projectCoreSource = `${projectSettingsSource}#extensionSettings.pi-sandbox`;
 	return {
 		raw,
-		coreSource: `${globalCoreSource} merged with ${projectCoreSource}`,
+		coreSource: `effective merged settings from ${globalCoreSource} and ${projectCoreSource}`,
 		writableSource: `${globalWritableSource} merged with ${projectCoreSource}.extraWritableDirs`,
 	};
 }

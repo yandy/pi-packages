@@ -59,17 +59,66 @@ describe("backend registry", () => {
 	});
 
 	it.each(["", "not json\n", `${JSON.stringify({ available: true, backend: "bubblewrap" })}\n`])(
-		"returns unavailable for empty, malformed or contradictory probe output: %s",
+		"returns unavailable with a bounded detail for empty, malformed or contradictory probe output: %s",
 		(output) => {
-			expect(selectRunner(5000, hooksFor("linux", "bubblewrap", output))).toEqual({ runner: "unavailable" });
+			expect(selectRunner(5000, hooksFor("linux", "bubblewrap", output))).toMatchObject({
+				runner: "unavailable",
+				detail: expect.any(String),
+			});
 		},
 	);
+
+	it("passes successful probe warnings through to the selected runner", () => {
+		const hooks = hooksFor("linux", "bubblewrap");
+		const selected = selectRunner(5000, {
+			...hooks,
+			probe: () => ({ usable: true, warnings: ["one", "one", "two"] }),
+		});
+		expect(selected).toEqual({
+			runner: "bubblewrap",
+			enforcement: "partial",
+			warnings: ["one", "two"],
+		});
+	});
+
+	it("carries successful helper detail and warnings through the real parse path", () => {
+		const output = `${JSON.stringify({
+			available: true,
+			backend: "bubblewrap",
+			platformSupported: true,
+			backendAvailable: true,
+			network: true,
+			detail: "reduced\u0000 isolation\n detail",
+			warnings: ["one", "one", "line\nbreak"],
+		})}\n`;
+		const selected = selectRunner(5000, hooksFor("linux", "bubblewrap", output));
+		expect(selected).toEqual({
+			runner: "bubblewrap",
+			enforcement: "partial",
+			detail: "reduced isolation detail",
+			warnings: ["one", "line break"],
+		});
+	});
+
+	it("preserves probe failure detail and warnings on the unavailable selection", () => {
+		const hooks = hooksFor("linux", "bubblewrap");
+		const selected = selectRunner(5000, {
+			...hooks,
+			probe: () => ({ usable: false, detail: "missing tools", warnings: ["missing tools"] }),
+		});
+		expect(selected).toEqual({
+			runner: "unavailable",
+			detail: "missing tools",
+			warnings: ["missing tools"],
+		});
+	});
 
 	it("bounds the host probe and does not try another backend after a timeout", () => {
 		const files = helperFiles("");
 		writeFileSync(files.probePath, "setInterval(() => {}, 1000);\n");
-		expect(selectRunner(100, { platform: "linux", nodeExecutable: process.execPath, ...files })).toEqual({
+		expect(selectRunner(100, { platform: "linux", nodeExecutable: process.execPath, ...files })).toMatchObject({
 			runner: "unavailable",
+			detail: expect.stringContaining("timed out"),
 		});
 	}, 10_000);
 
@@ -85,7 +134,10 @@ describe("backend registry", () => {
 				existsSync: () => false,
 				probe,
 			}),
-		).toEqual({ runner: "unavailable" });
+		).toMatchObject({
+			runner: "unavailable",
+			detail: expect.stringContaining("helper runtime is unavailable"),
+		});
 		expect(probe).not.toHaveBeenCalled();
 	});
 

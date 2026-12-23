@@ -139,6 +139,15 @@ describe("project config directory protection", () => {
 			expect(message).toContain("[sandbox: file access denied under workspace-write mode]");
 			expect(message).toMatch(/project configuration directory/u);
 			expect(message).toContain(`path: ${join(ws, ".pi", "settings.json")}`);
+			expect(message).toMatch(/confined shell/u);
+			expect(message).toMatch(/reads? may be denied|may be denied/u);
+			expect(message).toMatch(/empty or hidden/u);
+			expect(message).toContain("write/edit");
+			expect(message).toMatch(/fence always denies/u);
+			expect(message).toMatch(/built-in `read` tool/u);
+			expect(message).toContain("single file");
+			expect(message).toContain("danger-full-access");
+			expect(message).not.toContain("stays read-only");
 			expect(message).not.toContain("writable here");
 			expect(message).not.toContain("UV_CACHE_DIR");
 		}
