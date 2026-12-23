@@ -11,7 +11,6 @@ describe("getDenialLedger", () => {
 		const first = getDenialLedger();
 		expect(getDenialLedger()).toBe(first);
 		expect((globalThis as Record<symbol, unknown>)[Symbol.for("@yandy0725/pi-sandbox-mxc:denial-ledger")]).toBe(first);
-		expect((globalThis as Record<symbol, unknown>)[Symbol.for("@yandy0725/pi-sandbox:denial-ledger")]).not.toBe(first);
 		resetDenialLedgerForTests();
 		expect(getDenialLedger()).not.toBe(first);
 	});

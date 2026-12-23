@@ -105,7 +105,7 @@ describe("shared sandbox settings", () => {
 		expect(loadSandboxConfig()).toMatchObject({ mode: "read-only", probeTimeoutMs: 1234 });
 	});
 
-	it("ignores unrelated pi-sandbox runner fields without validating, spreading, or warning", () => {
+	it("ignores unrelated private config without validating, spreading, or warning", () => {
 		const existingDir = join(dir, "existing-dir");
 		mkdirSync(existingDir);
 		writeGlobal({

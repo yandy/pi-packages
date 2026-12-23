@@ -162,18 +162,18 @@ describe("reload retention and namespace isolation", () => {
 		reloaded.dispose();
 	});
 
-	it("never reads or sweeps the pi-sandbox temp namespace", () => {
+	it("never reads or sweeps unrelated temp roots", () => {
 		const uid = process.getuid?.() ?? 0;
-		const sandboxBase = join(dir, `pi-sandbox-${uid}`);
+		const unrelatedBase = join(dir, `unrelated-sandbox-${uid}`);
 		const mxcBase = join(dir, `pi-sandbox-mxc-${uid}`);
-		mkdirSync(sandboxBase);
-		plantIn(sandboxBase, "old", 999_999);
+		mkdirSync(unrelatedBase);
+		plantIn(unrelatedBase, "old", 999_999);
 
 		const st = createSessionTemp({ _baseDir: mxcBase, _isAlive: () => false });
 		st.ensure("live");
 
-		expect(existsSync(join(sandboxBase, "old"))).toBe(true);
-		expect(existsSync(join(sandboxBase, ".old.pid"))).toBe(true);
+		expect(existsSync(join(unrelatedBase, "old"))).toBe(true);
+		expect(existsSync(join(unrelatedBase, ".old.pid"))).toBe(true);
 		expect(existsSync(join(mxcBase, sessionTempKey("live")))).toBe(true);
 		st.dispose();
 	});

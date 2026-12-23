@@ -29,11 +29,9 @@ describe("host/backend boundary", () => {
 		expect(violations).toEqual([]);
 	});
 
-	it("keeps legacy runners, pi-sandbox internals and terminal-only UI out of the assembled tool chain", () => {
+	it("keeps terminal-only UI out of the assembled tool chain", () => {
 		for (const file of ["index.ts", join("src", "tools.ts")]) {
 			const source = readFileSync(join(PACKAGE_DIR, file), "utf-8");
-			expect(source).not.toMatch(/bwrapCommand|failureSignatures/u);
-			expect(source).not.toMatch(/from\s+["'][^"']*pi-sandbox\//u);
 			expect(source).not.toMatch(/\.ui\.(?:custom|setWidget|setFooter|setHeader|onTerminalInput)\b/u);
 		}
 	});

@@ -8,7 +8,7 @@ import { detectHost } from "./host";
 import { canonicalPath, isSandboxMode, type SandboxMode } from "./policy";
 import { projectConfigDir } from "./protected";
 
-/** Shared fields read from `extensionSettings.pi-sandbox`; no runner protocol is part of this config. */
+/** Core fields read from `extensionSettings.pi-sandbox`; unrelated sections and unknown keys are ignored. */
 export interface SandboxConfig {
 	mode: SandboxMode;
 	/** Positive finite timeout for each host/request probe. */

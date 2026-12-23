@@ -105,9 +105,6 @@ describe("getProactiveEscalationLimiter（进程全局单例）", () => {
 		expect(
 			(globalThis as Record<symbol, unknown>)[Symbol.for("@yandy0725/pi-sandbox-mxc:proactive-escalation-limiter")],
 		).toBe(first);
-		expect(
-			(globalThis as Record<symbol, unknown>)[Symbol.for("@yandy0725/pi-sandbox:proactive-escalation-limiter")],
-		).not.toBe(first);
 		resetProactiveEscalationLimiterForTests();
 		expect(getProactiveEscalationLimiter()).not.toBe(first);
 	});

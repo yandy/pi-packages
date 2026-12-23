@@ -2,7 +2,7 @@
 
 pi coding-agent 扩展：通过 MXC V1 在 Windows、Linux、macOS 上提供进程级沙箱。默认 `workspace-write` 只允许写工作区、会话 temp 和显式授权的目录；shell 由 MXC 限制，`write` / `edit` 由进程内围栏保护。唯一受支持的 MXC 后端不可用时，受限命令会被拒绝——不会回退到裸跑、ACL 或其它 runner。
 
-它是 [`@yandy0725/pi-sandbox`](https://github.com/yandy/pi-packages/tree/main/pi-sandbox) 的独立同类实现。两者共用 `extensionSettings.pi-sandbox` 配置命名空间，但运行时状态完全隔离。**不要同时启用两个扩展。** 见[与 pi-sandbox 互斥](#与-pi-sandbox-互斥)。
+本扩展独立实现配置解析、运行时状态与安全生命周期。它读取历史沿用的 `extensionSettings.pi-sandbox` 命名空间，但该命名空间只是存储位置，不代表与任何其它扩展共享行为。**不要与覆盖相同工具的其它沙箱扩展同时启用。** 见[与其它沙箱扩展互斥](#与其它沙箱扩展互斥)。
 
 ## 安装
 
@@ -32,7 +32,7 @@ pi install .
 | `read` | 不覆盖，也不受限。本包不提供一般读取隔离：只要你的用户能读，受限命令通常也能读；后端 `deniedPaths` 会阻止受限 shell 访问部分路径。`read` 工具本身仍可检查受保护项目配置目录下的单个文件。 |
 | `/permission` | 无参数时显示生效模式及来源、所选 MXC 后端与 enforcement、可用时有界的 `MXC detail:` / `MXC warnings:` 诊断、工作区、项目配置/保护状态、会话 temp、extra roots、项目目录 shell 保护和 Windows shell 激活状态。传入 `read-only`、`workspace-write` 或 `danger-full-access` 可切换进程级覆盖，父会话和所有子代理会话下一次工具调用立即采用。 |
 
-本包没有 `/sandbox-release`，也没有 ACL/DACL/完整性标签机制，不会执行 `pi-sandbox` ACL 后端那些常驻 Windows 安全描述符变更。
+本包没有 `/sandbox-release`，也没有 ACL/DACL/完整性标签机制，不会执行常驻 Windows 安全描述符变更。
 
 ### 三档权限
 
@@ -114,7 +114,7 @@ Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析
 
 ## 会话 temp 与自定义目录
 
-每个会话使用独立 temp 根，并采用不同的 `pi-sandbox-mxc` 基名，不复用 `pi-sandbox` 的运行时状态：
+每个会话使用独立 temp 根，采用 `pi-sandbox-mxc` 基名与本包自己的运行时状态：
 
 ```text
 <os.tmpdir()>/pi-sandbox-mxc-<uid>/<session-key>/   Linux、macOS
@@ -153,17 +153,17 @@ Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析
 - timeout/abort 会终止 helper，workload 进程树由对应后端清理。不设置 SDK workload timeout，pi 外层 timeout/abort 仍是最终控制。日志与错误不会序列化完整环境、request 或原生 `MxcError.details`。
 - workload wait 结束后，MXC process warnings 列表中的字符串条目会以 `[sandbox-mxc-warning] ` 开头的单行诊断转发到 stderr。每条均清理为单行，前缀后的内容最多 500 字符；空、纯空白或仅含控制字符的条目以及非字符串会被跳过，清理后的重复文本会去重，只按顺序转发前 5 条不同内容，不输出汇总行。这些行保留在流式传给模型的输出中，但只会从用于 denial/runner-failure 分类的独立 stderr 副本中移除。它们不计为 denial，不改变 workload 退出码，也不会把本来成功的命令变成沙箱失败。无法读取 warnings 或诊断写入失败会被忽略，不改变结果处理。
 
-## 与 pi-sandbox 互斥
+## 与其它沙箱扩展互斥
 
-`pi-sandbox-mxc` 与 `@yandy0725/pi-sandbox` 都注册同名工具和 `/permission` 命令。不支持同时运行：同名扩展工具覆盖不是可组合机制，最终哪个定义生效也不是沙箱策略。本包**不会**自动检测或停用另一个扩展。
+`pi-sandbox-mxc` 注册 shell、文件工具包装和 `/permission` 命令。不支持与同样覆盖这些界面的扩展同时运行：同名扩展工具覆盖不是可组合机制，最终哪个定义生效也不是沙箱策略。本包**不会**自动检测或停用其它扩展。
 
-切换方式：
+切换实现时：
 
-1. 在 agent/package 配置中停用或卸载两个扩展之一。
-2. 启用/安装另一个并重启 pi。
+1. 在 agent/package 配置中停用或卸载冲突扩展。
+2. 启用/安装本包并重启 pi。
 3. 依赖它之前运行 `/permission`，核对后端、工作区与 shell 状态。
 
-共享的 `extensionSettings.pi-sandbox` 可以原样保留。两个运行时不共享 permission override、denial ledger、approval broker、限流器、缓存或 temp 目录。
+切换实现时，`extensionSettings.pi-sandbox` 下的配置可以原样保留。permission override、denial ledger、approval broker、限流器、缓存与 temp 目录都是运行时本地状态，不会与其它扩展共享。
 
 ## 验收边界
 
