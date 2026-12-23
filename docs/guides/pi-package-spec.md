@@ -177,7 +177,8 @@ pi-<name>/
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint .",
-    "format": "biome format --write ."
+    "format": "biome format --write .",
+    "check": "node ../scripts/check.ts all --target ."
   },
   "pi": {
     "extensions": ["./index.ts"]
@@ -221,6 +222,7 @@ pi-<name>/
 | `typecheck` | `tsc --noEmit` |
 | `lint` | `biome lint .` |
 | `format` | `biome format --write .` |
+| `check` | `node ../scripts/check.ts all --target .`，聚合运行五项自定义检查 |
 
 每个 workspace 还必须有一个 `check` 聚合入口：`node ../scripts/check.ts all --target .`。`all` 依次运行 `dev-deps`、`host-deps`、`license`、`shared-deps`、`packed-shared`，失败即停止；根 package 的 `check` 为 `node scripts/check.ts all`。根目录的 `pnpm run check:*` 细粒度命令继续保留并检查全仓；只对某个 workspace 运行一项检查时，在根目录执行 `node scripts/check.ts <subcommand> --target <workspace-dir>`。target 模式下 `dev-deps` 与 `license` 仍校验根 manifest、catalog 和 LICENSE 基准。
 
@@ -410,6 +412,7 @@ pi-<name>/
   "keywords": ["pi-package", "<相关关键词>"],
   "files": ["skills/"],
   "scripts": {
+    "check": "node ../scripts/check.ts all --target .",
     "download-skills": "node scripts/download-skills.mjs",
     "prepublishOnly": "pnpm run download-skills"
   },
@@ -494,7 +497,8 @@ pi-<name>/
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint .",
-    "format": "biome format --write ."
+    "format": "biome format --write .",
+    "check": "node ../scripts/check.ts all --target ."
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",
