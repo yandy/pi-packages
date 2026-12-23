@@ -262,7 +262,6 @@ describe("resolveWorkspaceConfig", () => {
 		const warningText = takeConfigWarnings().join("\n");
 		expect(warningText).toMatch(/project extensionSettings\.pi-sandbox/u);
 		expect(warningText).toMatch(/ignored/u);
-		expect(warningText).not.toMatch(/runner\.bwrapCommand.*ignored.*runner\.failureSignatures/u);
 		expect(warningText).not.toMatch(/invalid probeTimeoutMs/u);
 	});
 
@@ -334,7 +333,7 @@ describe("resolveWorkspaceConfig", () => {
 		const loadedGlobal = getSandboxConfig();
 		expect(loadedGlobal).toMatchObject({ mode: "read-only", extraWritableDirs: [realpathSync.native(extraDir)] });
 		expect(loadedGlobal).not.toHaveProperty("runner");
-		takeConfigWarnings();
+		expect(takeConfigWarnings()).toEqual([]);
 		writeProject({ mode: "workspace-write", probeTimeoutMs: 1 });
 		const spawnSync = vi.fn();
 		const { hooks, probe } = probedBackendHooks("linux", "bubblewrap", vi.fn(() => ({ usable: true })));

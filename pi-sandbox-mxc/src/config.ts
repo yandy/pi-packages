@@ -23,27 +23,8 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 	extraWritableDirs: [],
 };
 
-function warnAboutIgnoredRunnerFields(raw: Record<string, unknown>, source: string): void {
-	if (!Object.hasOwn(raw, "runner") || raw.runner == null) return;
-	const warn = () =>
-		reportConfigWarning(
-			`sandbox: ${source}: runner.bwrapCommand and runner.failureSignatures are not supported by pi-sandbox-mxc; both fields are ignored and no custom runner is executed`,
-		);
-	const runner = asRecord(raw.runner);
-	// A malformed runner value is still runner configuration; warn without validating its shape.
-	if (runner === undefined) {
-		warn();
-		return;
-	}
-	const hasBwrapCommand = Object.hasOwn(runner, "bwrapCommand") && runner.bwrapCommand != null;
-	const hasFailureSignatures = Object.hasOwn(runner, "failureSignatures") && runner.failureSignatures != null;
-	if (hasBwrapCommand || hasFailureSignatures) warn();
-}
-
-/** Validate shared core fields. Runner fields are only inspected for presence and never shape-validated. */
+/** Validate shared core fields. Unknown fields, including pi-sandbox runner settings, are ignored. */
 export function validateSandboxConfig(raw: Record<string, unknown>, source: string): SandboxConfig {
-	warnAboutIgnoredRunnerFields(raw, source);
-
 	let mode: SandboxMode = DEFAULT_SANDBOX_CONFIG.mode;
 	if (raw.mode !== undefined) {
 		if (isSandboxMode(raw.mode)) mode = raw.mode;

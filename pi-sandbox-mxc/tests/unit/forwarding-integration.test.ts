@@ -242,6 +242,6 @@ describe("full tool chain with shared runner fields", () => {
 		expect(args).not.toContain(customRunner);
 		expect(args).not.toContain("--legacy-flag");
 		expect(args).not.toContain("legacy-fatal: ");
-		expect(takeConfigWarnings().join("\n")).toContain("both fields are ignored");
+		expect(takeConfigWarnings()).toEqual([]);
 	});
 });

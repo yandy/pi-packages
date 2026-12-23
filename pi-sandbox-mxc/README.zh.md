@@ -90,10 +90,6 @@ pi install .
 
 Linux 上，`/`、`/dev`、`/proc` 会被拒绝作为 Bubblewrap 写根，解析到这些路径的 symlink 别名同样拒绝：`/` 会移除只读基线边界，`/dev` 与 `/proc` 会替换 MXC 私有的设备/进程挂载；包含这些路径的请求会在工作负载启动前失败。需要时改用 `/dev/shm` 等更窄的目录。
 
-### `runner.bwrapCommand` 与 `runner.failureSignatures`
-
-这两个嵌套字段属于 `pi-sandbox` 的非 MXC runner 协议。只要任一字段存在且字面值非 `null`，或 `runner` 本身是非 `null` 的非对象值，pi-sandbox-mxc 就发出一次配置告警并忽略 runner 设置：不校验其形状、不执行 `bwrapCommand`，也不用 `failureSignatures` 替换 MXC 的启动/结果未知失败规则。`mode`、`probeTimeoutMs`、`extraWritableDirs` 等其它共享字段照常生效。切换到本包时可以保留这些自定义 runner 字段，它们没有任何作用。此前的扁平 `runnerCommand` / `runnerFailureSignatures` 键不会被检查，也不会产生告警。
-
 ### 全局与项目设置
 
 全局设置通过宿主 `SettingsManager.getGlobalSettings()` 读取，并固定 `projectTrusted: false`。可信项目的 `extensionSettings.pi-sandbox` 层只有在所选后端能保护 `<workspace>/<CONFIG_DIR_NAME>`（默认 `.pi`；`CONFIG_DIR_NAME` 来自宿主）时才接受。三个 MXC 后端定义都声明支持该保护；若后端不可用，整个项目命名空间忽略并告警。项目不受信任时同样忽略。这样项目无法通过配置把自己提升为 `danger-full-access`。

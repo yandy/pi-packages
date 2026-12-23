@@ -90,10 +90,6 @@ In `workspace-write`, manual extra roots apply to **both** confined shell comman
 
 On Linux, `/`, `/dev` and `/proc` are refused as Bubblewrap write roots, including symlink aliases that resolve to them. The first removes the read-only baseline boundary, and the latter two replace MXC's private device/process mounts; a request containing one fails before the workload starts. Use a narrower directory such as `/dev/shm` when appropriate.
 
-### `runner.bwrapCommand` and `runner.failureSignatures`
-
-These nested fields belong to `pi-sandbox`'s non-MXC runner protocol. If either field is present with a non-null literal value, or `runner` itself is a non-null non-object value, pi-sandbox-mxc emits one configuration warning and ignores the runner settings. It does not validate their shape, execute `bwrapCommand`, or replace the MXC startup/result-unknown failure rules with `failureSignatures`. Other shared fields such as `mode`, `probeTimeoutMs` and `extraWritableDirs` still apply. Removing the custom runner fields is optional when switching; they simply have no effect in this package. The former flat `runnerCommand` and `runnerFailureSignatures` keys are not inspected and produce no warning.
-
 ### Global and project settings
 
 Global settings are read through the host `SettingsManager.getGlobalSettings()` with `projectTrusted: false`. A trusted project's `extensionSettings.pi-sandbox` layer is accepted only when the selected backend can protect `<workspace>/<CONFIG_DIR_NAME>` (`.pi` by default; `CONFIG_DIR_NAME` comes from the host). All three MXC backend definitions declare this protection; if the backend is unavailable, the entire project namespace is ignored and a warning explains why. An untrusted project layer is ignored. This prevents a project from setting `danger-full-access` for itself.
