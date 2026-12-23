@@ -83,7 +83,7 @@ export default defineConfig({
 
 | 目录 | 放什么 | 平台过滤 |
 |---|---|---|
-| `tests/` | 跨平台：纯逻辑、注入宿主适配器或依赖的用例（pi-sandbox 的跨平台用例放在它的 `tests/unit/` 下） | 两个平台都跑 |
+| `tests/` | 跨平台：纯逻辑、注入宿主适配器或依赖的用例（pi-sandbox 的跨平台用例放在它的 `tests/unit/` 下） | 所有平台都跑 |
 | `tests/win32/` | 只有 Windows 才有意义：真实 Windows 进程与系统 API、ACL/WinRT 等系统行为、win32 路径 / 分隔符语义、真机 e2e（如 pi-shared、pi-notify） | 非 Windows 上整目录排除 |
 | `tests/posix/` | 只有 POSIX 才成立：`symlink`、`chmod` 权限位、可执行位与 `XDG_RUNTIME_DIR` 语义 | Windows 上整目录排除 |
 | `tests/fixtures/` | 共享夹具（按各包需要提供进程、脚本、目录链接或平台数据构造器） | — |
@@ -265,7 +265,7 @@ it("reads only the extension namespace", () => {
 
 ## 路径断言必须跨平台
 
-`test.yml` 的 `test-full` 与 `test-packages` 都在 **ubuntu + windows** 两个 runner 上跑同一套命令（`pnpm test`），且规范要求「所有包默认必须跨平台」（见 `pi-package-spec.md` 的「跨平台：默认要求」）。所以任何写死 POSIX 分隔符的断言都会在 Windows 上红。实测踩过的三种形态：
+`test.yml` 的 `test-full` 与 `test-packages` 都在 **ubuntu + windows + macos** 三个 runner 上跑同一套测试命令（`pnpm test`），且规范要求「所有包默认必须跨平台」（见 `pi-package-spec.md` 的「跨平台：默认要求」）。所以任何写死 POSIX 分隔符的断言都会在 Windows 上红。实测踩过的三种形态：
 
 ```ts
 // ✗ 写死正斜杠：win32 上 join("/g", "memory.json") 得到 "\g\memory.json"
