@@ -31,7 +31,7 @@
 - 不提供非 MXC runner、bwrap-compatible `runnerCommand`、自定义 runner failure signatures 或 ACL 回退。
 - 不做读取隔离；`read` 工具不接管，宿主可读文件原则上仍可被受限命令读取，显式 `deniedPaths` 除外。
 - 不接管用户输入的 `!` / `!!`、RPC `user_bash` 或 pi 外部进程。
-- 不提供 GPU 自动发现与设备透传。
+- 不提供 GPU 自动发现与设备透传；各平台限制与后续接入条件见 [GPU 支持现状与上游依赖](../../gpu-support.md)。
 - 不支持与 `pi-sandbox` 同时启用，不承诺同名工具叠加时的行为。
 - macOS 不纳入本次真机验收；Linux 的验收范围以第 7 节和 README 平台矩阵为准。
 
