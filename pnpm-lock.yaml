@@ -359,8 +359,8 @@ importers:
   pi-sandbox-mxc:
     dependencies:
       '@microsoft/mxc-sdk':
-        specifier: 1.2.0
-        version: 1.2.0
+        specifier: 1.3.0
+        version: 1.3.0
       koffi:
         specifier: ^3.5.0
         version: 3.5.1
@@ -1091,11 +1091,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@microsoft/mxc-sdk@1.2.0':
-    resolution: {integrity: sha512-8WxW0V+vEEMhINVF5/qxKqIwSPk97QoqMRYHiFfTDp5MiFG1RUVPufFpik1elGchxxZQpYKe+8gqz2l8ZDTdAg==}
+  '@microsoft/mxc-sdk@1.3.0':
+    resolution: {integrity: sha512-E8JQKWf3D5E82lvrNF6UiCyR5NDjK7jXOokg7zZWWGmDhLTHZJ1K67Xr7XKgpfWimKEn82UJDPPHqca2WWzQ2Q==}
     engines: {node: '>=24.0.0'}
     peerDependencies:
-      '@microsoft/mxc-sdk-nvx-runtime-win32-x64': 1.2.0
+      '@microsoft/mxc-sdk-nvx-runtime-win32-x64': 1.3.0
     peerDependenciesMeta:
       '@microsoft/mxc-sdk-nvx-runtime-win32-x64':
         optional: true
@@ -2918,7 +2918,7 @@ snapshots:
   '@koromix/koffi-win32-x64@3.5.1':
     optional: true
 
-  '@microsoft/mxc-sdk@1.2.0':
+  '@microsoft/mxc-sdk@1.3.0':
     dependencies:
       koffi: 3.5.1
       node-pty: 1.1.0
