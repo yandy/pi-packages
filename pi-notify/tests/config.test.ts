@@ -10,7 +10,7 @@ describe("loadConfig", () => {
 				enabled: true,
 				backend: "notify-send",
 				minDurationMs: 10000,
-				urgencyDone: "normal",
+				urgencyDone: "critical",
 				command: "notify-send",
 			});
 		}
@@ -63,14 +63,14 @@ describe("loadConfig", () => {
 	});
 
 	it("overrides completion urgency and command", () => {
-		const config = loadConfig(settings({ urgencyDone: "critical", command: "my-notify" }), "linux");
-		expect(config.urgencyDone).toBe("critical");
+		const config = loadConfig(settings({ urgencyDone: "low", command: "my-notify" }), "linux");
+		expect(config.urgencyDone).toBe("low");
 		expect(config.command).toBe("my-notify");
 	});
 
 	it("ignores non-string urgency and command", () => {
 		const config = loadConfig(settings({ urgencyDone: 7, command: false }), "linux");
-		expect(config.urgencyDone).toBe("normal");
+		expect(config.urgencyDone).toBe("critical");
 		expect(config.command).toBe("notify-send");
 		expect(config.backend).toBe("notify-send");
 	});
@@ -79,7 +79,7 @@ describe("loadConfig", () => {
 		for (const urgencyDone of ["", "   "]) {
 			for (const command of ["", "   "]) {
 				const config = loadConfig(settings({ urgencyDone, command }), "linux");
-				expect(config.urgencyDone).toBe("normal");
+				expect(config.urgencyDone).toBe("critical");
 				expect(config.command).toBe("notify-send");
 				expect(config.backend).toBe("notify-send");
 			}

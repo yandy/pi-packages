@@ -5,7 +5,7 @@ pi 的桌面通知包：扩展通过共享事件显式请求用户注意力，pi
 ## 功能
 
 - **显式请求**：任何扩展都可以在 `pi.events` 上发出 `notify:request`；没有这个 signal，弹窗和其他 UI 默认不通知。合法请求立即投递。
-- **任务完成**：agent 完全空闲（`agent_settled`）时发送通知，展示回合耗时和最后一条 assistant 消息的纯文本摘要，urgency 默认 `normal`。
+- **任务完成**：agent 完全空闲（`agent_settled`）时发送通知，展示回合耗时和最后一条 assistant 消息的纯文本摘要，urgency 默认 `critical`。
 - **实例标识**：由 pi-notify 统一补充 session 名（未命名时回退为项目目录名）、有用的项目名和进程 pid；producer 不传这些元数据。
 - **可读完成摘要**：去除 markdown 标记和多余空白；最多保留 160 个字素簇加 `…`，优先选择附近的句子或单词边界，避免截断单词或 emoji。
 - **完成防打扰**：短于最短时长阈值（默认 10 秒）的回合和被中断（aborted）的回合不发完成通知。
@@ -38,7 +38,7 @@ pi install npm:@yandy0725/pi-notify
 | 来源 | 标题 | 正文 | urgency（默认） |
 |------|------|------|-----------------|
 | `notify:request` | `<name> · <request.title>` | `<request.body>\n<context>` | `normal` |
-| `agent_settled`（符合条件的回合） | `<name> · Finished · <duration>` | `<summary>\n<context>` | `normal` |
+| `agent_settled`（符合条件的回合） | `<name> · Finished · <duration>` | `<summary>\n<context>` | `critical` |
 
 - `<name>` 为通过 `/name` 或 `pi.setSessionName()` 设置的 session 名，缺省回退为工作目录的 basename。
 - `<context>` 在有独立 session 名时包含项目 basename，并始终以 `pid <pid>` 结尾。
@@ -96,7 +96,7 @@ producer 应在一个逻辑交互开始需要用户注意力时发一次，而�
     "pi-notify": {
       "enabled": true,
       "minDurationMs": 10000,
-      "urgencyDone": "normal"
+      "urgencyDone": "critical"
     }
   }
 }
@@ -108,7 +108,7 @@ producer 应在一个逻辑交互开始需要用户注意力时发一次，而�
 |------|--------|------|
 | `enabled` | `true` | 启动时启用通知。只接受真正的 JSON boolean；`"0"`、`"false"` 等字符串值会被忽略 |
 | `minDurationMs` | `10000` | 完成通知的最短回合时长；`0` 表示每个回合都通知。接受有限的非负数字；非法、非数字或负值回退默认 |
-| `urgencyDone` | `normal` | 完成通知的 urgency。必须是非空字符串；其他值回退为 `normal` |
+| `urgencyDone` | `critical` | 完成通知的 urgency。必须是非空字符串；其他值回退为 `critical` |
 | `command` | 非 Windows 为 `notify-send`；Windows 为 `powershell.exe` | 自定义通知程序，必须是非空字符串。任何显式命令（包括内置后端同名命令）都使用自定义协议 `<command> <title> <body>`，不传 urgency |
 
 `pi-notify` 段缺失或结构畸形时使用默认值；单个字段类型错误时忽略该字段。`settings.json` 的 JSON 语法错误由宿主统一报告。

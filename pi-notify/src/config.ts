@@ -19,7 +19,7 @@ export interface NotifyConfig {
 }
 
 const DEFAULT_MIN_DURATION_MS = 10000;
-const DEFAULT_URGENCY_DONE = "normal";
+const DEFAULT_URGENCY_DONE = "critical";
 
 interface NotifySettings {
 	enabled: boolean;
