@@ -242,7 +242,7 @@ describe("agent_settled", () => {
 		expect(h.fakeNotifier.notify).toHaveBeenCalledExactlyOnceWith({
 			title: "proj · Finished · 10s",
 			body: "All done.\npid 4242",
-			urgency: "normal",
+			urgency: "critical",
 		});
 		expect(h.emitSpy).not.toHaveBeenCalledWith("notify:request", expect.anything());
 	});
@@ -369,7 +369,7 @@ describe("custom-message run suppression", () => {
 		expect(h.fakeNotifier.notify).toHaveBeenCalledExactlyOnceWith({
 			title: "proj · Finished · 10s",
 			body: "All done.\npid 4242",
-			urgency: "normal",
+			urgency: "critical",
 		});
 	});
 
@@ -386,7 +386,7 @@ describe("custom-message run suppression", () => {
 		expect(h.fakeNotifier.notify).toHaveBeenCalledExactlyOnceWith({
 			title: "proj · Finished · 20s",
 			body: "All done.\npid 4242",
-			urgency: "normal",
+			urgency: "critical",
 		});
 	});
 });

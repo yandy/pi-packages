@@ -5,7 +5,7 @@ Desktop notifications for pi: extensions explicitly request attention through a 
 ## Features
 
 - **Explicit requests**: any extension can emit `notify:request` on `pi.events`; without that signal, prompts and other UI stay silent. Valid requests are delivered immediately.
-- **Task finished**: when the agent becomes fully idle (`agent_settled`), the notification shows the run duration and a plain-text summary of the last assistant message. Urgency defaults to `normal`.
+- **Task finished**: when the agent becomes fully idle (`agent_settled`), the notification shows the run duration and a plain-text summary of the last assistant message. Urgency defaults to `critical`.
 - **Instance identification**: pi-notify adds the session name (or project directory name when unnamed), a distinct project name, and the process pid. Producers never supply this metadata.
 - **Readable completion summaries**: markdown markers and extra whitespace are removed. Summaries are limited to 160 grapheme clusters plus an ellipsis, preferring a nearby sentence or word boundary over splitting text or emoji.
 - **Completion anti-spam**: runs shorter than a configurable minimum duration (default 10 s) and aborted runs do not notify.
@@ -38,7 +38,7 @@ Requires pi >= 1.5.0 and one of the following backends:
 | Source | Title | Body | Urgency (default) |
 |--------|-------|------|-------------------|
 | `notify:request` | `<name> · <request.title>` | `<request.body>\n<context>` | `normal` |
-| `agent_settled` (eligible run) | `<name> · Finished · <duration>` | `<summary>\n<context>` | `normal` |
+| `agent_settled` (eligible run) | `<name> · Finished · <duration>` | `<summary>\n<context>` | `critical` |
 
 - `<name>` is the session name set via `/name` or `pi.setSessionName()`, falling back to the working directory's basename.
 - `<context>` contains the project basename when a distinct named session is active and always ends with `pid <pid>`.
@@ -96,7 +96,7 @@ Notification settings live under `extensionSettings.pi-notify` in pi's settings 
     "pi-notify": {
       "enabled": true,
       "minDurationMs": 10000,
-      "urgencyDone": "normal"
+      "urgencyDone": "critical"
     }
   }
 }
@@ -108,7 +108,7 @@ All fields are optional. The host merges global and project settings before pi-n
 |-------|---------|-------------|
 | `enabled` | `true` | Start with notifications enabled. Only a real JSON boolean is accepted; string values such as `"0"` and `"false"` are ignored |
 | `minDurationMs` | `10000` | Minimum run duration for completion notifications; `0` notifies on every settled run. Finite non-negative numbers are accepted; invalid, non-numeric, or negative values fall back to the default |
-| `urgencyDone` | `normal` | Urgency for completion notifications. Must be a non-empty string; other values fall back to `normal` |
+| `urgencyDone` | `critical` | Urgency for completion notifications. Must be a non-empty string; other values fall back to `critical` |
 | `command` | `notify-send` on non-Windows; `powershell.exe` on Windows | Custom notifier executable. Must be a non-empty string. Any explicit command, including a built-in name, uses the custom protocol `<command> <title> <body>` without urgency |
 
 A missing or malformed `pi-notify` section uses defaults; individual wrong-typed fields are ignored. The host reports JSON syntax errors in `settings.json`.
