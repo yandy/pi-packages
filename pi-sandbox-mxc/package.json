@@ -52,6 +52,6 @@
 	},
 	"dependencies": {
 		"@microsoft/mxc-sdk": "1.3.0",
-		"koffi": "^3.5.0"
+		"koffi": "^3.6.0"
 	}
 }
